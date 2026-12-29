@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>$(TOPO_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -20,18 +22,24 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>zone.hexagon.topo.watch</string>
+			<string>$(TOPO_ID).watch</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>topo</string>
+				<string>$(TOPO_SCHEME)</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>WKBackgroundModes</key>
-	<array>
-		<string>remote-notification</string>
-	</array>
+	<key>TopoID</key>
+	<string>$(TOPO_ID)</string>
+	<key>TopoName</key>
+	<string>$(TOPO_NAME)</string>
+	<key>TopoScheme</key>
+	<string>$(TOPO_SCHEME)</string>
+	<key>WKCompanionAppBundleIdentifier</key>
+	<string>$(TOPO_ID)</string>
+	<key>WKRunsIndependentlyOfCompanionApp</key>
+	<true/>
 </dict>
 </plist>

@@ -157,6 +157,12 @@ final class Userland {
     static let onePasswordDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Userland/op-cli", isDirectory: true)
 
+    /// Where `op` stands before it can run: the downloader's own line, or that it is being
+    /// installed once the zip is here.
+    var onePasswordStanding: String {
+        onePasswordSource.isFetched ? "downloaded, and being installed" : onePasswordSource.status
+    }
+
     /// `op` mounted into the booted guest, once per process: fetches 1Password's zip on first
     /// asking (never on a foreground, since most people never connect 1Password), boots the guest,
     /// and extracts, verifies and mounts `op` off the main thread. A failure is not kept, so the
@@ -352,8 +358,14 @@ final class Userland {
             Perf.mark("guest.dns.up")
             // Nor is a /tmp left full: what it clears is what a killed process left behind.
             try? await Guest.shared.clearTemporary()
-            // The same for the zone: the phone's zoneinfo mounted, then the link kept to its zone. With
-            // the mount refused the guest is on UTC; with a write refused, on whatever link stood.
+            // Claude Code's managed policy before any claude can start: the debug build's Haiku pin,
+            // or, in a release build, the removal of one a debug build left (`GuestPolicy`).
+            try await GuestPolicy.apply(GuestPolicy.forBuild, write: { try await Guest.shared.writeManagedSettings($0) },
+                                        log: { TopoLog(.resident).error($0) })
+            Perf.mark("guest.policy.done")
+            // The zone is not the boot's failure either: the phone's zoneinfo mounted, then the link kept
+            // to its zone. With the mount refused the guest is on UTC; with a write refused, on whatever
+            // link stood.
             try? Guest.shared.mountZoneinfo()
             await self.clock.start()
             Perf.mark("guest.tmp.zone.done")
@@ -375,7 +387,9 @@ final class Userland {
         // The digests read five megabytes and the import writes a few thousand files: blocking
         // work, so a queue of its own rather than the cooperative pool.
         DispatchQueue.global(qos: .utility).async {
+            Perf.mark("guest.import.begin")
             let result = Result { try installer.install(rootfs: rootfs, packages: packages) }
+            Perf.mark((try? result.get()) == nil ? "guest.import.failed" : "guest.import.end")
             Task { @MainActor in self.finish(result) }
         }
     }
@@ -403,6 +417,13 @@ final class Userland {
             readiness.append(continuation)
             prepare()
         }
+    }
+
+    /// Whether the fakefs is whole, which it is from a launch's first line on a phone that has one,
+    /// before `prepare` has looked and `phase` says so.
+    var hasRootfs: Bool {
+        if case .ready = phase { return true }
+        return installer.isReady
     }
 
     /// Whether every download is on the phone: the fakefs whole, bash in it, and Claude Code
@@ -434,6 +455,28 @@ final class Userland {
     }
 }
 
+extension Userland {
+    /// The guest's forwarder listening again if iOS took it during the suspension (a start of
+    /// one still running answers with its port and changes nothing), and the resolver's writes
+    /// for every change heard so far made: a frozen guest is continued only after this, so its
+    /// lookups have a resolver behind them.
+    func reviveForwarder() async {
+        // Started anew rather than asked for its port: one iOS took during the suspension can
+        // still answer with its old port until it hears the loss, and the guest would be continued
+        // toward a stub with no forwarder behind it.
+        await forwarder.stop()
+        _ = try? await forwarder.start()
+        // The resolver's writes for the stop and the start, waited for at most two seconds: one
+        // that keeps failing is retried behind the thaw rather than holding it.
+        let resolver = self.resolver
+        let (first, done) = AsyncStream<Void>.makeStream()
+        Task { @MainActor in await resolver.settle(); done.yield() }
+        let bound = Task { try? await Task.sleep(for: .seconds(2)); done.yield() }
+        for await _ in first { break }
+        bound.cancel()
+    }
+}
+
 #if DEBUG
 extension Userland {
     /// Stops the guest's forwarder, as iOS taking its listeners would, and waits for the
@@ -449,81 +492,23 @@ extension DebugRun {
     /// `stopped`: the guest command runs with the DNS forwarder stopped once the guest is booted.
     static let dnsVariable = "TOPO_DEBUG_DNS"
 
-    /// What the guest's authorization was granted, for the device run: the scope string and the
-    /// days left on the long-lived token (never a value), or that none is held and the guest runs
-    /// on the ordinary access token.
-    static func mintLine(_ guest: Tokens?, now: Date = Date()) -> String {
-        guard let guest else { return "userland: mint: none held, the guest runs on the ordinary access token" }
-        let scope = guest.scopes.isEmpty ? "(none returned)" : guest.scopes.joined(separator: " ")
-        let days = Int((guest.expiresAt.timeIntervalSince(now) / 86_400).rounded())
-        return "userland: mint scope: \(scope), expires in \(days) days"
-    }
-
-    /// Whether the ordinary tokens are still refreshable after sign-in, for the device run: one
-    /// refresh with the refresh token they hold, asking for their own scopes, and the scope string
-    /// it granted (never a value) or why it was refused. The refreshed tokens are written back, so
-    /// a refresh token the server rotates is not lost.
-    static func ordinaryRefreshLine(_ ordinary: Tokens?, provider: StoredTokenProvider) async -> String {
-        await ordinaryRefresh(ordinary, provider: provider).line
-    }
-
-    /// The refresh behind `ordinaryRefreshLine`, with its refusal when it was refused.
-    private static func ordinaryRefresh(_ ordinary: Tokens?, provider: StoredTokenProvider) async -> (line: String, refusal: (any Error)?) {
-        guard let ordinary else { return ("userland: ordinary refresh: not checked, not signed in", nil) }
-        guard !ordinary.refreshToken.isEmpty else {
-            return ("userland: ordinary refresh: not checked, no refresh token held (a seeded setup token)", nil)
-        }
-        do {
-            let refreshed = try await provider.refresh()
-            return ("userland: ordinary refresh scope: \(refreshed.scopes.isEmpty ? "(none returned)" : refreshed.scopes.joined(separator: " "))", nil)
-        } catch {
-            return ("userland: ordinary refresh failed: \(error)", error)
-        }
-    }
-
-    /// A fallback that answers with the refusal the launch's own refresh already met, so the
-    /// guest's hand-over does not spend a second grant on the same refresh token.
-    private struct Refused: TokenProvider {
-        let error: any Error
-        func accessToken() async throws -> String { throw error }
-    }
-
-    /// The guest's token and the launch's three lines about it, with one refresh grant at most:
-    /// the ordinary tokens are refreshed once for the diagnostic line first, so the fallback
-    /// hands over the access token that refresh wrote back rather than refreshing again, and a
-    /// refused refresh is the fallback's answer too. The lines are printed in the order the device
-    /// run reads them: the hand-over, the guest's token, the ordinary refresh. `provider` is the
-    /// app's one provider over the ordinary tokens, the chat's too, so a refresh the chat has in
-    /// flight is the one this joins.
-    static func handOver(port: UInt16, guestStore: TokenStore,
-                         provider: StoredTokenProvider) async -> (environment: [String: String], lines: [String]) {
-        let refresh = await ordinaryRefresh(try? provider.store.load(), provider: provider)
-        let fallback: TokenProvider = refresh.refusal.map { Refused(error: $0) } ?? provider
-        let credential = GuestCredential(store: guestStore, fallback: fallback)
-        do {
-            let handed = try await APIProxy.guestEnvironment(port: port, credential: credential)
-            return (handed.environment, [
-                "userland: proxy on \(APIProxy.baseURL(port: port)), guest token: \(handed.source == .longLived ? "long-lived" : "access token")",
-                mintLine(try? guestStore.load()),
-                refresh.line,
-            ])
-        } catch {
-            return ([:], ["userland: proxy on \(APIProxy.baseURL(port: port)), no guest token: \(error)", refresh.line])
-        }
+    /// What the guest's command is handed for its login, and the launch's line about it: the
+    /// developer's token as `CLAUDE_CODE_OAUTH_TOKEN` when the launch carried one, otherwise
+    /// nothing, and the command runs on whatever Claude Code's own login in the home holds.
+    static func handOver(developer: [String: String]) -> (environment: [String: String], lines: [String]) {
+        let credential = developer.isEmpty ? "none" : "the developer's token"
+        return (developer, ["userland: direct to Anthropic, credential: \(credential)"])
     }
 
     /// `TOPO_DEBUG_USERLAND=<command>`: on launch, fetch or reuse the rootfs and Claude Code, boot
-    /// the guest, verify Claude Code and mount it at `/usr/local/bin/claude`, start the API proxy on
-    /// loopback, start the tool service with `topo` in the home the resident gets (mounted, as the
-    /// resident's is), run the command under `/bin/sh -c` in `Guest.environment` (the environment every
-    /// launch path hands the guest, Claude Code's updater off in it) with `ANTHROPIC_BASE_URL`
-    /// pointing at the proxy, `CLAUDE_CODE_OAUTH_TOKEN` set to the guest's token and the tool
-    /// service's two variables, and print what
-    /// it wrote and how it exited, each line prefixed, for `scripts/simulator-run.sh --userland` to
-    /// assert on. The proxy's own lines are printed as `proxy:`. With no login the command still
-    /// runs, with the base URL and no token. The only path in the app that boots the guest.
-    /// Nothing at all when the variable is absent. `tokens` is the app's one provider over the
-    /// ordinary tokens.
+    /// the guest (Claude Code's managed policy, the Haiku pin, written in the boot), verify Claude
+    /// Code and mount it at `/usr/local/bin/claude`, start the tool service with `topo` in the home
+    /// the resident gets (mounted, as the resident's is), run the command under `/bin/sh -c` in
+    /// `Guest.environment` (the environment every launch path hands the guest, Claude Code's updater
+    /// off in it) with the developer's token as `CLAUDE_CODE_OAUTH_TOKEN` when the launch carried one
+    /// (`handOver`) and the tool service's two variables, and print what it wrote and how it exited,
+    /// each line prefixed, for `scripts/simulator-run.sh --userland` to assert on. With no token the
+    /// command runs on the home's login. Nothing at all when the variable is absent.
     /// What the guest's command wrote and how it exited, as the userland run prints them, every
     /// credential redacted: `env` there prints the guest's token and the tool service's.
     static func guestLines(output: String, errors: String, status: Int32) -> [String] {
@@ -536,7 +521,7 @@ extension DebugRun {
     }
 
     @MainActor
-    static func userland(_ userland: Userland = .shared, tokens: StoredTokenProvider,
+    static func userland(_ userland: Userland = .shared,
                          environment: [String: String] = ProcessInfo.processInfo.environment) async {
         guard let command = environment[userlandVariable], !command.isEmpty else { return }
         say("userland: \(userland.summary)")
@@ -562,15 +547,11 @@ extension DebugRun {
             }
             let milliseconds = Int(installed.verification / .milliseconds(1))
             say("userland: claude code \(installed.version) verified in \(milliseconds) ms, mounted at \(installed.command)")
-            let proxy = try APIProxy(log: { line in say("proxy: \(line)") })
-            let port = try await proxy.start()
-            defer { Task { await proxy.stop() } }
             var guestEnvironment = Guest.environment
-            guestEnvironment["ANTHROPIC_BASE_URL"] = APIProxy.baseURL(port: port)
             // The tool service and `topo`, as the resident has them, so a command can call a tool.
             guestEnvironment.merge(try await GuestResident.shared.prepareTools { line in say(line) }) { _, new in new }
             say("userland: tools on \(guestEnvironment[ToolService.urlVariable] ?? "nothing"), topo at \(GuestTools.command)")
-            let handed = await handOver(port: port, guestStore: KeychainTokenStore.guest, provider: tokens)
+            let handed = handOver(developer: GuestResident.developerEnvironment)
             guestEnvironment.merge(handed.environment) { _, new in new }
             handed.lines.forEach(say)
             // A debug command can be a whole `claude -p` turn under the emulator, and the script

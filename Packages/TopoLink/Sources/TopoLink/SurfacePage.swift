@@ -116,8 +116,10 @@ extension SurfaceDocument {
             transcript: Transcript(
                 complete: transcript.isComplete,
                 notice: notice,
+                // A person's words as said, without a spoken turn's mark (`SpokenMark`).
                 turns: transcript.ordered.map {
-                    Turn(ref: $0.ref.description, role: $0.role.rawValue, text: $0.text, at: $0.at)
+                    Turn(ref: $0.ref.description, role: $0.role.rawValue,
+                         text: $0.role == .person ? SpokenMark.words(in: $0.text) : $0.text, at: $0.at)
                 }),
             board: Board(cards: board.cards.map {
                 Card(id: $0.id.description, owner: $0.owner.rawValue, body: $0.body,

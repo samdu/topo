@@ -68,6 +68,9 @@ final class ScriptedProcess: ResidentProcess, @unchecked Sendable {
         pid = Self.pids.withLock { $0 += 1; return $0 }
     }
 
+    /// Every line written to it, in order.
+    var written: [String] { lock.withLock { sent } }
+
     /// The turns written to it, as the text of each `user` message.
     var turns: [String] {
         lock.withLock { sent }.compactMap { line in
@@ -77,20 +80,35 @@ final class ScriptedProcess: ResidentProcess, @unchecked Sendable {
         }
     }
 
-    /// The `uuid` each turn written to it carried, nil for one that carried none.
+    /// The `uuid` each turn written to it carried, nil for one that carried none; a control
+    /// request (the launch's `initialize`) is not a turn.
     var ids: [String?] {
-        lock.withLock { sent }.map { line in
-            (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["uuid"] as? String
+        lock.withLock { sent }.compactMap { line in
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  object["type"] as? String == "user" else { return nil }
+            return .some(object["uuid"] as? String)
         }
     }
 
     var terminated: Bool { lock.withLock { ended } }
 
+    /// Whether a turn written to it is echoed at once, as `--replay-user-messages` echoes it when
+    /// its turn begins: a suite that plays what comes before the echo turns it off and emits
+    /// `Lines.echo` itself.
+    var echoes: Bool {
+        get { lock.withLock { echoing } }
+        set { lock.withLock { echoing = newValue } }
+    }
+    private var echoing = true
+
     func write(_ line: String) async throws {
-        try lock.withLock {
+        let echo = try lock.withLock { () -> String? in
             if ended { throw GuestProcess.Failure.inputClosed }
             sent.append(line)
+            guard echoing else { return nil }
+            return ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["uuid"] as? String
         }
+        if let echo { continuation.yield(Lines.echo(echo)) }
     }
 
     func emit(_ line: String) { continuation.yield(line) }
@@ -141,6 +159,8 @@ final class ScriptedLauncher: ResidentLauncher, @unchecked Sendable {
     private var asked: [String?] = []
     private var told: [Bool?] = []
     private var thresholds: [Int?] = []
+    private var threadVariables: [String?] = []
+    private var notes: [String?] = []
     private var holdNext = false
     private var gate: CheckedContinuation<Void, Never>?
 
@@ -152,6 +172,10 @@ final class ScriptedLauncher: ResidentLauncher, @unchecked Sendable {
     var memories: [Bool?] { lock.withLock { told } }
     /// What each launch was told to compact at, in order.
     var compactions: [Int?] { lock.withLock { thresholds } }
+    /// The threads variable each launch was given, in order.
+    var threads: [String?] { lock.withLock { threadVariables } }
+    /// What each launch was told of the process before it, in order.
+    var notesTold: [String?] { lock.withLock { notes } }
     var last: ScriptedProcess? { processes.last }
 
     func holdNextLaunch() { lock.withLock { holdNext = true } }
@@ -167,12 +191,14 @@ final class ScriptedLauncher: ResidentLauncher, @unchecked Sendable {
         waiting?.resume()
     }
 
-    func launch(resume session: String?, model: String?, memory: Bool?, compactAt: Int?) async throws -> any ResidentProcess {
+    func launch(resume session: String?, model: String?, memory: Bool?, compactAt: Int?, threads: String?, note: String?) async throws -> any ResidentProcess {
         let hold = lock.withLock { () -> Bool in
             resumes.append(session)
             asked.append(model)
             told.append(memory)
             thresholds.append(compactAt)
+            threadVariables.append(threads)
+            notes.append(note)
             return holdNext
         }
         if hold {
@@ -210,6 +236,11 @@ enum Lines {
 
     static func text(_ text: String) -> String {
         #"{"type":"assistant","message":{"model":"claude-haiku-4-5-20251001","content":[{"type":"text","text":"\#(text)"}],"usage":{"input_tokens":3,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}},"session_id":"s"}"#
+    }
+
+    /// An input echoed as its turn begins (`--replay-user-messages`).
+    static func echo(_ id: String, text: String = "hi") -> String {
+        #"{"type":"user","message":{"role":"user","content":"\#(text)"},"uuid":"\#(id)","isReplay":true,"session_id":"s"}"#
     }
 
     static func result(_ text: String, session: String, error: Bool = false) -> String {

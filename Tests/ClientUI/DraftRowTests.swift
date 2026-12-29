@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// The person's next turn, driven from outside the app: written in the glass's field while the
@@ -60,6 +61,53 @@ final class DraftRowTests: XCTestCase {
         }
         XCTAssertLessThan(send.frame.maxY, app.keyboards.element.frame.minY, "the row is under the keyboard")
         shot(app, "row-empty")
+    }
+
+    /// The control for everything else opens the menu of what the screen offers over the row —
+    /// a file from the phone, a photo from the library — and the menu going away leaves the
+    /// words in the field: the row is the person's until they put the keyboard down.
+    func testTheControlForEverythingElseOpensItsMenuOverTheRow() throws {
+        let app = launch(owed: "")
+        keyboardMark(in: app).tap()
+        let field = ChatReading.field(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "the mark put no field in the glass")
+        XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 10), "no keyboard on screen")
+        field.typeText("what is this")
+        let more = app.buttons["composer-more"]
+        XCTAssertTrue(more.exists, "the row has no control for everything else")
+        more.tap()
+        let file = app.buttons["Attach a file"], photo = app.buttons["Choose a photo"]
+        XCTAssertTrue(file.waitForExistence(timeout: 5), "the control opened no menu with the file picker in it")
+        XCTAssertTrue(photo.exists, "the menu has no photo picker")
+        // The camera is offered where the simulator has one: buddybox's has none, a lent laptop's
+        // passes its own camera through, and the app asks the same device this runner does.
+        let camera = UIImagePickerController.isSourceTypeAvailable(.camera)
+        XCTAssertEqual(app.buttons["Take a photo"].exists, camera,
+                       camera ? "a simulator with a camera does not offer it" : "a simulator with no camera offers one")
+        let screen = app.buttons["Share your screen"]
+        XCTAssertTrue(screen.exists, "the menu has no way to share the screen")
+        XCTAssertLessThan(photo.frame.midY, screen.frame.midY, "the screen is not last")
+        XCTAssertLessThan(file.frame.midY, photo.frame.midY, "the file is not before the photo")
+        shot(app, "menu")
+        // A tap on the transcript, clear of the menu, puts it away and nothing else.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(file.waitForNonExistence(timeout: 5), "the menu did not go")
+        XCTAssertTrue(ChatReading.fieldShown(app), "the menu going took the row with it")
+        XCTAssertEqual(field.value as? String, "what is this", "the menu took the words")
+        XCTAssertTrue(field.hasKeyboardFocus, "the menu took the keyboard")
+        shot(app, "menu-gone")
+
+        // The way to the screen share is a sheet holding the system's button, and Done puts it away.
+        more.tap()
+        XCTAssertTrue(screen.waitForExistence(timeout: 5))
+        screen.tap()
+        let done = app.buttons["screen-share-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "the item put up no sheet")
+        XCTAssertTrue(app.descendants(matching: .any)["settings-screen-share"].waitForExistence(timeout: 5),
+                      "the sheet has no broadcast button")
+        shot(app, "screen-share")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5), "Done did not put the sheet away")
     }
 
     /// What is typed on the keyboard is in the field, and what is written past one line grows the
@@ -140,6 +188,14 @@ final class DraftRowTests: XCTestCase {
         shot(app, "row-most-lines-raised-again")
     }
 
+    /// What the margin beside a turn on its way holds, in any of its states: the spinner while
+    /// an attempt runs, the cancel while the turn waits, the resend once the line stopped on it.
+    /// Which it is at a moment depends on how far the line has got, which no suite controls.
+    private func onItsWay(_ app: TopoApplication) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label IN %@", ["Sending", "Cancel sending", "Send again"])).firstMatch
+    }
+
     /// Sending from the glass puts the turn on its way: the words are drawn once, in the row at
     /// the end of the transcript beside a spinner, the field is closed and the keyboard falls
     /// with the pane back at rest.
@@ -157,7 +213,7 @@ final class DraftRowTests: XCTestCase {
 
         app.buttons["Send"].tap()
 
-        XCTAssertTrue(app.descendants(matching: .any)["Sending"].waitForExistence(timeout: 10), "the turn went with nothing saying so")
+        XCTAssertTrue(onItsWay(app).waitForExistence(timeout: 10), "the turn went with nothing saying so")
         let row = app.descendants(matching: .any)[Self.row]
         XCTAssertTrue(row.waitForExistence(timeout: 5), "the words left the screen when the turn went")
         XCTAssertEqual(row.label, Self.words, "the row is not holding the words that went")
@@ -190,7 +246,7 @@ final class DraftRowTests: XCTestCase {
         let row = app.descendants(matching: .any)[Self.row]
         XCTAssertTrue(row.waitForExistence(timeout: 30), "the relaunch drew no row at all")
         XCTAssertEqual(row.label, Self.owed, "the row came back without the words on the line")
-        XCTAssertTrue(app.descendants(matching: .any)["Sending"].waitForExistence(timeout: 10),
+        XCTAssertTrue(onItsWay(app).waitForExistence(timeout: 10),
                       "the words came back with nothing saying they are on their way")
         XCTAssertFalse(ChatReading.fieldShown(app), "the words on their way can be typed over")
         XCTAssertFalse(ChatReading.field(app).isEnabled, "the field takes typing over words on their way")
@@ -253,7 +309,7 @@ final class DraftRowTests: XCTestCase {
 
     /// How many things on the screen say `words`, by their label or their value: what is written
     /// is drawn in one place.
-    private func drawings(of words: String, in app: XCUIApplication) -> Int {
+    private func drawings(of words: String, in app: TopoApplication) -> Int {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", words, words))
             .allElementsBoundByIndex.filter { $0.elementType == .staticText || $0.elementType == .textView || $0.elementType == .textField }.count
     }
@@ -270,13 +326,13 @@ final class DraftRowTests: XCTestCase {
         XCTFail("\(element.label) was still moving after \(timeout) s")
     }
 
-    private func keyboardMark(in app: XCUIApplication) -> XCUIElement {
+    private func keyboardMark(in app: TopoApplication) -> XCUIElement {
         let mark = app.buttons["Type instead"]
         XCTAssertTrue(mark.waitForExistence(timeout: 60), "the chat screen, with the glass under it")
         return mark
     }
 
-    private func shot(_ app: XCUIApplication, _ name: String) {
+    private func shot(_ app: TopoApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "draft-\(name)"
         attachment.lifetime = .keepAlways
@@ -290,7 +346,7 @@ final class DraftRowTests: XCTestCase {
     /// `owed` is what is on the harness's line at the launch, in place of whatever the last one
     /// left: a turn said and not settled stays on disk, so every test here says what it wants
     /// rather than inheriting the turn the test before it sent and never landed.
-    private func launch(owed: String) -> XCUIApplication {
+    private func launch(owed: String) -> TopoApplication {
         let app = TopoLaunch.app()
         app.launchEnvironment["TOPO_DEBUG_OUTBOX"] = owed
         app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = "ui-test-placeholder"

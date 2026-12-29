@@ -8,55 +8,25 @@ import XCTest
 
 @testable import Topo
 
-/// A loaded home for the judge, answering at once; it counts whether it was ever made, which is
-/// the only way HomeKit's prompt could be raised.
-@MainActor
-private final class LoadedHome: HomeStore {
-    var authorization: HMHomeManagerAuthorizationStatus = []
-    var changed: (@MainActor (HomeChange) -> Void)?
-    var records: [HomeRecord] = []
-    func homes() -> [HomeRecord] { records }
-    func read(_ characteristic: String) async throws -> HomeValue? { nil }
-    func write(_ value: HomeValue, to characteristic: String) async throws {}
-    func run(scene: String) async throws {}
+/// A tool in the table with no argument reader of its own.
+private struct NamedTool: Tool {
+    let name: String
+    var summary: String { name }
+    var usage: String { name }
+    func run(_ arguments: [String]) async -> ToolReply { .ok("") }
 }
 
 /// Review Focus 3, 4 and 9: `topo widget`'s images, its judgement of each `run` action at `set`,
 /// its round trip, and its reload.
 @MainActor
 final class WidgetToolTests: XCTestCase {
-    private static let lampID = "6A1F0C2E-0000-4000-8000-000000000001"
-    private static let lockID = "9B7E3D10-0000-4000-8000-000000000003"
-
-    private static func characteristic(_ id: String, _ name: String, _ format: String, valid: [Decimal]? = nil) -> HomeCharacteristic {
-        HomeCharacteristic(id: id, name: name, format: format, readable: true, writable: true, minimum: nil, maximum: nil,
-                           step: nil, validValues: valid, maxLength: nil, units: nil, value: nil)
-    }
-
-    /// A lamp, a lock, and a switch that only turns on.
-    private static let house = HomeRecord(
-        id: "H1", name: "The flat", primary: true,
-        accessories: [
-            HomeAccessory(id: lampID, name: "Desk lamp", room: "Office", category: "Lightbulb", reachable: true, services: [
-                HomeService(name: "Desk lamp", kind: "Lightbulb", characteristics: [
-                    characteristic("L-power", "power", "bool"),
-                    characteristic("L-once", "wake", "bool", valid: [1]),
-                ]),
-            ]),
-            HomeAccessory(id: lockID, name: "Front door", room: "Hall", category: "Door Lock", reachable: true, services: [
-                HomeService(name: "Front door", kind: "Lock Mechanism", characteristics: [
-                    characteristic("D-target", "lock", "uint8", valid: [0, 1]),
-                ]),
-            ]),
-        ],
-        scenes: [HomeScene(id: "SC-1111", name: "Good night"),
-                 HomeScene(id: "SC-LEAVE", name: "Leave", writes: [HMCharacteristicTypeTargetLockMechanismState])])
-
     private var folder: URL!
     private var home: URL!
     private var reloads: [String] = []
     private var scheduled: [@MainActor () -> Void] = []
     private var made = 0
+    /// The hosts the tool asked local network access for.
+    private var askedLocal: [URL] = []
     /// The records the tool's writes reach, in memory.
     private var records: InMemoryRecordDatabase!
     private var sync: SurfaceSync!
@@ -85,7 +55,7 @@ final class WidgetToolTests: XCTestCase {
             Task { @MainActor in
                 fake.authorization = [.determined, .authorized]
                 fake.changed?(.authorization)
-                fake.records = [Self.house]
+                fake.records = [House.house]
                 fake.changed?(.homes)
             }
             return fake
@@ -103,12 +73,18 @@ final class WidgetToolTests: XCTestCase {
         let home = home!
         let records = InMemoryRecordDatabase()
         self.records = records
-        let sync = SurfaceSync(records: { iCloud ? SurfaceRecords(database: records) : nil }, ensureZone: {}, mayOwn: { true }, demoted: { _ in true }, store: { store },
+        let sync = SurfaceSync(records: { iCloud ? SurfaceRecords(database: records) : nil }, ensureZone: {}, store: { store },
                                runner: "phone-test",
-                               defaults: UserDefaults(suiteName: "widget-tool-\(UUID().uuidString)")!, reloader: reloader)
+                               defaults: UserDefaults(suiteName: "widget-tool-\(UUID().uuidString)")!, login: LoginLife())
         self.sync = sync
-        return WidgetTool(judge: WidgetRunJudge(home: homeTool, notify: notify, reminders: nil),
-                          store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] })
+        // The table a call names a tool of, as the app's has them: `calendar`, `widget` and `timer`
+        // with no reader of their own, `control`, which has none in the app either, and `look`,
+        // which the judge holds to `LookTool.refusal`.
+        let tools: [any Tool] = [homeTool, notify, NamedTool(name: "calendar"), NamedTool(name: "widget"),
+                                 NamedTool(name: "timer"), NamedTool(name: "look"), NamedTool(name: "control")]
+        return WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }),
+                          store: { store }, reloader: { reloader }, sync: { sync }, home: { home }, placed: { [("systemSmall", "demo")] },
+                          askLocal: { _ in }, canvas: { .chat(screenWidth: 393, scale: 3) })
     }
 
     private static func document(_ controls: String) -> String {
@@ -126,17 +102,30 @@ final class WidgetToolTests: XCTestCase {
 
     // MARK: Review Focus 4
 
-    func testRunActionRefusedOffAllowlist() async throws {
+    /// Sam, 2026-12-09: no allowlist. Any call to a tool the table has is kept; a lock's target,
+    /// by its short name or resolved from its id against the loaded home, and a tool that reads
+    /// private data ask for unlock, said as `unlock:` with status 0; a tool the table lacks, or a
+    /// call its tool's reader does not take, is refused with a note.
+    func testAnyCallIsKeptAndTheSensitiveOnesAskForUnlock() async throws {
         let tool = try await tool(loaded: true)
-        let cases: [(String, [String])] = [
-            ("lock-by-name", ["home", "set", Self.lockID, "lock", "1"]),
-            ("lock-by-plan-name", ["home", "set", Self.lockID, "lock-target-state", "1"]),
-            ("lock-by-id", ["home", "set", Self.lockID, "D-target", "1"]),
-            ("calendar", ["calendar", "add", "Dinner"]),
-            ("widget", ["widget", "clear"]),
-            ("maps", ["maps", "search", "x", "--anywhere"]),
+        let kept: [(String, [String], Bool)] = [
+            ("lock-by-name", ["home", "set", House.lockID, "lock", "1"], true),
+            ("lock-by-id", ["home", "set", House.lockID, "D-target", "1"], true),
+            ("calendar", ["calendar", "add", "Dinner"], true),
+            ("widget", ["widget", "clear"], false),
+            ("note", ["notify", "hi"], false),
         ]
-        for (id, argv) in cases {
+        for (id, argv, unlock) in kept {
+            let reply = await tool.run(["set", "demo", Self.document(Self.button(id, argv))])
+            XCTAssertEqual(reply.status, ToolReply.ok, "\(id): \(reply.text)")
+            XCTAssertEqual(action(id), .run(argv), "\(id) lost its run")
+            XCTAssertEqual(store.read(slot: "demo")?.document.controls[id]?.unlock, unlock, "\(id): \(reply.text)")
+            XCTAssertEqual(reply.text.contains("unlock: \(id)"), unlock, "\(id): \(reply.text)")
+        }
+        // A lock's target by a name the lock has no characteristic of (its target is `lock`) is a
+        // call `topo home` would refuse at the tap, so it is refused here, not kept for unlock.
+        for (id, argv) in [("nothing", ["maps", "search", "x"]), ("malformed", ["notify"]),
+                           ("lock-by-plan-name", ["home", "set", House.lockID, "lock-target-state", "1"])] {
             let reply = await tool.run(["set", "demo", Self.document(Self.button(id, argv))])
             XCTAssertEqual(reply.status, ToolReply.refused, "\(id): \(reply.text)")
             XCTAssertEqual(action(id), .open, "\(id) kept its run")
@@ -150,10 +139,86 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertTrue(reply.text.contains("Attic fan"), reply.text)
         XCTAssertEqual(action("ghost"), .open)
 
-        let good = await tool.run(["set", "demo", Self.document(Self.button("lamp", ["home", "set", Self.lampID, "power", "on"]))])
+        let good = await tool.run(["set", "demo", Self.document(Self.button("lamp", ["home", "set", House.lampID, "power", "on"]))])
         XCTAssertEqual(good.status, ToolReply.ok, good.text)
-        XCTAssertEqual(action("lamp"), .run(["home", "set", Self.lampID, "power", "on"]))
+        XCTAssertEqual(action("lamp"), .run(["home", "set", House.lampID, "power", "on"]))
         XCTAssertFalse(good.text.contains("unchecked"), good.text)
+    }
+
+    /// The layout check's advice at `set`, kept in the slot's notes (docs/widgets.md, *The layout
+    /// check*). Mutant: the phone's slot edits made with no check (`.skipped`).
+    func testSetSaysWhatDoesNotFit() async throws {
+        var tool = try await tool(loaded: false)
+        tool.phone = { .reference }
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 200}]}}}"#
+        let reply = await tool.run(["set", "demo", tall])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let line = "advice: layout: systemSmall: the tree needs 138×200 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off"
+        XCTAssertTrue(reply.text.contains(line), reply.text)
+        XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
+    }
+
+    /// `set` on the phone does not write a document whose tree draws nothing anywhere: the slot
+    /// keeps what it held, and nothing is reloaded or owed. Mutants: the refusal downgraded to
+    /// advice; the check's empty trees not told.
+    func testSetRefusesATreeThatDrawsNothing() async throws {
+        var tool = try await tool(loaded: false)
+        tool.phone = { .reference }
+        let kept = await tool.run(["set", "demo", #"{"families": {"systemSmall": {"kind": "text", "text": "Kept"}}}"#])
+        XCTAssertEqual(kept.status, ToolReply.ok, kept.text)
+        let before = (try Data(contentsOf: store.url(slot: "demo")), store.notes(slot: "demo"), reloads, scheduled.count)
+        for (slot, there) in [("demo", true), ("new", false)] {
+            let reply = await tool.run(["set", slot, #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#])
+            XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+            XCTAssertEqual(reply.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+            XCTAssertEqual(store.slots().contains(slot), there)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.url(slot: "demo")), before.0)
+        XCTAssertEqual(store.notes(slot: "demo"), before.1)
+        XCTAssertEqual(reloads, before.2)
+        XCTAssertEqual(scheduled.count, before.3)
+    }
+
+    /// A hub's `set`, its layout check a call this phone's `RemoteCallRunner` takes: what the
+    /// phone's own `set` says of the layout, and the same refusal of an empty tree, with nothing
+    /// written on the phone. Mutants: `widget` not a tool a hub may ask for; the hub's `set` not
+    /// taking what the phone found; the empty trees left out of the answer; `check` writing the slot.
+    func testAHubsSetIsCheckedByThePhone() async throws {
+        var phone = try await tool(loaded: false)
+        phone.phone = { .reference }
+        let database = InMemoryRecordDatabase(), device = DeviceID("ios-test")
+        let runner = RemoteCallRunner(login: LoginLife(), device: device)
+        runner.install(tools: [phone], database: database)
+        runner.follow(signedIn: true)
+        let serving = Task { while !Task.isCancelled { await runner.check(via: "push"); try? await Task.sleep(for: .milliseconds(20)) } }
+        defer { serving.cancel() }
+        let hub = SurfaceStore(folder: folder.appendingPathComponent("Hub"))
+        let edits = WidgetSlotEdits(store: hub, expect: { _, _ in }, changed: { _, _ in }, layout: .ask { slot, text in
+            guard let answer = try? await RemoteCalls.call(["widget", "check", slot, text], on: device, from: DeviceID("mac-test"),
+                                                           in: database, interval: 0.05) else { return .unasked("no answer") }
+            return .answered(status: Int32(answer.status ?? -1), text: answer.text ?? "")
+        })
+        let empty = #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#
+        let refused = await edits.set("demo", empty) { @Sendable _ in .ok }
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertEqual(refused.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+        XCTAssertEqual(hub.slots(), [])
+        let tall = #"{"families": {"systemSmall": {"kind": "shape", "shape": "rectangle", "height": 200}, "default": {"kind": "gauge", "value": 3, "min": 0, "max": 9}}}"#
+        let there = await edits.set("demo", tall) { @Sendable _ in .ok }
+        XCTAssertEqual(store.slots(), [], "the check wrote on the phone")
+        XCTAssertEqual(reloads, [])
+        let here = await phone.run(["set", "demo", tall])
+        XCTAssertTrue(there.text.contains("advice: layout: systemSmall: the tree needs") && there.text.contains("advice: layout: accessoryInline: "), there.text)
+        XCTAssertEqual(there.text, here.text)
+        XCTAssertEqual(hub.notes(slot: "demo"), store.notes(slot: "demo"))
+        // An extra-large tree, an iPad's, is kept by both and checked by the phone at an iPad's size.
+        let wide = #"{"families": {"systemExtraLarge": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 400}]}}}"#
+        let hubs = await edits.set("wide", wide) { @Sendable _ in .ok }
+        XCTAssertTrue(hubs.text.contains("advice: layout: systemExtraLarge: at the smallest iPad's size, the tree needs"), hubs.text)
+        XCTAssertNotNil(hub.read(slot: "wide")?.document.families[.systemExtraLarge])
+        let phones = await phone.run(["set", "wide", wide])
+        XCTAssertEqual(hubs.text, phones.text)
+        XCTAssertNotNil(store.read(slot: "wide")?.document.families[.systemExtraLarge])
     }
 
     func testRunActionUncheckedWithoutHome() async throws {
@@ -167,15 +232,18 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertTrue(listed.text.contains("unchecked: fan"), listed.text)
     }
 
-    /// A scene that sets a lock's target is refused at `set` against a loaded home, and kept as
-    /// unchecked with none loaded, for the tap to judge.
-    func testASceneThatUnlocksIsRefusedAtWrite() async throws {
+    /// A scene that sets a lock's target asks for unlock at `set` against a loaded home, and is
+    /// kept as unchecked with none loaded, for the tap to judge: a tap not unlocked is refused it.
+    func testASceneThatUnlocksAsksForUnlockAtWrite() async throws {
         let loaded = try await tool(loaded: true)
         let reply = await loaded.run(["set", "demo", Self.document(Self.button("leave", ["home", "scene", "SC-LEAVE"]))])
-        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
-        XCTAssertEqual(action("leave"), .open)
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertTrue(reply.text.contains("unlock: leave"), reply.text)
+        XCTAssertEqual(action("leave"), .run(["home", "scene", "SC-LEAVE"]))
+        XCTAssertEqual(store.read(slot: "demo")?.document.controls["leave"]?.unlock, true)
         let night = await loaded.run(["set", "demo", Self.document(Self.button("night", ["home", "scene", "SC-1111"]))])
         XCTAssertEqual(night.status, ToolReply.ok, night.text)
+        XCTAssertEqual(store.read(slot: "demo")?.document.controls["night"]?.unlock, false)
 
         let unloaded = try await tool(loaded: false)
         let later = await unloaded.run(["set", "demo", Self.document(Self.button("leave", ["home", "scene", "SC-LEAVE"]))])
@@ -183,13 +251,34 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertTrue(later.text.contains("unchecked: leave"), later.text)
     }
 
+    /// A sensitive call the judge cannot read is both: listed as unchecked, as every call kept
+    /// unread is, and asking for unlock. A tool with no reader (`control`), and a lock's target
+    /// with no home loaded, each say `unchecked:` and `unlock:` and keep the control's unlock.
+    func testASensitiveUncheckedCallSaysBoth() async throws {
+        let unloaded = try await tool(loaded: false)
+        let cases: [(String, [String])] = [
+            ("secret", ["control", "secret", "set"]),
+            ("door", ["home", "set", House.lockID, "lock", "1"]),
+        ]
+        for (id, argv) in cases {
+            let reply = await unloaded.run(["set", "demo", Self.document(Self.button(id, argv))])
+            XCTAssertEqual(reply.status, ToolReply.ok, "\(id): \(reply.text)")
+            XCTAssertEqual(action(id), .run(argv), "\(id) lost its run")
+            XCTAssertTrue(reply.text.contains("unchecked: \(id): "), "\(id) lost its unchecked line: \(reply.text)")
+            XCTAssertTrue(reply.text.contains("unlock: \(id): "), "\(id) lost its unlock line: \(reply.text)")
+            XCTAssertEqual(store.read(slot: "demo")?.document.controls[id]?.unlock, true, "\(id): \(reply.text)")
+            XCTAssertTrue(store.notes(slot: "demo").contains { $0.hasPrefix("unchecked: \(id): ") }, "\(id): the notes lost it")
+        }
+        XCTAssertEqual(made, 0, "the judge made HomeKit's store, which is what asks the person")
+    }
+
     func testToggleJudgedBothWays() async throws {
         let tool = try await tool(loaded: true)
-        let reply = await tool.run(["set", "demo", Self.document(Self.button("wake", ["home", "set", Self.lampID, "wake"], kind: "toggle"))])
+        let reply = await tool.run(["set", "demo", Self.document(Self.button("wake", ["home", "set", House.lampID, "wake"], kind: "toggle"))])
         XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
         XCTAssertEqual(action("wake"), .open)
 
-        let both = await tool.run(["set", "demo", Self.document(Self.button("power", ["home", "set", Self.lampID, "power"], kind: "toggle"))])
+        let both = await tool.run(["set", "demo", Self.document(Self.button("power", ["home", "set", House.lampID, "power"], kind: "toggle"))])
         XCTAssertEqual(both.status, ToolReply.ok, both.text)
     }
 
@@ -222,6 +311,44 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertEqual(written.document.revision, 1)
     }
 
+    /// The phone's mind sets a slot's poll both ways, `set --poll` and `poll`, the listing says
+    /// it with how its fetch went, the record carries it, a host that may be on the home network
+    /// asks for local network access as a request's does, and `poll SLOT off` takes it away.
+    func testAPollIsSetBothWaysListedAndSaved() async throws {
+        var tool = try await tool(loaded: true)
+        tool.askLocal = { [unowned self] in askedLocal.append($0) }
+        let text = #"{"families": {"systemSmall": {"kind": "text", "text": "hi"}}}"#
+        let set = await tool.run(["set", "demo", text, "--poll", "https://example.com/news.json", "--every", "30"])
+        XCTAssertEqual(set.status, ToolReply.ok, set.text)
+        XCTAssertEqual(store.read(slot: "demo")?.document.poll, WidgetPoll(url: "https://example.com/news.json", every: 30))
+        let listed = await tool.run([])
+        XCTAssertTrue(listed.text.contains("  poll: https://example.com/news.json every 30 min\n  not fetched yet; drawing the set document\n"), listed.text)
+        await sync.flush()
+        let current = await records.current(SurfaceRecord.id(slot: "demo"))
+        let saved = try XCTUnwrap(SurfaceRecord(XCTUnwrap(current)))
+        XCTAssertEqual(WidgetDocument.read(saved.document, from: .store).document.poll?.url, "https://example.com/news.json")
+        XCTAssertEqual(askedLocal, [URL(string: "https://example.com/news.json")!], "a host name may be on the home network")
+
+        let poll = await tool.run(["poll", "demo", "https://192.168.1.20/board.json"])
+        XCTAssertEqual(poll.status, ToolReply.ok, poll.text)
+        XCTAssertEqual(poll.text, "poll: demo, https://192.168.1.20/board.json every 15 min\n")
+        XCTAssertEqual(askedLocal.last, URL(string: "https://192.168.1.20/board.json")!)
+        let count = askedLocal.count
+        _ = await tool.run(["poll", "demo", "https://8.8.8.8/board.json"])
+        XCTAssertEqual(askedLocal.count, count, "a public address asked for local network access")
+        await sync.flush()
+        let polled = await records.current(SurfaceRecord.id(slot: "demo"))
+        let again = try XCTUnwrap(SurfaceRecord(XCTUnwrap(polled)))
+        XCTAssertEqual(WidgetDocument.read(again.document, from: .store).document.poll?.url, "https://8.8.8.8/board.json")
+
+        let off = await tool.run(["poll", "demo", "off"])
+        XCTAssertEqual(off.text, "poll: demo, off\n")
+        XCTAssertNil(store.read(slot: "demo")?.document.poll)
+        let usage = await tool.run(["poll", "demo"])
+        XCTAssertEqual(usage.status, ToolReply.usage)
+        XCTAssertTrue(usage.text.hasPrefix("topo: widget poll takes SLOT URL [--every MINUTES], or SLOT off\n"), usage.text)
+    }
+
     func testAPartialDocumentIsStatusSixWithWhatWasKeptWritten() async throws {
         let tool = try await tool(loaded: true)
         let text = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "text", "text": "kept"}, {"kind": "marquee"}]}}}"#
@@ -252,8 +379,8 @@ final class WidgetToolTests: XCTestCase {
         let reading = WidgetDocument.read(WidgetTool.example)
         XCTAssertEqual(reading.notes, [])
         var kinds: Set<String> = []
-        reading.document.tree(for: .systemMedium)?.walk { kinds.insert($0.kind) }
-        XCTAssertEqual(kinds, ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "topo",
+        for tree in reading.document.families.values { tree.walk { kinds.insert($0.kind) } }
+        XCTAssertEqual(kinds, ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",
                                "spacer", "divider", "button", "toggle", "link"])
     }
 
@@ -290,21 +417,21 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertFalse(SurfaceRecords.Read(gone).holds, "the record outlived its slot")
     }
 
-    /// The last slot cleared while its record's delete cannot go: the list says the watch still
+    /// The last slot cleared while its record's delete cannot go: the list says the other devices still
     /// has it, rather than that there are no slots and nothing more.
     func testAClearedSlotsDeleteOwedIsReportedBehind() async throws {
         let offline = try await tool(loaded: true, iCloud: false)
         _ = await offline.run(["set", "demo", WidgetTool.example])
         _ = await offline.run(["clear", "demo"])
         await sync.flush()
-        XCTAssertEqual(sync.owed, ["demo": .delete])
+        XCTAssertEqual(sync.owed, ["demo": .clear])
         let listed = await offline.run([])
         XCTAssertTrue(listed.text.contains("no slots"), listed.text)
         XCTAssertTrue(listed.text.contains("slot: demo, cleared; record behind"), listed.text)
     }
 
     /// A clear of every slot that fails part-way owes a delete for each slot whose document went
-    /// before it failed, so the watch is not left with slots the phone no longer has.
+    /// before it failed, so no other device is left with slots the person cleared.
     func testAClearFailingPartWayOwesWhatWent() async throws {
         let offline = try await tool(loaded: true, iCloud: false)
         _ = await offline.run(["set", "alpha", WidgetTool.example])
@@ -319,7 +446,7 @@ final class WidgetToolTests: XCTestCase {
         let reply = await offline.run(["clear"])
         XCTAssertNotEqual(reply.status, ToolReply.ok, reply.text)
         await sync.flush()
-        XCTAssertEqual(sync.owed, ["alpha": .delete, "beta": .delete], "a slot removed before the failure owes nothing")
+        XCTAssertEqual(sync.owed, ["alpha": .clear, "beta": .clear], "a slot removed before the failure owes nothing")
     }
 
     /// The document is written and the notes are not: the record is still owed the document.
@@ -335,7 +462,7 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertNotEqual(reply.status, ToolReply.ok, reply.text)
         XCTAssertNotNil(store.read(slot: "demo"))
         await sync.flush()
-        XCTAssertEqual(sync.owed, ["demo": .save], "a written document owed its record nothing")
+        XCTAssertEqual(sync.owed, ["demo": .whole], "a written document owed its record nothing")
     }
 
     func testTapsSayTheStatusAndNoOutput() async throws {

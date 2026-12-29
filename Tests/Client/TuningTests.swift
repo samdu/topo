@@ -33,7 +33,7 @@ final class TuningTests: XCTestCase {
     /// Each slider sets its field, worn over the vault's look, and nothing else moves.
     func testEachKnobSetsItsFieldAndNoOther() throws {
         let values: [Tuning.Knob: Double] = [.clearance: 0, .replyTrailingInset: 60, .personLeadingInset: 140,
-                                             .scale: 1.5, .roamSpeed: 120]
+                                             .scale: 1.5, .stride: 120]
         for (knob, value) in values {
             let tuning = Tuning(defaults: defaults())
             tuning.set(knob, to: value)
@@ -56,7 +56,7 @@ final class TuningTests: XCTestCase {
             }
             for past in [knob.range.lowerBound - 1, knob.range.upperBound + 1] {
                 let tuning = Tuning(defaults: defaults())
-                let other: Tuning.Knob = knob == .roamSpeed ? .clearance : .roamSpeed
+                let other: Tuning.Knob = knob == .stride ? .clearance : .stride
                 tuning.set(other, to: other.range.lowerBound)
                 tuning.set(knob, to: past)
                 let worn = tuning.worn(over: vault)
@@ -120,6 +120,34 @@ final class TuningTests: XCTestCase {
         XCTAssertEqual(back.mascot.pin, CGPoint(x: 0.1, y: 0.2))
     }
 
+    // MARK: His frame rate
+
+    /// The settings sheet sets no frame rate: one an earlier build's sheet kept beside the
+    /// placement is not worn, in a debug build or a release one, the placement beside it is, and
+    /// the next save drops it.
+    func testAFrameRateAnEarlierSheetKeptIsNotWorn() throws {
+        let store = defaults()
+        store.set(#"{"mascot": {"frameInterval": 0.05, "placement": "glass"}}"#, forKey: Tuning.key)
+        for knobs in [true, false] {
+            let worn = Tuning(defaults: store, knobs: knobs).worn(over: vault)
+            XCTAssertEqual(try LookCensus.different(worn, vault), ["mascot.placement"], "the kept rate was worn")
+        }
+        Tuning(defaults: store).place(.roam)
+        XCTAssertFalse(try XCTUnwrap(store.string(forKey: Tuning.key)).contains("frameInterval"), "the kept rate was written back")
+    }
+
+    /// The mind's hand on `mascot.frameInterval` is its own, as any field's is: kept, worn and
+    /// taken back.
+    func testTheMindsIntervalIsWornAndTakenBack() throws {
+        let store = defaults()
+        let tuning = Tuning(defaults: store)
+        let set = tuning.set(["mascot", "frameInterval"], to: 1.0 / 25, over: vault)
+        XCTAssertEqual(set.kept, ["mascot.frameInterval"])
+        XCTAssertEqual(Tuning(defaults: store).worn(over: vault).mascot.frameInterval, 1.0 / 25)
+        XCTAssertEqual(tuning.reset([["mascot", "frameInterval"]]), [.reset])
+        XCTAssertEqual(try LookCensus.different(Tuning(defaults: store).worn(over: vault), vault), [])
+    }
+
     /// The settings sheet's placement is kept on its own, and choosing `pinned` there keeps
     /// whatever pin there is — the one a drag left, or the look's.
     func testThePlacementChosenKeepsThePin() {
@@ -147,12 +175,12 @@ final class TuningTests: XCTestCase {
         XCTAssertEqual(worn.mascot.pin, vault.mascot.pin)
     }
 
-    /// A release build has no sliders, so it wears none of their values: slider values a debug
-    /// install left in the defaults are read as nothing, the placement and the pin beside them are
-    /// worn, and the next write keeps only what the release build shows.
+    /// A release build has no Tuning sliders, so it wears none of their values: slider values a
+    /// debug install left in the defaults are read as nothing, the placement and the pin beside
+    /// them are worn, and the next write keeps only what the release build shows.
     func testAReleaseBuildWearsOnlyThePlacementAndThePin() throws {
         let store = defaults()
-        store.set(#"{"mascot": {"clearance": 40, "scale": 2, "placement": "pinned", "pin": {"x": 0.2, "y": 0.4}}, "transcript": {"replyTrailingInset": 90}}"#,
+        store.set(#"{"mascot": {"clearance": 40, "scale": 2, "placement": "pinned", "pin": {"x": 0.2, "y": 0.4}, "frameInterval": 0.05}, "transcript": {"replyTrailingInset": 90}}"#,
                   forKey: Tuning.key)
         let release = Tuning(defaults: store, knobs: false)
         XCTAssertEqual(release.values, [:])

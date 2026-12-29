@@ -1,7 +1,9 @@
 import Contacts
+import CoreLocation
 import EventKit
 import Foundation
 import os
+import TopoCore
 import TopoTools
 import UserNotifications
 import XCTest
@@ -88,6 +90,12 @@ private final class Reminders: ReminderStore, @unchecked Sendable {
             return records[index]
         }
     }
+    var details: [String: ItemDetail] = [:]
+    func reminder(id: String) async throws -> (reminder: ReminderRecord, detail: ItemDetail)? {
+        lock.withLock {
+            records.first { $0.id == id }.map { (reminder: $0, detail: details[id] ?? ItemDetail()) }
+        }
+    }
 }
 
 private final class Events: EventStore, @unchecked Sendable {
@@ -116,25 +124,15 @@ private final class Events: EventStore, @unchecked Sendable {
             return record
         }
     }
-}
-
-private final class Scheduler: NotificationScheduler, @unchecked Sendable {
-    private let lock = NSLock()
-    var scheduled: [PendingNotification] = []
-    func schedule(id: String, title: String, body: String?, at: Date) async throws {
-        lock.withLock { scheduled.append(PendingNotification(id: id, title: title, due: at)) }
-    }
-    func pending() async -> [PendingNotification] {
-        lock.withLock { scheduled + [PendingNotification(id: "someone-else", title: "not ours", due: nil)] }
-    }
-    func cancel(id: String) async -> Bool {
+    var details: [String: ItemDetail] = [:]
+    func event(id: String) async throws -> (event: EventRecord, detail: ItemDetail)? {
         lock.withLock {
-            let before = scheduled.count
-            scheduled.removeAll { $0.id == id }
-            return scheduled.count < before
+            records.first { $0.id == id }.map { (event: $0, detail: details[id] ?? ItemDetail()) }
         }
     }
 }
+
+private typealias Scheduler = FakeNotificationScheduler
 
 private struct Directory: ContactDirectory {
     let people = [
@@ -143,6 +141,16 @@ private struct Directory: ContactDirectory {
     ]
     func search(_ query: String) async throws -> [ContactRecord] { people.filter { $0.name.localizedCaseInsensitiveContains(query) } }
     func contact(id: String) async throws -> ContactRecord? { people.first { $0.id == id } }
+    func groups() async throws -> [ContactGroup] {
+        [ContactGroup(id: "g1", name: "Family", account: "iCloud"), ContactGroup(id: "g2", name: "Climbing", account: nil)]
+    }
+    func members(group id: String) async throws -> [ContactRecord]? {
+        switch id {
+        case "g1": people
+        case "g2": []
+        default: nil
+        }
+    }
 }
 
 private struct Place: Locator {
@@ -154,6 +162,39 @@ private struct Place: Locator {
 
 final class PhoneToolsTests: XCTestCase {
     private let noon = ISO8601DateFormatter().date(from: "2026-09-26T19:00:00Z")!
+
+    // MARK: The bound
+
+    /// A `work` still running at the bound is told it is no longer wanted: a geocode or a read
+    /// that honours cancellation stops there rather than running on with its answer going nowhere.
+    func testWorkStillRunningAtTheBoundIsCancelled() async {
+        let stopped = expectation(description: "the work saw its cancellation")
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let reply: Int? = await PhoneTool.within(.milliseconds(50)) {
+            try? await Task.sleep(for: .seconds(30))
+            cancelled.withLock { $0 = Task.isCancelled }
+            stopped.fulfill()
+            return 1
+        }
+        XCTAssertNil(reply)
+        await fulfillment(of: [stopped], timeout: 5)
+        XCTAssertTrue(cancelled.withLock { $0 })
+    }
+
+    /// The other way round: work that answers at once lets the bound's sleep go too, rather than
+    /// leaving it to run out its time. Seen through what a task holds: the bound's task carries the
+    /// caller's task-locals, so an object bound there outlives the call only while that task runs.
+    func testTheBoundsSleepIsCancelledWhenTheWorkAnswersAtOnce() async throws {
+        let watched = Watched()
+        let reply: Int? = await Watched.$held.withValue(watched.object) {
+            await PhoneTool.within(.seconds(60)) { 1 }
+        }
+        XCTAssertEqual(reply, 1)
+        watched.object = nil
+        let deadline = ContinuousClock.now + .seconds(5)
+        while watched.alive, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(watched.alive, "the bound's task still runs after the work answered")
+    }
 
     // MARK: Permission first
 
@@ -381,6 +422,134 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertFalse(all.text.contains("…"))
     }
 
+    /// The inbox keeps a hash of each line, so a watched line may change only when its item does.
+    /// Mutant: a moment written in the device's zone, which a change of zone tells again as news.
+    func testAWatchedLineIsWrittenTheSameInAnyTimeZone() async {
+        let moment = Date(timeIntervalSince1970: 1_790_000_000)   // 2026-09-21T14:13:20Z
+        let event = EventRecord(id: "e1", title: "Dentist", calendar: "Home (iCloud)", start: moment, end: moment.addingTimeInterval(3600),
+                                allDay: false, location: "Valencia St")
+        XCTAssertEqual(CalendarTool.watched(event), "e1 | Dentist | 2026-09-21T14:13:20Z to 2026-09-21T15:13:20Z | Home (iCloud)")
+        let zoned = ReminderRecord(id: "r1", title: "Call", list: "Home", due: ToolDates.Reading(date: moment, hasTime: true), done: false, notes: "long notes")
+        XCTAssertEqual(RemindersTool.watched(zoned), "r1 | Call | Home | due 2026-09-21T14:13:20Z")
+        var held = zoned
+        held.dueHeld = "2026-09-21T09:00"
+        XCTAssertEqual(RemindersTool.watched(held), "r1 | Call | Home | due 2026-09-21T09:00")
+        // An all-day event's days are the device's own, which is what EventKit hands a day in.
+        let day = Calendar.current.startOfDay(for: moment)
+        let visit = EventRecord(id: "e2", title: "Helen visits", calendar: "Home", start: day, end: day.addingTimeInterval(2 * 86400), allDay: true, location: nil)
+        XCTAssertEqual(CalendarTool.watched(visit), "e2 | Helen visits | all day \(ToolDates.day(day)) to \(ToolDates.day(day.addingTimeInterval(86400 + 3600))) | Home")
+        XCTAssertEqual(RemindersTool.watched(ReminderRecord(id: "r2", title: "Someday", list: "Home", due: nil, done: false, notes: nil)),
+                       "r2 | Someday | Home | no due date")
+
+        // What the reminder holds: its own day and minute where it names no zone, the moment where it does.
+        var floating = DateComponents(year: 2026, month: 9, day: 21, hour: 9, minute: 5)
+        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T09:05")
+        XCTAssertEqual(EventKitStore.held(DateComponents(year: 2026, month: 9, day: 21), at: moment), "2026-09-21")
+        floating.timeZone = TimeZone(identifier: "America/Los_Angeles")
+        XCTAssertEqual(EventKitStore.held(floating, at: moment), "2026-09-21T14:13:20Z")
+    }
+
+    /// Codex on #837: the cut falls after the same reminders wherever the device is, so the order
+    /// is by what each line says. A reminder with no time zone is a different moment in each zone
+    /// (its `due.date` here is one zone's reading of it); its written due date is not.
+    /// Mutant: the listing ordered by `due.date`, which puts the floating one first in one zone and last in another.
+    func testTheWatchedOrderDoesNotMoveWithTheTimeZone() async {
+        let store = Reminders()
+        let tool = RemindersTool(store: store, authorizer: Permission("Reminders"), broker: PermissionBroker())
+        let noonUTC = ISO8601DateFormatter().date(from: "2026-09-21T12:00:00Z")!
+        var orders: [String] = []
+        // 09:00 with no zone, read in Los Angeles (16:00Z) and then in UTC (09:00Z).
+        for reading in ["2026-09-21T16:00:00Z", "2026-09-21T09:00:00Z"] {
+            let moment = ISO8601DateFormatter().date(from: reading)!
+            store.records = [
+                ReminderRecord(id: "floating", title: "A", list: "Home", due: ToolDates.Reading(date: moment, hasTime: true), done: false, notes: nil,
+                               dueHeld: "2026-09-21T09:00"),
+                ReminderRecord(id: "zoned", title: "B", list: "Home", due: ToolDates.Reading(date: noonUTC, hasTime: true), done: false, notes: nil,
+                               dueHeld: "2026-09-21T12:00:00Z"),
+                ReminderRecord(id: "undated", title: "C", list: "Home", due: nil, done: false, notes: nil),
+            ]
+            orders.append((await tool.run(["--watch"])).text)
+        }
+        XCTAssertEqual(orders[0], "floating | A | Home | due 2026-09-21T09:00\nzoned | B | Home | due 2026-09-21T12:00:00Z\nundated | C | Home | no due date\n")
+        XCTAssertEqual(orders[1], orders[0])
+    }
+
+    /// Codex on #837: the calendar's watched lines are ordered by what each says, so an all-day
+    /// event and a timed one keep their places whichever zone the device is in, and two at one
+    /// moment are ordered by id, not title. The events come shuffled; an all-day event's start is
+    /// the device's midnight, as EventKit hands it.
+    /// Mutants: no sort; the listing's own order by start and title.
+    func testTheCalendarsWatchedOrderIsByTheLinesInAnyZone() async throws {
+        let events = Events()
+        let moment = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-21T12:00:00Z"))
+        let early = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-09-21T03:00:00Z"))
+        let tool = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { early - 3600 })
+        let zone = NSTimeZone.default
+        defer { NSTimeZone.default = zone }
+        var orders: [[String]] = []
+        // Tokyo's midnight of the 21st is before 03:00Z, Los Angeles's after it.
+        for name in ["Asia/Tokyo", "America/Los_Angeles"] {
+            NSTimeZone.default = try XCTUnwrap(TimeZone(identifier: name))
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = NSTimeZone.default
+            let midnight = calendar.startOfDay(for: moment)
+            events.records = [
+                EventRecord(id: "late-b", title: "Alpha", calendar: "Home", start: moment, end: moment + 600, allDay: false, location: nil),
+                EventRecord(id: "early", title: "Early", calendar: "Home", start: early, end: early + 600, allDay: false, location: nil),
+                EventRecord(id: "day", title: "Visit", calendar: "Home", start: midnight, end: midnight + 86400, allDay: true, location: nil),
+                EventRecord(id: "late-a", title: "Zed", calendar: "Home", start: moment, end: moment + 600, allDay: false, location: nil),
+            ]
+            let listed = await tool.run(["--watch"])
+            orders.append(listed.text.split(separator: "\n").map { String($0.prefix { $0 != " " }) })
+        }
+        XCTAssertEqual(orders[0], ["day", "early", "late-a", "late-b"])
+        XCTAssertEqual(orders[1], orders[0])
+    }
+
+    /// Mutant: the watched listing left as long as the reminders are, which the inbox ends and
+    /// tells nothing for, at every run.
+    func testAWatchedListingFitsWhatASourceMayPrint() async {
+        let store = Reminders()
+        store.records = (1...900).map {
+            ReminderRecord(id: "u\($0)", title: String(repeating: "é", count: 300), list: "Home", due: nil, done: false,
+                           notes: String(repeating: "n", count: 400))
+        } + [ReminderRecord(id: "x1", title: "Finished", list: "Home", due: nil, done: true, notes: nil)]
+        let tool = RemindersTool(store: store, authorizer: Permission("Reminders"), broker: PermissionBroker())
+        XCTAssertEqual(try tool.parse(["--watch", "--list", "Home"]), .watch(list: "Home"))
+        XCTAssertThrowsError(try tool.parse(["--watch", "--done"]))
+        let reply = await tool.run(["--watch"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertLessThanOrEqual(reply.text.utf8.count, WatchListing.budget)
+        let lines = reply.text.split(separator: "\n")
+        XCTAssertTrue(lines.allSatisfy { $0.count <= 600 })
+        XCTAssertTrue(lines.last?.hasPrefix("more reminders than a source may print") ?? false, String(lines.last ?? ""))
+        XCTAssertFalse(reply.text.contains("nnnn") || reply.text.contains("Finished"))
+        // Reminders are kept, each title cut to its 120 characters. Mutant: only the last line printed.
+        XCTAssertGreaterThan(lines.count, 100)
+        XCTAssertEqual(lines.first.map(String.init), "u1 | " + String(repeating: "é", count: 120) + " | Home | no due date")
+        // The same list printed again is the same lines.
+        let again = await tool.run(["--watch"])
+        XCTAssertEqual(again.text, reply.text)
+
+        let events = Events()
+        let now = noon
+        let calendar = CalendarTool(store: events, authorizer: Permission("Calendars"), broker: PermissionBroker(), now: { now })
+        let none = await calendar.run(["--watch"])
+        events.records = (1...900).map {
+            EventRecord(id: "e\($0)", title: String(repeating: "é", count: 300), calendar: "Home", start: now.addingTimeInterval(Double($0) * 60),
+                        end: now.addingTimeInterval(Double($0) * 60 + 600), allDay: false, location: String(repeating: "l", count: 400))
+        }
+        let many = await calendar.run(["--watch"])
+        let rows = many.text.split(separator: "\n")
+        XCTAssertLessThanOrEqual(many.text.utf8.count, WatchListing.budget)
+        XCTAssertGreaterThan(rows.count, 100)
+        XCTAssertTrue(rows.first?.hasPrefix("e1 | " + String(repeating: "é", count: 120) + " | 2026-09-26T19:01:00Z to ") ?? false, String(rows.first ?? ""))
+        XCTAssertTrue(rows.last?.hasPrefix("more events than a source may print") ?? false)
+        XCTAssertFalse(many.text.contains("llll"))
+        XCTAssertEqual(none.text, "no events\n")
+        XCTAssertEqual(events.asked?.1, noon.addingTimeInterval(7 * 86400))
+    }
+
     func testRemindersRefuseWhatTheyDoNotTake() async {
         let tool = RemindersTool(store: Reminders(), authorizer: Permission(), broker: PermissionBroker())
         for arguments in [["add"], ["add", "a", "b"], ["done"], ["delete", "r1"], ["--colour", "red"], ["add", "x", "--due", "tomorrow"]] {
@@ -526,6 +695,354 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(reply9.status, ToolReply.usage)
     }
 
+    /// `--action ID:TITLE` puts buttons on the notification, in the order given, its payload naming
+    /// the notification's own id; a notification without one carries none.
+    func testNotifyActionsTravelWithTheNotification() async throws {
+        let scheduler = Scheduler()
+        let noon = noon
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                              now: { noon }, makeID: { "topo-abc" }, buttonsHeld: false)
+        let reply = await tool.run(["Start the sprint?", "Seven items", "--action", "ok:OK", "--action=later:Not now", "--in", "5m"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertTrue(reply.text.hasSuffix(" | buttons ok, later\n"), reply.text)
+        let buttons = try XCTUnwrap(scheduler.buttons["topo-abc"])
+        XCTAssertEqual(buttons, NoticeButtons(notice: "topo-abc", buttons: [.init(id: "ok", title: "OK"), .init(id: "later", title: "Not now")]))
+        XCTAssertEqual(NoticeButtons.read(userInfo: buttons.userInfo, notification: "topo-abc"), buttons)
+        let plain = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                               now: { noon }, makeID: { "topo-def" })
+        _ = await plain.run(["Stretch"])
+        XCTAssertNil(scheduler.buttons["topo-def"])
+        XCTAssertEqual(scheduler.scheduled.count, 2)
+        // Every form of the send carries them: now, at a time, after a span.
+        for (index, timing) in [[], ["--at", "2026-09-27T10:00"], ["--in", "90s"]].enumerated() {
+            let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                                  now: { noon }, makeID: { "topo-t\(index)" }, buttonsHeld: false)
+            let sent = await tool.run(["x", "--action", "ok:OK"] + timing)
+            XCTAssertEqual(sent.status, ToolReply.ok, sent.text)
+            XCTAssertEqual(scheduler.buttons["topo-t\(index)"]?.buttons.map(\.id), ["ok"], "\(timing)")
+        }
+    }
+
+    /// A button the payload could not carry is refused at the send, and nothing is scheduled: a
+    /// fifth, an id twice, an id or a title out of bounds, one with no title, and `--action` on a
+    /// form that is not a send.
+    func testNotifyRefusesAButtonItCannotCarry() async {
+        let scheduler = Scheduler()
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(), buttonsHeld: false)
+        let five = (1...5).flatMap { ["--action", "b\($0):B\($0)"] }
+        for arguments in [["x"] + five, ["x", "--action", "ok:OK", "--action", "ok:Yes"], ["x", "--action", "OK:OK"],
+                          ["x", "--action", "a.b:OK"], ["x", "--action", "ok"], ["x", "--action", "ok:"],
+                          ["x", "--action", "ok:" + String(repeating: "x", count: 33)], ["list", "--action", "ok:OK"],
+                          ["cancel", "topo-abc", "--action", "ok:OK"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments): \(reply.text)")
+        }
+        XCTAssertTrue(scheduler.scheduled.isEmpty)
+        let four = await tool.run(["x"] + (1...4).flatMap { ["--action", "b\($0):B\($0)"] })
+        XCTAssertEqual(four.status, ToolReply.ok, four.text)
+    }
+
+    /// `--unlock` sets every button's unlock flag, which the payload carries to the surfaces as
+    /// `.authenticationRequired`, and nothing more; on a send with no button, or on a form that is
+    /// not a send, it is refused and nothing is scheduled.
+    func testNotifyUnlockSetsEveryButtonsFlag() async throws {
+        let scheduler = Scheduler()
+        let noon = noon
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                              now: { noon }, makeID: { "topo-abc" }, buttonsHeld: false)
+        let reply = await tool.run(["Open the door?", "--action", "yes:Yes", "--action", "no:No", "--unlock"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let buttons = try XCTUnwrap(scheduler.buttons["topo-abc"])
+        // The flag and nothing more: no other part of a button moves with it.
+        let flagged = [NoticeButtons.Button(id: "yes", title: "Yes", unlock: true), NoticeButtons.Button(id: "no", title: "No", unlock: true)]
+        XCTAssertEqual(buttons.buttons, flagged)
+        let read = try XCTUnwrap(NoticeButtons.read(userInfo: buttons.userInfo, notification: "topo-abc"))
+        XCTAssertEqual(read.buttons, flagged)
+        XCTAssertEqual(read.actions(on: .phone).map(\.options), [.authenticationRequired, .authenticationRequired])
+        let plain = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker(),
+                               now: { noon }, makeID: { "topo-def" }, buttonsHeld: false)
+        _ = await plain.run(["x", "--action", "ok:OK"])
+        XCTAssertEqual(scheduler.buttons["topo-def"]?.buttons.map(\.unlock), [false])
+        let count = scheduler.scheduled.count
+        for arguments in [["x", "--unlock"], ["list", "--unlock"], ["taps", "--unlock"]] {
+            let refused = await tool.run(arguments)
+            XCTAssertEqual(refused.status, ToolReply.usage, "\(arguments): \(refused.text)")
+        }
+        XCTAssertEqual(scheduler.scheduled.count, count)
+    }
+
+    /// Every build holds a notice's buttons back until the watch can answer (#967): `--action` and
+    /// `--unlock` are refused with the reason and nothing is scheduled, and a plain notification
+    /// still goes. The tool as the app makes it is the one asked, so a build that lets a button
+    /// through fails here.
+    func testEveryBuildHoldsANoticesButtons() async {
+        XCTAssertTrue(NoticeButtons.held)
+        let scheduler = Scheduler()
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker())
+        for arguments in [["x", "--action", "ok:OK"], ["x", "--action=ok:OK", "--in", "5m"], ["x", "--action", "yes:Yes", "--unlock"], ["x", "--unlock"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.failed, "\(arguments): \(reply.text)")
+            XCTAssertTrue(reply.text.contains(NotifyTool.heldRefusal), reply.text)
+        }
+        XCTAssertTrue(scheduler.scheduled.isEmpty)
+        let plain = await tool.run(["Stretch"])
+        XCTAssertEqual(plain.status, ToolReply.ok, plain.text)
+        XCTAssertEqual(scheduler.scheduled.count, 1)
+        XCTAssertTrue(scheduler.buttons.isEmpty)
+    }
+
+    /// `topo notify taps` lists the notices' taps the app kept, newest first, as ids and statuses
+    /// only, and asks for no permission.
+    func testNotifyTapsListsThemNewestFirstAndAsksForNothing() async {
+        let now = noon
+        let kept = [SurfaceStore.NoticeTap(time: now.addingTimeInterval(-60), notice: "topo-abc", button: "ok", kind: "answer", status: "tapped"),
+                    SurfaceStore.NoticeTap(time: now, notice: "topo-def", button: nil, kind: "dismiss", status: "dismissed")]
+        let permission = Permission("Notifications", .undetermined)
+        let tool = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker(), taps: { kept })
+        let reply = await tool.run(["taps"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertEqual(reply.text, "topo-def | - | dismiss | dismissed | at \(ToolDates.write(now))\n"
+            + "topo-abc | ok | answer | tapped | at \(ToolDates.write(now.addingTimeInterval(-60)))\n")
+        XCTAssertEqual(permission.prompts, 0)
+        let none = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker(), taps: { [] })
+        let empty = await none.run(["taps"])
+        XCTAssertEqual(empty.text, "no notice's button has been pressed or swiped away\n")
+        // No app group is not no tap: it is said as a failure the mind can tell apart.
+        let unsigned = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker(), taps: { nil })
+        let noGroup = await unsigned.run(["taps"])
+        XCTAssertEqual(noGroup.status, ToolReply.failed, noGroup.text)
+        XCTAssertTrue(noGroup.text.contains("no app group"), noGroup.text)
+    }
+
+    /// What has been shown and is still in Notification Center is listed newest first, the
+    /// ones iCloud delivered (a reply's, the hub's) among them, whose ids Topo did not choose.
+    func testNotifyDeliveredListsEveryOneNewestFirst() async {
+        let scheduler = Scheduler()
+        let now = noon
+        scheduler.shown = [DeliveredNotification(id: "9F1C", title: "A reply", at: now.addingTimeInterval(-7200)),
+                           DeliveredNotification(id: "topo-old", title: "Stretch", at: now.addingTimeInterval(-3600)),
+                           DeliveredNotification(id: "topo-new", title: "Two\nlines", at: now)]
+        let tool = NotifyTool(scheduler: scheduler, authorizer: Permission("Notifications"), broker: PermissionBroker())
+        let reply = await tool.run(["delivered"])
+        XCTAssertEqual(reply.text, "topo-new | Two lines | shown \(ToolDates.write(now))\n"
+            + "topo-old | Stretch | shown \(ToolDates.write(now.addingTimeInterval(-3600)))\n"
+            + "9F1C | A reply | shown \(ToolDates.write(now.addingTimeInterval(-7200)))\n")
+        scheduler.shown = []
+        let none = await tool.run(["delivered"])
+        XCTAssertEqual(none.text, "nothing of Topo's is in Notification Center\n")
+    }
+
+    /// `topo notify settings` says whether there is a permission, so it asks for none: a phone
+    /// that has never been asked is told so and no prompt goes up.
+    func testNotifySettingsAsksForNothing() async {
+        let permission = Permission("Notifications", .undetermined)
+        let tool = NotifyTool(scheduler: Scheduler(), authorizer: permission, broker: PermissionBroker())
+        let reply = await tool.run(["settings"])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        XCTAssertEqual(reply.text, """
+        authorization: allowed
+        alerts: on (banners that leave by themselves)
+        sound: off
+        lock screen: on
+        notification center: on
+        time sensitive: not available
+        scheduled summary: off
+        previews: when unlocked
+
+        """)
+        XCTAssertEqual(permission.prompts, 0)
+        let denied = Permission("Notifications", .denied)
+        let refused = NotifyTool(scheduler: Scheduler(), authorizer: denied, broker: PermissionBroker())
+        let stillSaid = await refused.run(["settings"])
+        XCTAssertEqual(stillSaid.status, ToolReply.ok, stillSaid.text)
+        let listed = await refused.run(["delivered"])
+        XCTAssertEqual(listed.status, ToolReply.denied, listed.text)
+    }
+
+    /// The words the settings are said in, off UserNotifications' own values.
+    func testNotificationSettingsAreSaidInWords() {
+        XCTAssertEqual(UserNotificationScheduler.word(UNNotificationSetting.enabled), "on")
+        XCTAssertEqual(UserNotificationScheduler.word(UNNotificationSetting.disabled), "off")
+        XCTAssertEqual(UserNotificationScheduler.word(UNNotificationSetting.notSupported), "not available")
+        XCTAssertEqual(UserNotificationScheduler.word(UNAuthorizationStatus.notDetermined), "never asked")
+        XCTAssertEqual(UserNotificationScheduler.word(UNAuthorizationStatus.provisional), "provisional (delivered quietly)")
+        XCTAssertEqual(UserNotificationScheduler.word(UNAlertStyle.alert), "banners that stay")
+        XCTAssertEqual(UserNotificationScheduler.word(UNShowPreviewsSetting.whenAuthenticated), "when unlocked")
+    }
+
+    // MARK: One event, one reminder
+
+    func testCalendarShowSaysWhoIsInvitedAndTheNotesWhole() async {
+        let store = Events()
+        let start = noon, end = noon.addingTimeInterval(1800)
+        store.records = [EventRecord(id: "e1", title: "Standup", calendar: "Work", start: start, end: end, allDay: false, location: "Room 4"),
+                         EventRecord(id: "e2", title: "Review", calendar: "Work", start: start, end: end, allDay: false, location: nil)]
+        store.details["e1"] = ItemDetail(notes: "Bring the numbers.\nAnd the laptop.", link: "https://example.com/meet",
+                                         alarms: ["15m before"], status: "confirmed", availability: "busy",
+                                         organizer: "Priya | priya@example.com | accepted | chair",
+                                         attendees: ["Priya | priya@example.com | accepted | chair", "Sam | accepted | the person"])
+        store.details["e2"] = ItemDetail(repeats: ["every 2 weeks on Monday"])
+        let tool = CalendarTool(store: store, authorizer: Permission("Calendars"), broker: PermissionBroker())
+        let shown = await tool.run(["show", "e1"])
+        XCTAssertEqual(shown.text, """
+        title: Standup
+        when: \(ToolDates.write(start)) to \(ToolDates.write(end))
+        calendar: Work
+        location: Room 4
+        status: confirmed
+        shows as: busy
+        link: https://example.com/meet
+        organizer: Priya | priya@example.com | accepted | chair
+        attendee: Priya | priya@example.com | accepted | chair
+        attendee: Sam | accepted | the person
+        alarm: 15m before
+        notes: Bring the numbers. And the laptop.
+
+        """)
+        // An event that repeats is the first of its series, and its time is said as that.
+        let series = await tool.run(["show", "e2"])
+        XCTAssertEqual(series.text, """
+        title: Review
+        first: \(ToolDates.write(start)) to \(ToolDates.write(end))
+        calendar: Work
+        repeats: every 2 weeks on Monday
+
+        """)
+        let missing = await tool.run(["show", "e9"])
+        XCTAssertEqual(missing.status, ToolReply.failed)
+        XCTAssertEqual(missing.text, "topo: no event with the id e9\n")
+        for arguments in [["show"], ["show", "e1", "e2"], ["show", "e1", "--calendar", "Work"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments): \(reply.text)")
+        }
+    }
+
+    func testRemindersShowSaysThePriorityAndWhenItRepeats() async {
+        let store = Reminders()
+        store.records = [ReminderRecord(id: "r1", title: "Water the plants", list: "Home",
+                                        due: ToolDates.Reading(date: noon, hasTime: false), done: false, notes: "The fern\ntoo")]
+        store.details["r1"] = ItemDetail(link: "https://example.com/fern", repeats: ["every week"], alarms: ["at the start"], starts: "2026-09-20", priority: "high")
+        let tool = RemindersTool(store: store, authorizer: Permission(), broker: PermissionBroker())
+        let shown = await tool.run(["show", "r1"])
+        XCTAssertEqual(shown.text, """
+        title: Water the plants
+        list: Home
+        due \(ToolDates.day(noon))
+        not done
+        starts: 2026-09-20
+        priority: high
+        link: https://example.com/fern
+        repeats: every week
+        alarm: at the start
+        notes: The fern too
+
+        """)
+        let missing = await tool.run(["show", "r9"])
+        XCTAssertEqual(missing.status, ToolReply.failed)
+        let misused = await tool.run(["show"])
+        XCTAssertEqual(misused.status, ToolReply.usage)
+        let optioned = await tool.run(["show", "r1", "--list", "Home"])
+        XCTAssertEqual(optioned.status, ToolReply.usage)
+    }
+
+    /// EventKit's rules and alarms as `show` says them, off EventKit's own objects: none of these
+    /// needs a permission or a store.
+    func testARuleAndAnAlarmAreSaidInWords() {
+        let weekly = EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil)
+        XCTAssertEqual(EventKitStore.repeats(weekly), "every week")
+        let counted = EKRecurrenceRule(recurrenceWith: .weekly, interval: 2,
+                                       daysOfTheWeek: [EKRecurrenceDayOfWeek(.monday), EKRecurrenceDayOfWeek(.thursday)],
+                                       daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil,
+                                       setPositions: nil, end: EKRecurrenceEnd(occurrenceCount: 12))
+        XCTAssertEqual(EventKitStore.repeats(counted), "every 2 weeks on Monday, Thursday (weeks from Monday), 12 times")
+        let until = EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, end: EKRecurrenceEnd(end: noon))
+        XCTAssertEqual(EventKitStore.repeats(until), "every month until \(ToolDates.write(noon))")
+        func monthly(_ days: [EKRecurrenceDayOfWeek]? = nil, dates: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, daysOfTheWeek: days, daysOfTheMonth: dates,
+                                                   monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: positions, end: nil))
+        }
+        XCTAssertEqual(monthly([EKRecurrenceDayOfWeek(.tuesday, weekNumber: 2)]), "every month on the 2nd Tuesday")
+        XCTAssertEqual(monthly([EKRecurrenceDayOfWeek(.friday, weekNumber: -1)]), "every month on the last Friday")
+        XCTAssertEqual(monthly(dates: [1, 15, -1]), "every month on the 1st, 15th, last of the month")
+        XCTAssertEqual(monthly([EKRecurrenceDayOfWeek(.monday), EKRecurrenceDayOfWeek(.tuesday)], positions: [-1]),
+                       "every month on Monday, Tuesday (only the last of those days)")
+        let yearly = EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, daysOfTheWeek: nil, daysOfTheMonth: nil, monthsOfTheYear: [3, 9],
+                                      weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil)
+        XCTAssertEqual(EventKitStore.repeats(yearly), "every year in March, September")
+        func ofTheYear(weeks: [NSNumber]? = nil, days: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, daysOfTheWeek: nil, daysOfTheMonth: nil,
+                                                   monthsOfTheYear: nil, weeksOfTheYear: weeks, daysOfTheYear: days, setPositions: nil, end: nil))
+        }
+        XCTAssertEqual(ofTheYear(days: [100]), "every year on the 100th day of the year")
+        XCTAssertEqual(ofTheYear(days: [200, -1]), "every year on the 200th, last day of the year")
+        XCTAssertEqual(ofTheYear(weeks: [3, 22]), "every year in the 3rd, 22nd week of the year (weeks from Monday)")
+        // Which Sunday is in week 1, or is the first of a week's days, is the week's first day's to say.
+        // Mutant: the first day said of rules of every few weeks alone, which makes each pair one answer.
+        final class SundayWeeks: EKRecurrenceRule {
+            override var firstDayOfTheWeek: Int { 1 }
+        }
+        func onSunday(_ rule: EKRecurrenceRule.Type, _ frequency: EKRecurrenceFrequency, weeks: [NSNumber]? = nil, positions: [NSNumber]? = nil) -> String {
+            EventKitStore.repeats(rule.init(recurrenceWith: frequency, interval: 1,
+                                            daysOfTheWeek: [EKRecurrenceDayOfWeek(.sunday), EKRecurrenceDayOfWeek(.monday)], daysOfTheMonth: nil,
+                                            monthsOfTheYear: nil, weeksOfTheYear: weeks, daysOfTheYear: nil, setPositions: positions, end: nil))
+        }
+        XCTAssertEqual(onSunday(EKRecurrenceRule.self, .yearly, weeks: [1]),
+                       "every year on Sunday, Monday in the 1st week of the year (weeks from Monday)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .yearly, weeks: [1]),
+                       "every year on Sunday, Monday in the 1st week of the year (weeks from Sunday)")
+        XCTAssertEqual(onSunday(EKRecurrenceRule.self, .weekly, positions: [1]),
+                       "every week on Sunday, Monday (weeks from Monday) (only the 1st of those days)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .weekly, positions: [1]),
+                       "every week on Sunday, Monday (weeks from Sunday) (only the 1st of those days)")
+        XCTAssertEqual(onSunday(SundayWeeks.self, .weekly), "every week on Sunday, Monday")
+        XCTAssertEqual([11, 12, 13, 21, 22, 23, -2].map(EventKitStore.nth), ["11th", "12th", "13th", "21st", "22nd", "23rd", "2nd to last"])
+
+        XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: -900)), "15m before")
+        XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: 0)), "at the start")
+        XCTAssertEqual(EventKitStore.alarm(EKAlarm(relativeOffset: 7200)), "2h after")
+        XCTAssertEqual(EventKitStore.alarm(EKAlarm(absoluteDate: noon)), "at \(ToolDates.write(noon))")
+        XCTAssertEqual(EventKitStore.span(90), "1m 30s")
+        XCTAssertEqual(EventKitStore.span(5400), "1h 30m")
+        XCTAssertEqual(EventKitStore.span(86400), "1d")
+        func fence(_ title: String, _ proximity: EKAlarmProximity, radius: Double = 0, at middle: CLLocation? = nil) -> String {
+            let place = EKStructuredLocation(title: title)
+            place.radius = radius
+            place.geoLocation = middle
+            let alarm = EKAlarm()
+            alarm.structuredLocation = place
+            alarm.proximity = proximity
+            return EventKitStore.alarm(alarm)
+        }
+        XCTAssertEqual(fence("Work", .leave), "on leaving Work")
+        XCTAssertEqual(fence("Home", .enter, radius: 100, at: CLLocation(latitude: 37.76, longitude: -122.42)),
+                       "on arriving at Home (37.76000, -122.42000, within 100 m)")
+        XCTAssertEqual(fence("Home", .none), "at Home, arriving or leaving not said")
+        let timed = EKAlarm(relativeOffset: -900)
+        timed.structuredLocation = EKStructuredLocation(title: "Work")
+        timed.proximity = .leave
+        XCTAssertEqual(EventKitStore.alarm(timed), "on leaving Work, 15m before")
+        XCTAssertEqual(EventKitStore.word(EKParticipantType.room), "room")
+        XCTAssertEqual(EventKitStore.word(EKParticipantType.person), nil)
+        XCTAssertEqual(EventKitStore.day(DateComponents(year: 2026, month: 9, day: 20)), "2026-09-20")
+        // A day with no time is that day here, whatever time zone it is held with: the two zones are
+        // the ends of the clock, so one of them is another day's midnight wherever this runs.
+        // Mutant: the components read in their own zone.
+        for hours in [14, -12] {
+            let zone = TimeZone(secondsFromGMT: hours * 3600)
+            XCTAssertEqual(EventKitStore.day(DateComponents(timeZone: zone, year: 2026, month: 9, day: 20)), "2026-09-20")
+            let timed = DateComponents(timeZone: zone, year: 2026, month: 9, day: 20, hour: 9)
+            XCTAssertEqual(EventKitStore.date(timed), Calendar(identifier: .gregorian).date(from: timed))
+        }
+
+        XCTAssertEqual(EventKitStore.priority(0), nil)
+        XCTAssertEqual(EventKitStore.priority(1), "high")
+        XCTAssertEqual(EventKitStore.priority(5), "medium")
+        XCTAssertEqual(EventKitStore.priority(9), "low")
+        XCTAssertEqual(EventKitStore.word(EKParticipantStatus.pending), "not answered")
+        XCTAssertEqual(EventKitStore.word(EKEventStatus.canceled), "cancelled")
+        XCTAssertEqual(EventKitStore.word(EKEventAvailability.notSupported), nil)
+    }
+
     // MARK: Contacts and location
 
     func testContactsSearchAndShow() async {
@@ -542,6 +1059,83 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(reply13.status, ToolReply.failed)
         let reply14 = await tool.run(["add", "someone"])
         XCTAssertEqual(reply14.status, ToolReply.usage)
+    }
+
+    func testContactsGroupsAndWhoIsInOne() async {
+        let tool = ContactsTool(directory: Directory(), authorizer: Permission("Contacts"), broker: PermissionBroker())
+        let groups = await tool.run(["groups"])
+        XCTAssertEqual(groups.text, "g1 | Family | iCloud\ng2 | Climbing\n")
+        let family = await tool.run(["group", "g1"])
+        XCTAssertEqual(family.text, "c1 | Helen du Rose\nc2 | Krista | Somewhere\n")
+        let empty = await tool.run(["group", "g2"])
+        XCTAssertEqual(empty.text, "nobody is in that group\n")
+        // No such group is a failure that says so, never an empty group.
+        let missing = await tool.run(["group", "g9"])
+        XCTAssertEqual(missing.status, ToolReply.failed)
+        XCTAssertEqual(missing.text, "topo: no group with the id g9\n")
+        for arguments in [["groups", "extra"], ["group"], ["group", "g1", "g2"]] {
+            let reply = await tool.run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments): \(reply.text)")
+        }
+    }
+
+    /// A group of more people than a listing carries says how many it left out.
+    func testAGroupsListingIsBounded() async {
+        struct Crowd: ContactDirectory {
+            func search(_ query: String) async throws -> [ContactRecord] { [] }
+            func contact(id: String) async throws -> ContactRecord? { nil }
+            func groups() async throws -> [ContactGroup] { [] }
+            func members(group id: String) async throws -> [ContactRecord]? {
+                (0..<(ContactsTool.listed + 5)).map { ContactRecord(id: "c\($0)", name: "Person \($0)") }
+            }
+        }
+        let tool = ContactsTool(directory: Crowd(), authorizer: Permission("Contacts"), broker: PermissionBroker())
+        let reply = await tool.run(["group", "g1"])
+        let lines = reply.text.split(separator: "\n")
+        XCTAssertEqual(lines.count, ContactsTool.listed + 1)
+        XCTAssertEqual(lines.last, "and 5 more")
+        let none = await tool.run(["groups"])
+        XCTAssertEqual(none.text, "the person keeps no groups\n")
+    }
+
+    /// Everything a card carries is said, a field a line, in one order.
+    func testContactsShowSaysTheWholeCard() async {
+        struct One: ContactDirectory {
+            func search(_ query: String) async throws -> [ContactRecord] { [] }
+            func contact(id: String) async throws -> ContactRecord? {
+                ContactRecord(id: "c1", name: "Helen du Rose", organization: "Somewhere", phones: ["mobile +44 7700 900123"],
+                              emails: ["home helen@example.com"], birthday: "--03-14", addresses: ["home 1 High Street, Leeds"],
+                              nickname: "Hels", jobTitle: "Engineer", department: "Bridges", urls: ["homepage https://example.com"],
+                              dates: ["anniversary 2010-06-12"], relations: ["sister Ada Example"], profiles: ["Mastodon | helen"])
+            }
+            func groups() async throws -> [ContactGroup] { [] }
+            func members(group id: String) async throws -> [ContactRecord]? { nil }
+        }
+        let tool = ContactsTool(directory: One(), authorizer: Permission("Contacts"), broker: PermissionBroker())
+        let reply = await tool.run(["show", "c1"])
+        XCTAssertEqual(reply.text, """
+        name: Helen du Rose
+        nickname: Hels
+        organization: Somewhere
+        department: Bridges
+        job: Engineer
+        phone: mobile +44 7700 900123
+        email: home helen@example.com
+        birthday: --03-14
+        date: anniversary 2010-06-12
+        address: home 1 High Street, Leeds
+        link: homepage https://example.com
+        related: sister Ada Example
+        profile: Mastodon | helen
+
+        """)
+    }
+
+    /// The dates a card holds are written as the birthday is: with a year only where the card has one.
+    func testACardsDatesAreWrittenWithAYearOnlyWhereItHasOne() {
+        XCTAssertEqual(ContactStoreDirectory.day(DateComponents(year: 2010, month: 6, day: 12)), "2010-06-12")
+        XCTAssertEqual(ContactStoreDirectory.day(DateComponents(month: 3, day: 14)), "--03-14")
+        XCTAssertNil(ContactStoreDirectory.day(DateComponents(year: 2010)))
     }
 
     /// Codex on #214: the adapter sends a phone number to Contacts' phone matcher and an address
@@ -570,6 +1164,28 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertTrue(reply.text.hasSuffix("place (nearest address) Mission District, San Francisco\n"), reply.text)
         let reply15 = await tool.run(["precise"])
         XCTAssertEqual(reply15.status, ToolReply.usage)
+        // The fake's fix measured no altitude, speed, course or floor, so none is said.
+        for word in ["altitude", "speed", "course", "floor"] { XCTAssertFalse(reply.text.contains(word), reply.text) }
+    }
+
+    /// Altitude, speed, course and floor are each said only where Core Location measured one: a
+    /// value it did not is nil in the fix, and one that is not a number is not said either.
+    func testLocationSaysMotionOnlyWhereItWasMeasured() {
+        var fix = LocationFix(latitude: 37.76, longitude: -122.42, accuracy: 12, at: noon, precise: true, place: nil)
+        XCTAssertEqual(LocationTool.motion(fix), [])
+        fix.altitude = 61.4
+        fix.altitudeAccuracy = 3.6
+        fix.speed = 1.24
+        fix.course = 271.2
+        fix.floor = 3
+        XCTAssertEqual(LocationTool.motion(fix), ["altitude 61 m (within 4 m)", "speed 1.2 m/s", "course 271 degrees from north", "floor 3"])
+        fix.altitudeAccuracy = nil
+        fix.speed = .nan
+        fix.course = -1
+        fix.floor = nil
+        XCTAssertEqual(LocationTool.motion(fix), ["altitude 61 m"])
+        fix.altitude = .infinity
+        XCTAssertEqual(LocationTool.motion(fix), [])
     }
 
     /// Review focus 9's other half: making the tools asks for nothing, so launch raises no prompt.
@@ -613,7 +1229,8 @@ final class PhoneToolsTests: XCTestCase {
         let scheduler = Scheduler()
         let permission = Permission("Notifications", .undetermined)
         let tool = NotifyTool(scheduler: scheduler, authorizer: permission, broker: PermissionBroker())
-        for arguments in [["cancel"], ["list", "extra"], ["cancel", "topo-a", "topo-b"], ["cancel", "--in", "5m"], ["list", "Stretch", "--in", "5m"]] {
+        for arguments in [["cancel"], ["list", "extra"], ["cancel", "topo-a", "topo-b"], ["cancel", "--in", "5m"], ["list", "Stretch", "--in", "5m"],
+                          ["delivered", "extra"], ["settings", "extra"], ["taps", "extra"], ["taps", "--in", "5m"], ["delivered", "--in", "5m"], ["settings", "--at", "2026-09-27T10:00"]] {
             let reply = await tool.run(arguments)
             XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments): \(reply.text)")
         }
@@ -772,4 +1389,14 @@ final class PhoneToolsTests: XCTestCase {
         XCTAssertEqual(byName.status, ToolReply.ok, byName.text)
         XCTAssertTrue(byName.text.contains("\(id) | Topotest Person\(tag) | "), "Person\(tag), after five seconds: \(byName.text)")
     }
+}
+
+/// An object bound as a task-local, and whether anything still holds it.
+private final class Watched: @unchecked Sendable {
+    final class Object: Sendable {}
+    @TaskLocal static var held: Object?
+    var object: Object? = Object()
+    private weak var weakObject: Object?
+    init() { weakObject = object }
+    var alive: Bool { weakObject != nil }
 }

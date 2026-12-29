@@ -62,6 +62,13 @@ enum HomeFile {
     /// Takes away every regular file in `folders` last written more than `age` ago: what a call
     /// the app was killed under left there. Only for a folder that holds nothing but the app's own.
     static func clear(_ folders: [String], under home: URL, olderThan age: TimeInterval) {
+        remove(in: folders, under: home, olderThan: age) { _ in true }
+    }
+
+    /// Takes away each regular file in `folders` whose name `ours` takes and that was last written
+    /// more than `age` ago, one name at a time and no link followed: for a folder the guest may
+    /// keep files of its own in, which are left as they are.
+    static func remove(in folders: [String], under home: URL, olderThan age: TimeInterval, where ours: (String) -> Bool) {
         guard let folder = try? open(folders, under: home, making: false) else { return }
         // The stream closes the descriptor it is given.
         guard let stream = fdopendir(folder) else { close(folder); return }
@@ -72,6 +79,7 @@ enum HomeFile {
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
             }
+            guard ours(name) else { continue }
             var status = stat()
             guard fstatat(dirfd(stream), name, &status, AT_SYMLINK_NOFOLLOW) == 0,
                   status.st_mode & S_IFMT == S_IFREG, status.st_mtimespec.tv_sec < cutoff else { continue }

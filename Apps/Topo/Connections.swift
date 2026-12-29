@@ -32,6 +32,15 @@ final class Connections {
         case finishing
         case connected(login: String)
         case failed(String)
+
+        /// Nothing under way: a row `refresh` may read again. A failure is one, since what it
+        /// said may be mended on another device since (`refresh` keeps a refused clear's).
+        var settled: Bool {
+            switch self {
+            case .disconnected, .connected, .failed: true
+            default: false
+            }
+        }
     }
 
     enum OnePassword: Equatable {
@@ -40,6 +49,15 @@ final class Connections {
         case verifying
         case connected(vaults: String)
         case failed(String)
+
+        /// Nothing under way: a row `refresh` may read again. A failure is one, since what it
+        /// said may be mended on another device since (`refresh` keeps a refused clear's).
+        var settled: Bool {
+            switch self {
+            case .disconnected, .connected, .failed: true
+            default: false
+            }
+        }
     }
 
     private(set) var github: GitHub
@@ -91,17 +109,35 @@ final class Connections {
         self.leftBehind = leftBehind
         self.secrets = secrets
         self.clearControlSecrets = clearControlSecrets
-        github = Self.standing(store)
-        self.onePassword = Self.standingOnePassword(store)
+        github = .disconnected
+        self.onePassword = .disconnected
         // A clear refused before, at a sign-out, a takeover or a demotion, is tried again at each
         // launch, since until it succeeds the tokens there are a login's that is gone. So is the
         // first launch of an install: the keychain outlives an uninstall and the app's defaults do
         // not, so a token found then is an earlier install's, and whose login it was is unknown.
         // Each clear is tried again alone, so a refusal of one never takes what a later login put
-        // in the other.
-        if leftBehind.words != nil || !leftBehind.installed { forgetConnections() }
+        // in the other. The clear comes before the rows are read, since a read moves a token kept
+        // on this device alone into the sync group (`KeychainItem.promote`), and an earlier
+        // install's must be gone before it could reach the person's other devices.
+        if leftBehind.words != nil || !leftBehind.installed {
+            forgetConnections()
+        } else {
+            github = Self.standing(store)
+            self.onePassword = Self.standingOnePassword(store)
+        }
         if leftBehind.controlSecrets != nil || !leftBehind.installed { forgetControlSecrets() }
         leftBehind.installed = true
+    }
+
+    /// The rows as the keychain now holds them, for a token connected or disconnected on another
+    /// device since they were read: iCloud Keychain says nothing when one arrives, so the
+    /// Connections screen asks as it opens. A row in the middle of a connect or a check is left as
+    /// it is, and so is every row while a clear refused before still stands (`leftBehind.words`),
+    /// whose words the rows say until a retry gets it through.
+    func refresh() {
+        guard leftBehind.words == nil else { return }
+        if github.settled { github = Self.standing(store) }
+        if onePassword.settled { onePassword = Self.standingOnePassword(store) }
     }
 
     /// What the keychain holds for GitHub: connected, not, or unreadable — which is said, never
@@ -165,14 +201,10 @@ final class Connections {
         }
     }
 
-    /// `ops_` and then only `[A-Za-z0-9_]`, the alphabet 1Password's service-account tokens are
-    /// written in, under 8 KiB.
+    /// One `ops_` token and nothing else (`Connection.isServiceAccountToken`, which the hub's
+    /// Connections share).
     static func isServiceAccountToken(_ text: String) -> Bool {
-        text.hasPrefix("ops_") && text.utf8.count > 4 && text.utf8.count < 8192
-            && text.utf8.dropFirst(4).allSatisfy { byte in
-                (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
-                    || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "_")
-            }
+        Connection.isServiceAccountToken(text)
     }
 
     /// Stops a check in flight; what was connected before stays.
@@ -181,9 +213,15 @@ final class Connections {
         onePassword = Self.standingOnePassword(store)
     }
 
-    /// Forgets the service-account token on this phone.
+    /// Forgets the service-account token everywhere; with a clear refused before, every connection
+    /// on this phone first.
     func disconnectOnePassword() {
-        if leftBehind.words != nil { return forgetConnections() }
+        // A clear refused before is tried again first; once it is through, the Disconnect still
+        // removes the token everywhere, which clearing this device alone does not.
+        if leftBehind.words != nil {
+            forgetConnections()
+            guard leftBehind.words == nil else { return }
+        }
         supersedeOnePassword()
         secrets.clearing {
             do {
@@ -235,19 +273,20 @@ final class Connections {
         }
     }
 
-    /// The code shown has been put on the pasteboard by this connect, which is what the screen
-    /// says before it says the code is copied.
+    /// The code shown has been put on the pasteboard by this connect: from then on Topo holds it
+    /// up on his sign.
     private(set) var codeCopied = false
+    /// Every copy of a code, counted, so each one is said on the sign (`GitHubCodeSign`).
+    private(set) var copies = 0
 
     /// The code shown, copied to the pasteboard at once, then GitHub's page for it opened in the
-    /// in-app browser `after` the confirmation the screen draws. The page opens only if this
+    /// in-app browser `after` the time the sign says Copied for. The page opens only if this
     /// connect is still waiting on that same code when the confirmation ends: a Cancel, a second
     /// Connect, a sign-out or the flow ending meanwhile opens nothing. A second call, the person
     /// having closed the sheet, copies and opens again.
     func copyCodeAndOpenGitHub(after confirmation: Duration = .zero) {
         guard case let .waiting(code) = github else { return }
-        copy(code.userCode)
-        codeCopied = true
+        copyCode()
         opening?.cancel()
         let generation = generation
         opening = Task { [weak self] in
@@ -255,8 +294,18 @@ final class Connections {
                 do { try await Task.sleep(for: confirmation) } catch { return }
             }
             guard let self, generation == self.generation, case let .waiting(now) = self.github, now == code else { return }
-            self.openBrowser(code.verificationURL)
+            self.openBrowser(code.verificationURL, for: code)
         }
+    }
+
+    /// The code shown, put on the pasteboard and nothing more: the sign's tap while GitHub's page
+    /// is already up over the screen (`codeOverPage`), where opening it again would load the page
+    /// again under the person.
+    func copyCode() {
+        guard case let .waiting(code) = github else { return }
+        copy(code.userCode)
+        codeCopied = true
+        copies += 1
     }
 
     /// The in-app browser's sheet is up over the screen, which then draws nothing moving.
@@ -264,20 +313,37 @@ final class Connections {
     /// Which opening `browserShowing` is about, so a sheet's dismissal after another opened
     /// over it says nothing.
     private var browserOpening = 0
+    /// The code whose device page the sheet has shown, from the moment the system took the sheet
+    /// until it goes, the app closes it, or another page opens in its place.
+    private var pageShownFor: GitHubDeviceFlow.Code?
 
-    private func openBrowser(_ url: URL) {
+    /// The code to hold up over GitHub's page: the one this connect is still waiting on, while the
+    /// sheet up is that code's device page. Nil for any other page (the revoke page, 1Password's),
+    /// a sheet asked for and not yet shown, and from the moment the connect stops waiting.
+    var codeOverPage: String? {
+        guard case let .waiting(code) = github, browserShowing, pageShownFor == code else { return nil }
+        return code.userCode
+    }
+
+    private func openBrowser(_ url: URL, for code: GitHubDeviceFlow.Code? = nil) {
         browserOpening += 1
         let opening = browserOpening
         browserShowing = true
-        browser.open(url) { [weak self] in
+        pageShownFor = nil
+        browser.open(url) { [weak self] up in
+            guard let self, self.browserOpening == opening else { return }
+            self.pageShownFor = up ? code : nil
+        } dismissed: { [weak self] in
             guard let self, self.browserOpening == opening else { return }
             self.browserShowing = false
+            self.pageShownFor = nil
         }
     }
 
     private func closeBrowser() {
         browserOpening += 1
         browserShowing = false
+        pageShownFor = nil
         browser.close()
     }
 
@@ -293,9 +359,15 @@ final class Connections {
         github = Self.standing(store)
     }
 
-    /// Forgets the GitHub token on this phone; with a clear refused before, every connection.
+    /// Forgets the GitHub token everywhere; with a clear refused before, every connection on this
+    /// phone first.
     func disconnectGitHub() {
-        if leftBehind.words != nil { return forgetConnections() }
+        // A clear refused before is tried again first; once it is through, the Disconnect still
+        // removes the token everywhere, which clearing this device alone does not.
+        if leftBehind.words != nil {
+            forgetConnections()
+            guard leftBehind.words == nil else { return }
+        }
         supersede()
         do {
             try store.clear(.github)
@@ -305,26 +377,29 @@ final class Connections {
         }
     }
 
-    /// Every connection forgotten, and every control secret, for a sign-out, a demotion or a
-    /// takeover: the generation moves first, so nothing in flight can save behind the clear. A
-    /// keychain that refuses the clear is said on the row rather than shown as disconnected, and
-    /// either refusal is said on the sign-in screen (`unforgotten`).
+    /// Every connection forgotten on this device, and every control secret, for a sign-out, a
+    /// demotion or a takeover: the generation moves first, so nothing in flight can save behind the
+    /// clear. A token synced from the person's other devices stays theirs (`clearHere`): a takeover
+    /// is a new phone taking the place of this one, and a sign-out here is not a disconnect there,
+    /// so the row then says what still stands. A keychain that refuses the clear is said on the row
+    /// rather than shown as disconnected, and either refusal is said on the sign-in screen
+    /// (`unforgotten`).
     func forget() {
         forgetConnections()
         forgetControlSecrets()
     }
 
-    /// Every connection forgotten, and not the control secrets: also a Disconnect's or a connect's
-    /// retry of a clear refused before, which the person makes signed in.
+    /// Every connection forgotten on this device, and not the control secrets: also a Disconnect's
+    /// or a connect's retry of a clear refused before, which the person makes signed in.
     private func forgetConnections() {
         supersede()
         supersedeOnePassword()
         closeBrowser()
         secrets.clearing {
             do {
-                try store.clearAll()
-                github = .disconnected
-                onePassword = .disconnected
+                try store.clearAllHere()
+                github = Self.standing(store)
+                onePassword = Self.standingOnePassword(store)
                 leftBehind.words = nil
             } catch {
                 let words = "the connections' tokens could not be removed from this phone's keychain: \(error)"
@@ -395,57 +470,6 @@ struct SystemPasteboard: Pasteboard {
 /// connection succeeds, so the tools hand out nothing a login that is gone connected — whoever
 /// signs in next — and each launch tries the clear again; and whether this install has launched
 /// before, since an uninstall takes the defaults and leaves the keychain.
-/// The `topo secret` requests in flight, and the clears of the 1Password token they must not run
-/// across. A request is let in, under one lock, only while no clear is running; a clear, under the
-/// same lock, cancels every request in flight before it starts, and a request cancelled is never
-/// answered with what it read. So a request either answers before a clear or answers nothing, and
-/// one let in after a refused clear sees its words. A clear does not wait for a request: its
-/// cancel ends `op` (`OnePasswordRun`), and a sign-out stays synchronous.
-final class SecretRequests: @unchecked Sendable {
-    private let lock = NSLock()
-    private var clearRunning = false
-    private var running: [UUID: Task<ToolReply, Never>] = [:]
-
-    static let stopped = ToolReply.failed("Stopped: 1Password was disconnected, or the app signed out, while this ran.\n")
-    static let whileClearing = ToolReply.failed("1Password is being disconnected; ask again once it is.\n")
-
-    /// Runs `body` as one request, unless a clear is running or `refusal` answers one, both read
-    /// under the lock a clear takes.
-    func run(refusal: () -> ToolReply?, _ body: @escaping @Sendable () async -> ToolReply) async -> ToolReply {
-        let id = UUID()
-        let started = lock.withLock { () -> Result<Task<ToolReply, Never>, Refusal> in
-            if clearRunning { return .failure(Refusal(reply: Self.whileClearing)) }
-            if let reply = refusal() { return .failure(Refusal(reply: reply)) }
-            let task = Task { await body() }
-            running[id] = task
-            return .success(task)
-        }
-        let task: Task<ToolReply, Never>
-        switch started {
-        case .failure(let refusal): return refusal.reply
-        case .success(let running): task = running
-        }
-        let reply = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        return lock.withLock {
-            running[id] = nil
-            return task.isCancelled ? Self.stopped : reply
-        }
-    }
-
-    /// Runs a clear of the token: every request in flight cancelled first, none let in until it
-    /// has finished.
-    func clearing(_ clear: () -> Void) {
-        lock.withLock {
-            clearRunning = true
-            running.values.forEach { $0.cancel() }
-        }
-        clear()
-        lock.withLock { clearRunning = false }
-    }
-
-    private struct Refusal: Error { let reply: ToolReply }
-}
-
 final class ConnectionsLeftBehind: @unchecked Sendable {
     private let defaults: UserDefaults
     private let key = "zone.hexagon.topo.connections.left-behind"
@@ -479,8 +503,10 @@ final class ConnectionsLeftBehind: @unchecked Sendable {
 /// The in-app browser, as `Connections` uses it.
 @MainActor
 protocol Browser {
-    /// Shows `url` in a sheet; `dismissed` is called once it has gone, closed or put away.
-    func open(_ url: URL, dismissed: @escaping @MainActor () -> Void)
+    /// Shows `url` in a sheet; `shown` says whether the system has it over the screen (true each
+    /// time it is taken, false each time it is refused), and `dismissed` is called once it has
+    /// gone, closed or put away.
+    func open(_ url: URL, shown: @escaping @MainActor (Bool) -> Void, dismissed: @escaping @MainActor () -> Void)
     func close()
 }
 
@@ -492,8 +518,8 @@ final class WebAuthBrowser: Browser {
 
     init() {}
 
-    func open(_ url: URL, dismissed: @escaping @MainActor () -> Void) {
-        web.open(url, onDismiss: dismissed)
+    func open(_ url: URL, shown: @escaping @MainActor (Bool) -> Void, dismissed: @escaping @MainActor () -> Void) {
+        web.open(url, onShown: shown, onDismiss: dismissed)
     }
 
     func close() {

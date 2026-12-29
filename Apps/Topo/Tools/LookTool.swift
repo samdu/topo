@@ -28,6 +28,7 @@ struct LookTool: Tool {
     and a plain word otherwise (glass, roam, #1E8C9E). Lengths are points.
     Examples: topo look set transcript.replyTrailingInset 24 transcript.personLeadingInset 24
               topo look set mascot.scale 1.5
+              topo look set work.shown false        (the row of what you did before a reply, hidden)
               topo look reset mascot.scale
     """
 
@@ -49,10 +50,12 @@ struct LookTool: Tool {
             Field(path: "mascot.placement", range: Look.Mascot.Placement.allCases.map(\.rawValue).joined(separator: ", ")) { $0.mascot.placement.rawValue },
             Field(path: "mascot.scale", range: "0.25–4 pt a pixel") { String(format: "%g pt a pixel", Double($0.mascot.scale)) },
             Field(path: "mascot.clearance", range: "0–64 pt") { points($0.mascot.clearance) },
-            Field(path: "mascot.roamSpeed", range: "10–400 pt a second") { String(format: "%g pt a second", Double($0.mascot.roamSpeed)) },
+            Field(path: "mascot.stride", range: "30–200 pt a stroke") { String(format: "%g pt a stroke", Double($0.mascot.stride)) },
             Field(path: "mind.sonnet", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.sonnet },
             Field(path: "mind.opus", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.opus },
             Field(path: "mind.fable", range: "a name, 1–\(Look.Mind.longest) characters") { $0.mind.fable },
+            Field(path: "work.shown", range: "true or false") { $0.work.shown ? "true" : "false" },
+            Field(path: "work.inlineSpacing", range: "0–64 pt") { points($0.work.inlineSpacing) },
         ]
     }()
 
@@ -89,7 +92,8 @@ struct LookTool: Tool {
             if kept > 0 {
                 lines.append("Worn now on this phone; Settings › Reset, or topo look reset, takes it back.")
             }
-            return ToolReply(status: refused == 0 ? ToolReply.ok : ToolReply.refused, text: lines.joined(separator: "\n") + "\n")
+            let said = lines.joined(separator: "\n") + "\n"
+            return refused == 0 ? .ok(said) : .refused(said)
         case "reset":
             let named = Array(arguments.dropFirst())
             if named.isEmpty {
@@ -107,7 +111,8 @@ struct LookTool: Tool {
                 case .refused(let why): refused = true; return "refused: \(why)"
                 }
             }
-            return ToolReply(status: refused ? ToolReply.refused : ToolReply.ok, text: lines.joined(separator: "\n") + "\n")
+            let said = lines.joined(separator: "\n") + "\n"
+            return refused ? .refused(said) : .ok(said)
         case let other?:
             return .usage("topo look: no \(other)\n\n\(usage)\n")
         }

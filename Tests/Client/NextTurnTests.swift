@@ -92,6 +92,29 @@ final class NextTurnTests: XCTestCase {
         XCTAssertEqual(turns, ["call Helen"], "editing wrote to the log")
     }
 
+    /// Edit on a spoken turn puts back the words said, without the mark (`SpokenMark`): what is
+    /// sent from the row is typed, so it goes to the log unmarked.
+    func testASpokenTurnsWordsComeBackWithoutTheMark() async throws {
+        let db = InMemoryRecordDatabase()
+        let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport((200, reply("Will do."))))
+        let row = NextTurn()
+        let spoken = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 1), parents: [], role: .person,
+                          text: SpokenMark.marked("call the plumber"), at: Date(), nonce: "said")
+        XCTAssertTrue(row.edit(spoken, in: harness))
+        XCTAssertEqual(row.text, "call the plumber")
+        await send(row, via: harness)
+        let turns = try await log(db).filter { $0.role == .person }.map(\.text)
+        XCTAssertEqual(turns, ["call the plumber"], "the edited words went to the log marked spoken")
+
+        // A typed turn in the mark's form comes back as typed, its escape gone.
+        let literal = SpokenMark.marked("not said")
+        let typed = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 3), parents: [], role: .person,
+                         text: SpokenMark.typed(literal), at: Date(), nonce: "typed")
+        let again = NextTurn()
+        XCTAssertTrue(again.edit(typed, in: harness))
+        XCTAssertEqual(again.text, literal)
+    }
+
     // MARK: The row after a relaunch
 
     /// The app is killed with words said and not in the log. The screen that comes back is a
@@ -291,7 +314,7 @@ final class NextTurnTests: XCTestCase {
     private func harness(_ database: any RecordDatabase, defaults: UserDefaults,
                          transport: ScriptedTransport,
                          ensureZone: @escaping @Sendable () async throws -> Void = {}) -> Harness {
-        Harness(database: database, tokens: FixedToken(), device: phone, ensureZone: ensureZone,
+        Harness(database: database, device: phone, ensureZone: ensureZone,
                 defaults: defaults, brain: guestBrain(over: transport), leaseSleep: parked,
                 pause: { _ in throw CancellationError() })
     }
@@ -319,9 +342,6 @@ private func reply(_ text: String) -> String {
     #"{"id":"msg","type":"message","model":"claude-haiku-4-5","content":[{"type":"text","text":"\#(text)"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#
 }
 
-private struct FixedToken: TokenProvider {
-    func accessToken() async throws -> String { "tok" }
-}
 
 private struct Unexpected: Error {}
 

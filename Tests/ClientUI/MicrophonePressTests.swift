@@ -114,7 +114,11 @@ final class MicrophonePressTests: XCTestCase {
         // A tap opens the microphone and leaves it open until the next press.
         let before = try report(app)
         mic.press(forDuration: 0.1)
-        let after = try waitForReport(app, timeout: 15, "the tap reached VoiceInput") { $0.presses == before.presses + 1 }
+        // The open answers from the input's queue after the press is counted: the report is read
+        // once the tap has opened its session or been refused.
+        let after = try waitForReport(app, timeout: 15, "the tap opened the microphone or was refused") {
+            $0.presses == before.presses + 1 && ($0.sessions > before.sessions || $0.refusal != nil)
+        }
         if let refusal = after.refusal {
             record("hands free; microphone refused: \(refusal)", after)
             guard refusal == "no audio input" else {
@@ -137,6 +141,66 @@ final class MicrophonePressTests: XCTestCase {
         let ended = try report(app)
         XCTAssertEqual(ended.sessions, after.sessions, "raising the keyboard opened a second session: \(ended.raw)")
         record("hands free, ended by the keyboard", ended)
+    }
+
+    /// The limit of the gesture's verdict: a quick tap while the main thread is held for 0.8 s
+    /// at the thumb-down (`TOPO_DEBUG_PRESS_STALL`), past the long press's 0.4 s, as a cold
+    /// launch's session work can hold it. The release and the long press's due time both queue
+    /// behind the stall, and SwiftUI fires the overdue long press first, so the tap is a hold
+    /// (on Xcode 27.2's iOS 26 simulator): a hold released while the microphone opens cancels
+    /// the press, one released once the queue's open has answered ends its session as a hold's
+    /// release, and either way the microphone is left closed. The test records which verdict the gesture
+    /// gave and holds that the press did what that verdict says, so it does not fail for the
+    /// limit and does fail for a verdict the press then ignored.
+    func testATapWhileTheMainThreadStallsIsJudgedByTheGesture() throws {
+        let app = launch(environment: ["TOPO_DEBUG_EAR": "stub", "TOPO_DEBUG_PRESS_STALL": "0.8"])
+        let mic = microphone(in: app)
+        XCTAssertTrue(mic.waitForExistence(timeout: 60), "the chat screen, with its microphone")
+        try waitForReport(app, timeout: 30, "the stub ear is resident") { $0.ear == "ready" }
+        mic.press(forDuration: 0.5)
+        answerOnePrompt()
+        closeHandsFree(app, mic)
+        XCTAssertTrue(app.images["Hold to talk"].waitForExistence(timeout: 15), "the button is at rest before the tap")
+
+        let before = try report(app)
+        mic.tap()
+        // The open answers from the input's queue after the press is counted: the report is read
+        // once the tap has opened its session, been refused, or been called a hold.
+        let after = try waitForReport(app, timeout: 15, "the tap was released and opened the microphone, was refused or was a hold") {
+            $0.presses == before.presses + 1 && $0.releases == before.releases + 1
+                && ($0.sessions > before.sessions || $0.refusal != nil || $0.holds > before.holds)
+        }
+        XCTAssertEqual(app.state, .runningForeground, "the app survived the stalled tap")
+        if after.holds > before.holds {
+            // A hold: released while the microphone opened, the press is cancelled and no session
+            // is counted; released once the queue's open has answered (the release waits behind
+            // the stall, the open does not), it ends the session it opened as a hold's release.
+            XCTAssertTrue(app.images["Hold to talk"].waitForExistence(timeout: 15),
+                          "the gesture called the tap a hold, and the microphone did not close: \(after.raw)")
+            let settled = try report(app)
+            if settled.sessions == before.sessions {
+                record("the stalled tap was a hold to the gesture, released mid-open, and the press was cancelled", settled)
+            } else {
+                XCTAssertEqual(settled.sessions, before.sessions + 1, "one hold opened more than one session: \(settled.raw)")
+                XCTAssertEqual(settled.capture.ended, "release", "the hold's session was not ended by its release: \(settled.raw)")
+                record("the stalled tap was a hold to the gesture, released over the open microphone, and its release ended the session", settled)
+            }
+            return
+        }
+        if let refusal = after.refusal {
+            record("stalled tap; microphone refused: \(refusal)", after)
+            guard refusal == "no audio input" else {
+                return XCTFail("the tap was refused for a reason that is a fault: \(after.raw)")
+            }
+            if laneHasInput {
+                XCTFail("this lane declares an audio input (TOPO_UITEST_AUDIO_INPUT=1), and the tap was refused for want of one: \(after.raw)")
+            }
+            throw XCTSkip("missing coverage: this host has no audio input, so the stalled tap opened no session")
+        }
+        XCTAssertTrue(app.images["Listening; press to send"].waitForExistence(timeout: 15),
+                      "the gesture called the stalled tap a tap, and the microphone is not open hands-free: \(after.raw)")
+        record("the stalled tap was a tap to the gesture, and the microphone is open hands-free", try report(app))
+        closeHandsFree(app, mic)
     }
 
     /// Over the pane's row a press on the microphone is dictation into the draft: what was typed
@@ -249,7 +313,7 @@ final class MicrophonePressTests: XCTestCase {
         case parakeet = "the ear (Parakeet)"
     }
 
-    private func launch(environment: [String: String]) -> XCUIApplication {
+    private func launch(environment: [String: String]) -> TopoApplication {
         let app = TopoLaunch.app()
         app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = "ui-test-placeholder"
         app.launchEnvironment["TOPO_DEBUG_KEEP_SPOKEN"] = "1"
@@ -263,12 +327,12 @@ final class MicrophonePressTests: XCTestCase {
     }
 
     /// The button in any of its states. Its label is `VoiceInput`'s state in words.
-    private func microphone(in app: XCUIApplication) -> XCUIElement {
+    private func microphone(in app: TopoApplication) -> XCUIElement {
         app.images.matching(NSPredicate(format: "label == 'Hold to talk' OR label BEGINSWITH 'Listening'")).firstMatch
     }
 
     @discardableResult
-    private func tapHoldAndRelease(_ app: XCUIApplication, branch: Branch, hold: TimeInterval = 1.5) throws -> Report {
+    private func tapHoldAndRelease(_ app: TopoApplication, branch: Branch, hold: TimeInterval = 1.5) throws -> Report {
         let mic = microphone(in: app)
         XCTAssertTrue(mic.waitForExistence(timeout: 60), "the chat screen, with its microphone")
 
@@ -339,6 +403,7 @@ final class MicrophonePressTests: XCTestCase {
         record(String(format: "%@; microphone ran: %d buffers, %.2f s at %.0f Hz, tap RMS %.4f, %d samples sunk, ended by %@%@, heard \"%@\"",
                       branch.rawValue, capture.buffers, seconds, capture.rate, capture.tapRMS, capture.sunk, capture.ended,
                       capture.recogniserError.map { " (\($0))" } ?? "", capture.heard), after)
+        record("sink energy by quarter second: \(capture.envelope); caption at release: \"\(capture.caption)\"; whole utterance decoded again: \"\(capture.bare)\"", after)
         return after
     }
 
@@ -349,12 +414,14 @@ final class MicrophonePressTests: XCTestCase {
     struct Report: Decodable {
         var presses: UInt
         var sessions: UInt
+        var releases: UInt
+        var holds: UInt
         var refusal: String?
         var ear: String
         var capture: Capture
         var raw = ""
 
-        enum CodingKeys: String, CodingKey { case presses, sessions, refusal, ear, capture }
+        enum CodingKeys: String, CodingKey { case presses, sessions, releases, holds, refusal, ear, capture }
     }
 
     struct Capture: Decodable, Equatable {
@@ -367,10 +434,13 @@ final class MicrophonePressTests: XCTestCase {
         var heard = ""
         var ended = ""
         var recogniserError: String?
+        var caption = ""
+        var bare = ""
+        var envelope: [Double] = []
     }
 
     /// The report, strictly: a value that is not a whole `Report` throws, and the test fails.
-    private func report(_ app: XCUIApplication) throws -> Report {
+    private func report(_ app: TopoApplication) throws -> Report {
         let raw = microphone(in: app).value as? String ?? ""
         return try Self.decode(raw)
     }
@@ -393,7 +463,7 @@ final class MicrophonePressTests: XCTestCase {
 
     /// Polls the report until `condition` holds; fails the test with the last report if it does not.
     @discardableResult
-    private func waitForReport(_ app: XCUIApplication, timeout: TimeInterval, _ what: String,
+    private func waitForReport(_ app: TopoApplication, timeout: TimeInterval, _ what: String,
                                until condition: (Report) -> Bool) throws -> Report {
         let deadline = Date().addingTimeInterval(timeout)
         var last = try report(app)
@@ -419,7 +489,7 @@ final class MicrophonePressTests: XCTestCase {
 
     /// A press whose release landed inside the tap limit left the microphone open until the
     /// next press; that press closes it.
-    private func closeHandsFree(_ app: XCUIApplication, _ mic: XCUIElement) {
+    private func closeHandsFree(_ app: TopoApplication, _ mic: XCUIElement) {
         guard app.images["Listening; press to send"].waitForExistence(timeout: 3) else { return }
         mic.press(forDuration: 0.1)
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 3), "the app survived closing the hands-free session")
@@ -446,10 +516,10 @@ final class MicrophonePressTests: XCTestCase {
     /// there is exactly one; on a later test in the same run, none, the grant already given. A
     /// second prompt is a permission Topo asks for and should not.
     private func answerOnePrompt() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let alerts = TopoLaunch.springboardAlerts
         var answered: [String] = []
         for _ in 0..<3 {
-            let alert = springboard.alerts.firstMatch
+            let alert = alerts.firstMatch
             guard alert.waitForExistence(timeout: 5) else { break }
             let text = ([alert.label] + alert.staticTexts.allElementsBoundByIndex.map(\.label))
                 .filter { !$0.isEmpty }.joined(separator: " — ")

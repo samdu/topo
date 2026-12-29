@@ -1,29 +1,32 @@
 import Foundation
 
-/// One of the mind's widget slots as a record, so a device with no app group in common with the
-/// phone — the watch — can draw it: the document as the phone kept it, its revision, and its
-/// images. Record name `surface-<slot>`, type `Surface`, in the one zone.
+/// One of the mind's widget slots as a record, so every device can draw it whichever one wrote
+/// it: the document as the writer kept it, its revision, and its images. Record name
+/// `surface-<slot>`, type `Surface`, in the one zone.
 ///
-/// The phone saves it beside its own file write and clears it when the slot is cleared; the
-/// watch reads it from the zone's change feed and judges the document itself, since nothing in a
-/// record is trusted to have been read.
+/// A slot is the person's, not a device's: the phone, the hub and a toggle's tap on either all
+/// write the same record, each write a compare-and-set on the change tag of a read made for it
+/// (`SurfaceWrites`), and every device that draws widgets follows the records into its own copy,
+/// judging each document itself, since nothing in a record is trusted to have been read.
 ///
-/// A slot is never physically deleted by the phone. CloudKit's deletes take record ids alone —
-/// `savePolicy` governs saves, never `recordIDsToDelete` — so a delete cannot be made conditional
-/// on what the deleting phone read, and another phone's newer record would go with it. A clear is
-/// a save instead: a tombstone (`cleared`, the slot, the runner, `updated`, no document and no
-/// images) under the change tag of the read it acted on, which the feed reports as a deletion.
+/// A slot is never physically deleted. CloudKit's deletes take record ids alone — `savePolicy`
+/// governs saves, never `recordIDsToDelete` — so a delete cannot be made conditional on what the
+/// deleting device read, and another device's newer record would go with it. A clear is a save
+/// instead: a tombstone (`cleared`, the slot, the runner, `updated`, the next revision, no
+/// document and no images) under the change tag of the read it acted on, which the feed reports
+/// as a deletion.
 public struct SurfaceRecord: Equatable, Sendable {
     public static let type = "Surface"
 
     public var slot: String
-    /// The kept document, as the phone wrote it.
+    /// The kept document, as the writer kept it.
     public var document: String
     public var revision: Int
-    /// When the phone saved it. Queryable, as `sequence` is for `Turn`, so a subscription can
+    /// When it was saved. Queryable, as `sequence` is for `Turn`, so a subscription can
     /// match every save.
     public var updated: Date
-    /// The device id of the phone that saved it: the one a tap on it is for.
+    /// The device id of the device that saved it last, a phone or a hub: who wrote it, and nothing
+    /// more. It decides nothing: any device writes any slot.
     public var runner: String
     /// The slot's images by name, each a PNG.
     public var images: [String: Data]
@@ -68,10 +71,9 @@ public struct SurfaceRecord: Equatable, Sendable {
 }
 
 /// The `Surface` records, as single compare-and-set steps: each write carries the change tag of
-/// the read it acted on, so a record another phone wrote since that read refuses it with
-/// `serverRecordChanged`, and what to do then — read again, ask whose it is, drop it — is the
-/// caller's, which knows its role. A record belongs to its `runner`: the newer revision wins
-/// between two saves of one runner, and a save over another runner's record replaces it.
+/// the read it acted on, so a record another device wrote since that read refuses it with
+/// `serverRecordChanged`, and reading again and writing again is the caller's (`SurfaceWrites`).
+/// The revision is the slot's, one counter on the record that every writer moves on.
 public struct SurfaceRecords: Sendable {
     public let database: any ZoneDatabase
 
@@ -108,8 +110,12 @@ public struct SurfaceRecords: Sendable {
             }
         }
 
-        /// Who saved it, as far as the record says.
+        /// Who saved it last, as far as the record says.
         public var runner: String? { record?.string("runner") }
+
+        /// The slot's revision as the record has it, a tombstone's included; zero with no record.
+        /// A slot's next write is past it.
+        public var revision: Int { record?.int("revision").map(Int.init) ?? 0 }
 
         /// Whether it holds a slot: a whole surface, or a record that is not a tombstone.
         public var holds: Bool {
@@ -120,12 +126,6 @@ public struct SurfaceRecords: Sendable {
         }
 
         public var slot: String? { record.flatMap { SurfaceRecord.slot(of: $0.id) } }
-    }
-
-    public enum Saved: Equatable, Sendable {
-        case saved
-        /// The read found a later revision of this runner's than this one, which is kept.
-        case newerKept(revision: Int)
     }
 
     public func read(slot: String) async throws -> Read {
@@ -139,30 +139,26 @@ public struct SurfaceRecords: Sendable {
     }
 
     /// Saves `surface` over what `read` found, under its change tag: one attempt, refused with
-    /// `serverRecordChanged` if the record moved since. An older revision never overwrites a newer
-    /// one of the same runner; the same revision does, since a toggle's state changes under one.
-    /// Another runner's record, and a tombstone, are replaced whatever they held.
+    /// `serverRecordChanged` if the record moved since. Whatever the record held, whoever saved
+    /// it, is replaced: the revision is the caller's to have put past the read's.
     @discardableResult
-    public func save(_ surface: SurfaceRecord, over read: Read) async throws -> Saved {
-        if case .live(let current, _) = read, current.runner == surface.runner, current.revision > surface.revision {
-            return .newerKept(revision: current.revision)
-        }
+    public func save(_ surface: SurfaceRecord, over read: Read) async throws -> Record {
         var record = read.record ?? Record(type: SurfaceRecord.type, id: SurfaceRecord.id(slot: surface.slot))
         record.fields = surface.fields
-        _ = try await database.save(record)
-        return .saved
+        return try await database.save(record)
     }
 
     /// Clears the slot over what `read` found, under its change tag: a tombstone saved by
-    /// `runner`, refused with `serverRecordChanged` if the record moved since. Nothing is written
-    /// where the read found no record or a tombstone. Answers the tombstone's record, with its tag.
+    /// `runner` at the slot's next revision, refused with `serverRecordChanged` if the record moved
+    /// since. Nothing is written where the read found no record or a tombstone. Answers the
+    /// tombstone's record, with its tag.
     @discardableResult
     public func clear(slot: String, runner: String, at updated: Date, over read: Read) async throws -> Record? {
         guard read.holds, var record = read.record else { return nil }
         // The empty lists are written as nils, which takes the images off even where the record
         // read held assets that could not be loaded.
         record.fields = ["slot": .string(slot), "runner": .string(runner), "updated": .date(updated), "cleared": .int(1),
-                         "imageNames": .strings([]), "images": .assets([])]
+                         "revision": .int(Int64(read.revision + 1)), "imageNames": .strings([]), "images": .assets([])]
         return try await database.save(record)
     }
 

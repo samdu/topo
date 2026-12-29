@@ -1,4 +1,5 @@
 import XCTest
+import TopoCore
 @testable import TopoUserland
 
 /// The resident session against a scripted process and a clock moved by hand: turns one at a time,
@@ -21,6 +22,7 @@ final class GuestSessionTests: XCTestCase {
     }
 
     private var store: SessionFile { SessionFile(url: directory.appendingPathComponent(".guest-session")) }
+    private var cutURL: URL { directory.appendingPathComponent(".guest-cut.json") }
 
     private func session() -> GuestSession {
         GuestSession(launcher: launcher, store: store, turnBound: bound, sleep: clock.sleep)
@@ -68,6 +70,60 @@ final class GuestSessionTests: XCTestCase {
     }
 
     // MARK: - Turns
+
+    /// A launch writes `initialize` before anything else, so its answer says when the process is
+    /// ready; that answer is the app's own and never one of a turn's events.
+    func testALaunchAsksForInitializeFirstAndItsAnswerIsNoTurns() async throws {
+        let (session, process) = try await resident()
+        let first = try XCTUnwrap(process.written.first)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])
+        XCTAssertEqual(object["type"] as? String, "control_request")
+        XCTAssertEqual(object["request_id"] as? String, GuestSession.readyRequest)
+        XCTAssertEqual((object["request"] as? [String: Any])?["subtype"] as? String, "initialize")
+
+        let (turn, done) = collect(try await session.send("hello"))
+        await eventually("written") { process.turns.count == 1 }
+        XCTAssertEqual(process.written.count, 2, "the turn went before the initialize, or twice")
+        process.emit(Lines.`init`("S1"))
+        process.emit(#"{"type":"control_response","response":{"subtype":"success","request_id":"topo-ready","response":{}}}"#)
+        process.emit(Lines.text("hi"))
+        process.emit(Lines.result("hi", session: "S1"))
+        await done.value
+        XCTAssertEqual(turn.ends.count, 1)
+        XCTAssertFalse(turn.events.contains { if case .controlResponse = $0 { return true } else { return false } },
+                       "a control response reached the turn")
+        XCTAssertEqual(StreamJSON.events(in: #"{"type":"control_response","response":{"request_id":"r1"}}"#), [.controlResponse(id: "r1")])
+        XCTAssertEqual(StreamJSON.events(in: #"{"type":"control_response"}"#), [.other("control_response")])
+    }
+
+    /// On a cold start the turn waits while Claude Code starts, and the answer to `initialize` is
+    /// the first line it writes: that answer takes neither the turn's first-line mark nor its count
+    /// of lines, so the turn's own first line is still marked.
+    func testTheInitializeAnswerIsNotTheFirstLineOfATurnWaitingForIt() async throws {
+        let marks = Marks()
+        try await Perf.$observer.withValue({ marks.add($0) }) {
+            let (session, process) = try await resident()
+            process.echoes = false
+            let (_, done) = collect(try await session.send("hello", id: "t1"))
+            await eventually("written") { process.turns.count == 1 }
+            process.emit(#"{"type":"control_response","response":{"subtype":"success","request_id":"topo-ready","response":{}}}"#)
+            await eventually("ready marked") { marks.all.contains { $0.hasPrefix("resident.ready") } }
+            XCTAssertFalse(marks.all.contains("turn.guest.firstLine"), "the initialize answer took the turn's first line")
+            process.emit(Lines.`init`("S1"))
+            process.emit(Lines.echo("t1"))
+            process.emit(Lines.text("hi"))
+            process.emit(Lines.result("hi", session: "S1"))
+            await done.value
+        }
+        XCTAssertEqual(marks.all.filter { $0 == "turn.guest.firstLine" }.count, 1, "\(marks.all)")
+    }
+
+    private final class Marks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: [String] = []
+        var all: [String] { lock.withLock { names } }
+        func add(_ name: String) { lock.withLock { names.append(name) } }
+    }
 
     func testTwoTurnsGoToOneResidentProcessAndTheSessionIdIsKept() async throws {
         let (session, process) = try await resident()
@@ -250,6 +306,161 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertFalse(second.events.contains(.text("late answer")))
     }
 
+    /// #447, as Claude Code 2.1.285 wrote it: a background task finished, Claude Code began a turn
+    /// of its own to answer the notice, and the person's turn was written while that ran. The
+    /// notice's result came first. It is not the person's reply, and their reply is not lost.
+    func testATurnClaudeCodeRunsOfItsOwnIsNotTheTurnSentWhileItRan() async throws {
+        let lines = Logged()
+        let session = GuestSession(launcher: launcher, store: store, turnBound: bound, sleep: clock.sleep,
+                                   log: { lines.add($0) })
+        await session.foreground()
+        try await session.ready()
+        let process = try XCTUnwrap(launcher.last)
+        process.echoes = false
+        let (turn, done) = collect(try await session.send("Reply only with the word PONG.",
+                                                          id: "22222222-2222-4222-8222-222222222222"))
+        await eventually("written") { process.turns.count == 1 }
+        let recorded = try Recording.lines("notice-before-turn")
+        recorded.forEach(process.emit)
+        await done.value
+        guard case .answered(let result) = turn.ends.first, turn.ends.count == 1 else { return XCTFail("\(turn.ends)") }
+        XCTAssertEqual(result.text, "PONG")
+        let words = turn.events.compactMap { if case .text(let text, _) = $0 { return text } else { return nil } }
+        XCTAssertEqual(words, ["PONG"], "the notice's words reached the person's turn")
+        // Exactly the lines from the turn's own init on, its echo aside: none of the notice's.
+        let own = try XCTUnwrap(recorded.lastIndex { $0.contains(#""subtype":"init""#) })
+        var expected = recorded[own...].flatMap(StreamJSON.events(in:)).filter {
+            if case .received = $0 { false } else { true }
+        }
+        // What comes after the turn's result is no turn's.
+        let end = try XCTUnwrap(expected.firstIndex { if case .result = $0 { true } else { false } })
+        expected = Array(expected[...end])
+        XCTAssertEqual(turn.events, expected, "the turn's events are not its own lines alone")
+        XCTAssertEqual(turn.events.filter { if case .started = $0 { true } else { false } }.count, 1)
+        XCTAssertTrue(lines.all.contains { $0.hasPrefix("a turn of Claude Code's own ended before") })
+    }
+
+    /// The same order in miniature, and a result before any echo: the turn is not ended by it, and
+    /// one whose echo never comes is ended at the bound, as any turn that hears nothing is.
+    /// A turn's request moments reach the app as they happen: the words written, each model
+    /// request's answer starting and ending, the turn's own numbered and a sub-agent's told apart,
+    /// with their context, and the turn's end.
+    func testATurnsRequestMomentsAreToldAsTheyHappen() async throws {
+        final class Moments: @unchecked Sendable {
+            private let lock = NSLock()
+            private var kept: [GuestSession.RequestMoment] = []
+            var all: [GuestSession.RequestMoment] { lock.withLock { kept } }
+            func add(_ moment: GuestSession.RequestMoment) { lock.withLock { kept.append(moment) } }
+        }
+        let moments = Moments()
+        let session = GuestSession(launcher: launcher, store: store, turnBound: bound, sleep: clock.sleep,
+                                   requests: { moments.add($0) })
+        await session.foreground()
+        try await session.ready()
+        let process = try XCTUnwrap(launcher.last)
+        let (_, done) = collect(try await session.send("hi"))
+        await eventually("written") { process.turns.count == 1 }
+        XCTAssertEqual(moments.all, [.written(turn: 1)])
+        process.emit(Lines.`init`("S1"))
+        process.emit(#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":3,"cache_creation_input_tokens":400,"cache_read_input_tokens":12000}}},"parent_tool_use_id":null}"#)
+        process.emit(#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}},"parent_tool_use_id":"toolu_1"}"#)
+        process.emit(#"{"type":"stream_event","event":{"type":"message_stop"},"parent_tool_use_id":"toolu_1"}"#)
+        process.emit(#"{"type":"stream_event","event":{"type":"message_stop"},"parent_tool_use_id":null}"#)
+        process.emit(#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":12500}}},"parent_tool_use_id":null}"#)
+        process.emit(Lines.text("ok"))
+        process.emit(Lines.result("ok", session: "S1"))
+        await done.value
+        XCTAssertEqual(moments.all, [.written(turn: 1), .answered(own: 1, tokens: 12_403), .answered(own: nil, tokens: 50),
+                                     .finished(own: false), .finished(own: true), .answered(own: 2, tokens: 12_501), .ended])
+        // The next turn is the session's second, and its requests are counted from 1 again.
+        let (_, again) = collect(try await session.send("again"))
+        await eventually("written again") { process.turns.count == 2 }
+        process.emit(Lines.`init`("S1"))
+        process.emit(#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":12600}}},"parent_tool_use_id":null}"#)
+        process.emit(Lines.result("ok", session: "S1"))
+        await again.value
+        XCTAssertEqual(Array(moments.all.suffix(3)), [.written(turn: 2), .answered(own: 1, tokens: 12_601), .ended])
+    }
+
+    func testAResultBeforeTheTurnsEchoDoesNotEndIt() async throws {
+        let lines = Logged()
+        let session = GuestSession(launcher: launcher, store: store, turnBound: bound, sleep: clock.sleep,
+                                   log: { lines.add($0) })
+        await session.foreground()
+        try await session.ready()
+        let process = try XCTUnwrap(launcher.last)
+        process.echoes = false
+        let stray = "a turn of Claude Code's own ended before"
+        let (turn, done) = collect(try await session.send("hi", id: "input-1"))
+        await eventually("written") { process.turns.count == 1 }
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.text("the job is done"))
+        process.emit(Lines.result("the job is done", session: "S1"))
+        process.emit(Lines.echo("another-input"))
+        // The log line says the other turn's result has been read, and ended nothing.
+        await eventually("the other turn's result read") { lines.all.filter { $0.hasPrefix(stray) }.count == 1 }
+        XCTAssertTrue(turn.ends.isEmpty, "another turn's result ended this one")
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.echo("input-1"))
+        process.emit(Lines.text("hello"))
+        process.emit(Lines.result("hello", session: "S1"))
+        await done.value
+        guard case .answered(let result) = turn.ends.first else { return XCTFail("\(turn.ends)") }
+        XCTAssertEqual(result.text, "hello")
+        XCTAssertFalse(turn.events.contains(.text("the job is done")))
+        XCTAssertEqual(turn.events.first, .started(session: "S1", model: "claude-haiku-4-5-20251001"))
+
+        // An input never echoed: the other turn's result ends nothing, and the bound ends the turn.
+        let (silent, silentDone) = collect(try await session.send("again", id: "input-2"))
+        await eventually("written") { process.turns.count == 2 }
+        await eventually("the watchdog asleep") { await clock.pending == 1 }
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.result("not yours", session: "S1"))
+        await eventually("the other turn's result read") { lines.all.filter { $0.hasPrefix(stray) }.count == 2 }
+        XCTAssertTrue(silent.ends.isEmpty, "another turn's result ended this one")
+        // The lines it heard reset the watchdog once; a whole bound of nothing after that ends it.
+        await clock.advance(by: bound)
+        await eventually("the watchdog asleep again") { await clock.pending == 1 }
+        XCTAssertTrue(silent.ends.isEmpty)
+        await clock.advance(by: bound)
+        await silentDone.value
+        XCTAssertEqual(silent.ends, [.failed(.silent(bound))])
+    }
+
+    /// `/compact` as Claude Code 2.1.285 writes it: its init, the boundary, the summary and the
+    /// command's own output come before the input's echo, and the boundary is the turn's; the
+    /// output's own echo is not.
+    func testACompactionsBoundaryBeforeItsEchoIsTheTurns() async throws {
+        let (session, process) = try await resident()
+        process.echoes = false
+        let (turn, done) = collect(try await session.send("/compact", id: "compact-1"))
+        await eventually("written") { process.turns.count == 1 }
+        process.emit(#"{"type":"system","subtype":"status","session_id":"S1"}"#)
+        process.emit(Lines.`init`("S1"))
+        process.emit(#"{"type":"system","subtype":"compact_boundary","session_id":"S1","compact_metadata":{"trigger":"manual","pre_tokens":31502,"post_tokens":1471}}"#)
+        process.emit(#"{"type":"user","message":{"role":"user","content":"This session is being continued"},"uuid":"summary","session_id":"S1"}"#)
+        process.emit(Lines.echo("local-output"))
+        process.emit(Lines.echo("compact-1"))
+        process.emit(Lines.result("", session: "S1"))
+        await done.value
+        guard case .answered = turn.ends.first else { return XCTFail("\(turn.ends)") }
+        XCTAssertEqual(turn.events.first, .started(session: "S1", model: "claude-haiku-4-5-20251001"))
+        XCTAssertTrue(turn.events.contains(.compacted(.init(trigger: "manual", pre: 31502, post: 1471))),
+                      "the boundary before the echo was dropped")
+        XCTAssertFalse(turn.events.contains(.received(id: "local-output")), "another input's echo reached the turn")
+    }
+
+    /// A turn sent with no id is given one, and its echo is what begins it.
+    func testATurnSentWithNoIdIsGivenOne() async throws {
+        let (session, process) = try await resident()
+        let (turn, done) = collect(try await session.send("hi"))
+        await eventually("written") { process.turns.count == 1 }
+        XCTAssertNotNil(process.ids.first ?? nil)
+        answer(process, "ok")
+        await done.value
+        XCTAssertEqual(turn.ends.count, 1)
+    }
+
     // MARK: - The way out and back
 
     func testATurnFinishingInsideTheGraceIsDeliveredOnceAndTheNextForegroundResumes() async throws {
@@ -303,6 +514,99 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(process.turns, ["very long one"])
         XCTAssertEqual(launcher.last?.turns, [], "the abandoned turn was sent again")
         XCTAssertEqual(turn.ends, [.abandoned], "the abandoned turn ended twice")
+    }
+
+    /// #452: a turn cut at the teardown point is told to the next process, once, in its system
+    /// prompt, and the note is gone once that process has begun.
+    func testATurnTheWayOutCutShortIsToldToTheNextProcessOnce() async throws {
+        let times = Times([Date(timeIntervalSince1970: 1_792_684_800), Date(timeIntervalSince1970: 1_792_684_815)])
+        let session = GuestSession(launcher: launcher, store: store, now: times.next, turnBound: bound, sleep: clock.sleep)
+        await session.foreground()
+        try await session.ready()
+        let process = try XCTUnwrap(launcher.last)
+        let (_, done) = collect(try await session.send("very long one"))
+        await eventually("written") { process.turns.count == 1 }
+        process.emit(Lines.`init`("S1"))
+        let background = Task { await session.background(budget: .seconds(15)) }
+        await eventually("the teardown waiting on the turn") { await clock.pending == 2 }
+        await clock.advance(by: .seconds(15))
+        _ = await background.value
+        await done.value
+
+        await session.foreground()
+        try await session.ready()
+        let note = try XCTUnwrap(launcher.notesTold.last ?? nil)
+        XCTAssertTrue(note.contains("2026-10-22T16:00:00 UTC"), note)
+        XCTAssertTrue(note.contains("15 seconds later the time Topo had behind another app ended (iOS's allowance ran out, or the person stopped it)"), note)
+        XCTAssertTrue(note.contains("the turn you were answering"), note)
+        XCTAssertFalse(note.contains("background task"), note)
+        XCTAssertEqual(launcher.notesTold.first ?? "none", nil, "the first launch was told of a cut")
+
+        // Told once: once the process has begun, the next launch is told nothing.
+        let second = try XCTUnwrap(launcher.last)
+        second.emit(Lines.`init`("S1"))
+        await eventually("the note cleared") { !FileManager.default.fileExists(atPath: self.cutURL.path) }
+        _ = await session.background(budget: .seconds(15))
+        await session.foreground()
+        try await session.ready()
+        XCTAssertEqual(launcher.notesTold.count, 3)
+        XCTAssertEqual(launcher.notesTold.last ?? "none", nil)
+    }
+
+    /// The more common cut: the reply landed, the app left, and a background task the turn
+    /// started went with the process. A process that never began keeps the note for the next.
+    func testABackgroundTaskEndedWithTheProcessIsToldToTheNextUntilOneBegins() async throws {
+        let lines = Logged()
+        let session = GuestSession(launcher: launcher, store: store, turnBound: bound, sleep: clock.sleep,
+                                   log: { lines.add($0) })
+        await session.foreground()
+        try await session.ready()
+        let process = try XCTUnwrap(launcher.last)
+        // The task is started inside a turn, as `run_in_background` starts one; the turn's end
+        // comes after the line, so the line has been read once the turn has ended.
+        let (_, done) = collect(try await session.send("log for ten minutes"))
+        await eventually("written") { process.turns.count == 1 }
+        process.emit(Lines.`init`("S1"))
+        process.emit(#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a"},{"task_id":"b"}]}"#)
+        process.emit(#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a"}]}"#)
+        process.emit(Lines.result("started", session: "S1"))
+        await done.value
+        guard case .ended(nil, _) = await session.background(budget: .seconds(15)) else { return XCTFail("not ended") }
+        // The line the app keeps on disk for a device check (`GuestResident.log`) begins with the prefix it routes by.
+        XCTAssertTrue(lines.all.contains { $0.hasPrefix(GuestSession.cutLine) && $0.contains("no turn and 1 background task") },
+                      "\(lines.all)")
+        await session.foreground()
+        try await session.ready()
+        let note = try XCTUnwrap(launcher.notesTold.last ?? nil)
+        XCTAssertTrue(note.contains("a background task you had started"), note)
+        XCTAssertFalse(note.contains("the turn you were answering"), note)
+        XCTAssertTrue(note.contains("once its reply is done and Topo is not on the screen"), note)
+        // This one is ended before it begins: the next is told again.
+        _ = await session.background(budget: .seconds(15))
+        await session.foreground()
+        try await session.ready()
+        XCTAssertEqual(launcher.notesTold.last ?? nil, note)
+    }
+
+    /// An idle process with nothing running leaves no note, and a sign-out takes one away.
+    func testNothingCutIsNoNoteAndASignOutTakesOneAway() async throws {
+        let (session, process) = try await resident()
+        _ = await session.background(budget: .seconds(15))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cutURL.path), "an idle process left a note")
+        await session.foreground()
+        try await session.ready()
+        let next = try XCTUnwrap(launcher.last)
+        XCTAssertNotIdentical(next, process)
+        let (_, done) = collect(try await session.send("start a job"))
+        await eventually("written") { next.turns.count == 1 }
+        next.emit(Lines.`init`("S1"))
+        next.emit(#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a"}]}"#)
+        next.emit(Lines.result("started", session: "S1"))
+        await done.value
+        _ = await session.background(budget: .seconds(15))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cutURL.path))
+        await session.forgetSession()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cutURL.path), "a sign-out left the note")
     }
 
     func testAnIdleProcessIsEndedAtOnceOnTheWayOut() async throws {
@@ -435,7 +739,7 @@ final class GuestSessionTests: XCTestCase {
 
         await session.use(model: "claude-opus-5")
         // Give the actor every chance to act on the change while the turn is in flight.
-        for _ in 0..<20 { await Task.yield() }
+        await settle()
         XCTAssertFalse(first.terminated, "the model change ended the process mid-turn")
         XCTAssertEqual(launcher.processes.count, 1)
 
@@ -485,7 +789,7 @@ final class GuestSessionTests: XCTestCase {
         await session.foreground()
         try await session.ready()
         await session.use(model: "claude-sonnet-5")
-        for _ in 0..<20 { await Task.yield() }
+        await settle()
         XCTAssertEqual(launcher.processes.count, 1, "the same model restarted the process")
         await session.use(model: "claude-fable-5-1")
         await eventually("replaced") { launcher.processes.count == 2 }
@@ -507,7 +811,7 @@ final class GuestSessionTests: XCTestCase {
         await eventually("written") { first.turns.count == 1 }
 
         await session.use(compactAt: 60)
-        for _ in 0..<20 { await Task.yield() }
+        await settle()
         XCTAssertFalse(first.terminated, "the threshold change ended the process mid-turn")
         XCTAssertEqual(launcher.processes.count, 1)
 
@@ -521,11 +825,45 @@ final class GuestSessionTests: XCTestCase {
 
         try await session.ready()
         await session.use(compactAt: 60)
-        for _ in 0..<20 { await Task.yield() }
+        await settle()
         XCTAssertEqual(launcher.processes.count, 2, "the same threshold restarted the process")
         await session.use(compactAt: nil)
         await eventually("replaced for Claude Code's own") { launcher.processes.count == 3 }
         XCTAssertEqual(launcher.compactions, [nil, 60, nil])
+    }
+
+    /// The threads variable is the threshold's kind of setting: changed during a turn it replaces
+    /// the process once the turn has ended, never under it, the replacement is launched with it,
+    /// and the same name again, or turning it off and on to the same name, replaces nothing more.
+    func testAChangedThreadsVariableReplacesTheResidentOnceIdle() async throws {
+        let session = GuestSession(launcher: launcher, store: store, model: "claude-sonnet-5", threads: "CLAUDE_CODE_TETHER_LIVE",
+                                   turnBound: bound, sleep: clock.sleep)
+        await session.foreground()
+        try await session.ready()
+        let first = try XCTUnwrap(launcher.last)
+        let (turn, done) = collect(try await session.send("a long one", id: "input-1"))
+        await eventually("written") { first.turns.count == 1 }
+
+        await session.use(threads: "CLAUDE_CODE_THREADS")
+        await settle()
+        XCTAssertFalse(first.terminated, "the rename ended the process mid-turn")
+        XCTAssertEqual(launcher.processes.count, 1)
+
+        answer(first, "done")
+        await done.value
+        XCTAssertEqual(turn.ends.count, 1)
+        await eventually("the process replaced after the turn") { launcher.processes.count == 2 }
+        XCTAssertTrue(first.terminated)
+        XCTAssertEqual(launcher.threads, ["CLAUDE_CODE_TETHER_LIVE", "CLAUDE_CODE_THREADS"])
+        XCTAssertEqual(launcher.resumed, [nil, "S1"], "the replacement resumes the conversation")
+
+        try await session.ready()
+        await session.use(threads: "CLAUDE_CODE_THREADS")
+        await settle()
+        XCTAssertEqual(launcher.processes.count, 2, "the same name restarted the process")
+        await session.use(threads: nil)
+        await eventually("replaced with threads off") { launcher.processes.count == 3 }
+        XCTAssertEqual(launcher.threads, ["CLAUDE_CODE_TETHER_LIVE", "CLAUDE_CODE_THREADS", nil])
     }
 
     /// Forgetting the conversation clears the kept id, and the next process starts fresh.
@@ -552,13 +890,13 @@ final class GuestSessionTests: XCTestCase {
         let launchesAtTakeAway = Launches()
         let forgetting = Task {
             await session.forgetSession {
-                for _ in 0..<50 { await Task.yield() }
+                await settle()
                 launchesAtTakeAway.set(launcher.processes.count)
             }
         }
         await eventually("the old process is being ended") { old.terminationHeld }
         let waiting = Task { try await session.ready() }
-        for _ in 0..<50 { await Task.yield() }
+        await settle()
         old.release()
         let termination = await forgetting.value
         XCTAssertEqual(termination?.status, 137)
@@ -573,8 +911,51 @@ final class GuestSessionTests: XCTestCase {
     func testASignOutWithNobodyWaitingStartsNothing() async throws {
         let (session, _) = try await resident()
         await session.forgetSession()
-        for _ in 0..<50 { await Task.yield() }
+        await settle()
         XCTAssertEqual(launcher.processes.count, 1, "a sign-out started a process nobody asked for")
+        try await session.ready()
+        XCTAssertEqual(launcher.processes.count, 2)
+    }
+
+    /// A login runs with no resident: the process there is ended before the body runs, a
+    /// `ready()` arriving meanwhile waits, nothing starts until the body has returned, and the
+    /// process started then resumes the conversation rather than forgetting it.
+    func testALoginRunsWithNoResidentAndKeepsTheConversation() async throws {
+        store.save("KEPT")
+        let (session, old) = try await resident()
+        let launcher = launcher!
+        let endedBeforeBody = Launches()
+        let launchesInBody = Launches()
+        let release = Launches()
+        let login = Task {
+            await session.withoutResident {
+                endedBeforeBody.set(old.terminated ? 1 : 0)
+                // Held here until the test has asked for a process, so that ask lands under the hold.
+                while release.value == nil { await Task.yield() }
+                await settle()
+                launchesInBody.set(launcher.processes.count)
+                return 7
+            }
+        }
+        await eventually("the body ran") { endedBeforeBody.value != nil }
+        let waiting = Task { try await session.ready() }
+        await settle()
+        release.set(1)
+        let answer = await login.value
+        XCTAssertEqual(answer, 7)
+        XCTAssertEqual(endedBeforeBody.value, 1, "the login ran beside a resident")
+        XCTAssertEqual(launchesInBody.value, 1, "a process started while the login ran")
+        try await waiting.value
+        XCTAssertEqual(launcher.processes.count, 2, "the ready() that waited through the login got no process")
+        XCTAssertEqual(launcher.resumed, ["KEPT", "KEPT"], "the login forgot the conversation")
+    }
+
+    /// With nobody waiting, a login leaves nothing resident: the next `ready()` starts one.
+    func testALoginWithNobodyWaitingStartsNothing() async throws {
+        let (session, _) = try await resident()
+        await session.withoutResident {}
+        await settle()
+        XCTAssertEqual(launcher.processes.count, 1, "a login started a process nobody asked for")
         try await session.ready()
         XCTAssertEqual(launcher.processes.count, 2)
     }
@@ -594,10 +975,10 @@ final class GuestSessionTests: XCTestCase {
         old.holdNextTermination()
         let forgetting = Task { await session.forgetSession() }
         await eventually("the old process is being ended") { old.terminationHeld }
-        for _ in 0..<50 { await Task.yield() }
+        await settle()
         let returned = Settled()
         Task { _ = await forgetting.value; returned.mark() }
-        for _ in 0..<50 { await Task.yield() }
+        await settle()
         XCTAssertFalse(returned.done, "the sign-out answered before the process it ended had gone")
         old.release()
         let termination = await forgetting.value
@@ -613,7 +994,7 @@ final class GuestSessionTests: XCTestCase {
         await eventually("the launch is pending") { launcher.launchHeld }
         let returned = Settled()
         let forgetting = Task { let end = await session.forgetSession(); returned.mark(); return end }
-        for _ in 0..<50 { await Task.yield() }
+        await settle()
         XCTAssertFalse(returned.done, "the sign-out answered with a start still pending")
         launcher.release()
         let termination = await forgetting.value
@@ -629,7 +1010,7 @@ final class GuestSessionTests: XCTestCase {
         await session.foreground()
         try await session.ready()
         await session.use(memory: false)
-        for _ in 0..<20 { await Task.yield() }
+        await settle()
         XCTAssertEqual(launcher.memories, [false], "the same memory restarted the process")
 
         await session.use(memory: true)
@@ -663,7 +1044,7 @@ final class GuestSessionTests: XCTestCase {
         let (turn, done) = collect(try await session.send("a long one"))
         await eventually("written") { first.turns.count == 1 }
         await session.use(memory: false)
-        for _ in 0..<20 { await Task.yield() }
+        await settle()
         XCTAssertEqual(launcher.processes.count, 1, "the process was replaced mid-turn")
         answer(first, "done", session: "S")
         await done.value
@@ -692,7 +1073,7 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(turn.ends, [.abandoned], "the turn outlived the sign-out")
         await eventually("the old process ended at once") { old.terminationHeld }
         answer(old, "done", session: "OLD")
-        for _ in 0..<20 { await Task.yield() }
+        await settle()
         XCTAssertNil(store.load(), "a forgotten conversation's process wrote its session back")
 
         old.release()
@@ -706,4 +1087,29 @@ final class GuestSessionTests: XCTestCase {
         await freshDone.value
         XCTAssertEqual(store.load(), "NEW", "the replacement's own session was not kept")
     }
+}
+
+/// Hands out the dates given, in order, then the last one again.
+private final class Times: @unchecked Sendable {
+    private let lock = NSLock()
+    private var dates: [Date]
+    init(_ dates: [Date]) { self.dates = dates }
+    var next: @Sendable () -> Date {
+        { [self] in lock.withLock { dates.count > 1 ? dates.removeFirst() : dates[0] } }
+    }
+}
+
+/// Gives a wrong answer its chance to appear before a negative is read: real time, since a
+/// count of yields is not a promise that an actor hop or a task the session started has run on a
+/// loaded pool. It asserts nothing.
+private func settle() async {
+    try? await Task.sleep(for: .milliseconds(200))
+}
+
+/// What a session logged, in order.
+private final class Logged: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    var all: [String] { lock.withLock { lines } }
+    func add(_ line: String) { lock.withLock { lines.append(line) } }
 }

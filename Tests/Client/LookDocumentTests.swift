@@ -14,6 +14,33 @@ import XCTest
 @MainActor
 final class LookDocumentTests: XCTestCase {
 
+    // MARK: The look as a value
+
+    /// A look is a value though it holds its fields behind a pointer: a copy changed leaves the
+    /// one it was made from as it was.
+    func testACopyOfALookIsItsOwn() {
+        let one = Look()
+        var other = one
+        XCTAssertEqual(one, other)
+        other.composer.spacing += 1
+        other.bubble.cornerRadius += 1
+        XCTAssertNotEqual(one, other)
+        XCTAssertEqual(one.composer.spacing + 1, other.composer.spacing)
+        XCTAssertEqual(one.bubble.cornerRadius + 1, other.bubble.cornerRadius)
+    }
+
+    /// The simulator's main thread has the stack a phone's has (`project.yml`), so a screen that
+    /// runs it out crashes here too.
+    func testTheMainThreadHasAPhonesStack() {
+        XCTAssertTrue(Thread.isMainThread)
+        XCTAssertEqual(pthread_get_stacksize_np(pthread_self()), 1008 * 1024)
+    }
+
+    /// Every view that reads the look keeps one in itself, on the main thread's stack.
+    func testALookIsOnePointer() {
+        XCTAssertEqual(MemoryLayout<Look>.size, MemoryLayout<UnsafeRawPointer>.size)
+    }
+
     // MARK: Every field
 
     /// A document naming every field overrides every field. The walk is over `Look` itself rather
@@ -35,6 +62,19 @@ final class LookDocumentTests: XCTestCase {
     func testTheCensusKnowsEveryKindOfValueTheLookIsMadeOf() throws {
         XCTAssertGreaterThan(try LookCensus.leafPaths(Look()).count, 100,
                              "the walk found too few fields to be walking the whole look")
+    }
+
+    /// How far above the end the way back is offered is read from a quarter of a screen to twenty.
+    func testTheWayBacksLineIsReadInItsRange() {
+        for screens in [0.25, 20] {
+            XCTAssertEqual(LookDocument.read(#"{"composer": {"jumpScreens": \#(screens)}}"#).look.composer.jumpScreens, screens)
+        }
+        for value in ["0.2", "21", "-1", "\"far\"", "null"] {
+            let read = LookDocument.read(#"{"composer": {"jumpScreens": \#(value), "tintOpacity": 0.3}}"#)
+            XCTAssertEqual(read.look.composer.jumpScreens, Look().composer.jumpScreens, value)
+            XCTAssertEqual(read.look.composer.tintOpacity, 0.3, "the good field was taken down with \(value)")
+            XCTAssertEqual(read.notes.count, 1, value)
+        }
     }
 
     /// The button a screen share is started from stays a size a finger takes.
@@ -164,35 +204,39 @@ final class LookDocumentTests: XCTestCase {
     /// JSON gives every number as an `NSNumber`, and a `Bool` is one. A true where a length goes
     /// would otherwise be a padding of one point.
     /// Topo's fields are read in ranges of their own: a scale under a quarter or over four, a
-    /// frame that lasts no time or over a second, a clearance over 64 points or under none, a
-    /// speed under 10 points a second (he would never arrive) or over 400, a hurry under 1 or over 20, a settle under a tenth
+    /// frame that lasts no time or over a second (the rest's too), a rest of over ten seconds, a clearance over 64 points or under none, a
+    /// stroke under 30 points or over 200, a hurry under 1 or over 3, a settle under a tenth
     /// of a second or over five, are refused, each alone; the ends of each range are taken. The
     /// fields that placed him on the flank or faded him are no longer his.
     func testTopoIsReadInItsOwnRanges() {
-        let reading = LookDocument.read(#"{"mascot": {"scale": 0.1, "frameInterval": 0, "clearance": -1, "roamSpeed": 9, "hurry": 0.5, "roamSettle": 0.05}}"#)
+        let reading = LookDocument.read(#"{"mascot": {"scale": 0.1, "frameInterval": 0, "restInterval": 0, "restAfter": 11, "clearance": -1, "stride": 29, "hurry": 0.5, "roamSettle": 0.05}}"#)
         XCTAssertEqual(reading.look.mascot, Look.Mascot())
-        XCTAssertEqual(reading.notes.count, 6, "\(reading.notes)")
-        let high = LookDocument.read(#"{"mascot": {"scale": 4, "frameInterval": 1, "clearance": 64, "roamSpeed": 400, "hurry": 20, "roamSettle": 5}}"#)
+        XCTAssertEqual(reading.notes.count, 8, "\(reading.notes)")
+        let high = LookDocument.read(#"{"mascot": {"scale": 4, "frameInterval": 1, "restInterval": 1, "restAfter": 10, "clearance": 64, "stride": 200, "hurry": 3, "roamSettle": 5}}"#)
         XCTAssertEqual(high.notes, [])
         XCTAssertEqual(high.look.mascot.scale, 4)
         XCTAssertEqual(high.look.mascot.frameInterval, 1)
+        XCTAssertEqual(high.look.mascot.restInterval, 1)
+        XCTAssertEqual(high.look.mascot.restAfter, 10)
         XCTAssertEqual(high.look.mascot.clearance, 64)
-        XCTAssertEqual(high.look.mascot.roamSpeed, 400)
+        XCTAssertEqual(high.look.mascot.stride, 200)
         XCTAssertEqual(high.look.mascot.roamSettle, 5)
-        XCTAssertEqual(high.look.mascot.hurry, 20)
-        let low = LookDocument.read(#"{"mascot": {"scale": 0.25, "frameInterval": 0.008333333333333333, "clearance": 0, "roamSpeed": 10, "hurry": 1, "roamSettle": 0.1}}"#)
+        XCTAssertEqual(high.look.mascot.hurry, 3)
+        let low = LookDocument.read(#"{"mascot": {"scale": 0.25, "frameInterval": 0.008333333333333333, "restInterval": 0.008333333333333333, "restAfter": 0, "clearance": 0, "stride": 30, "hurry": 1, "roamSettle": 0.1}}"#)
         XCTAssertEqual(low.notes, [])
         XCTAssertEqual(low.look.mascot.scale, 0.25)
+        XCTAssertEqual(low.look.mascot.restInterval, 1.0 / 120)
+        XCTAssertEqual(low.look.mascot.restAfter, 0)
         XCTAssertEqual(low.look.mascot.clearance, 0)
-        XCTAssertEqual(low.look.mascot.roamSpeed, 10)
+        XCTAssertEqual(low.look.mascot.stride, 30)
         XCTAssertEqual(low.look.mascot.roamSettle, 0.1)
         XCTAssertEqual(low.look.mascot.hurry, 1)
-        for key in ["clearance", "roamSpeed", "hurry", "roamSettle", "scale"] {
+        for key in ["clearance", "stride", "hurry", "roamSettle", "scale", "swimInterval", "workInterval", "restInterval", "restAfter"] {
             let past = LookDocument.read(#"{"mascot": {"\#(key)": 4000}}"#)
             XCTAssertEqual(past.look.mascot, Look.Mascot(), key)
             XCTAssertEqual(past.notes.count, 1, "\(key): \(past.notes)")
         }
-        for gone in ["offset", "stroll", "bobAmplitude", "bobPeriod", "hideDuration"] {
+        for gone in ["offset", "stroll", "bobAmplitude", "bobPeriod", "hideDuration", "roamSpeed", "swimSpeed"] {
             let old = LookDocument.read(#"{"mascot": {"\#(gone)": 1}}"#)
             XCTAssertEqual(old.look.mascot, Look.Mascot(), gone)
             XCTAssertEqual(old.notes, ["mascot.\(gone) is not a field of the look"])
@@ -409,13 +453,13 @@ final class LookDocumentTests: XCTestCase {
                         "flank": { "keyboardDown": "pencil.slash", "muted": "bell.slash" } },
           "bar": { "spacing": "wide" },
           "reading": { "surface": "#000000" },
-          "mascot": { "roamSpeed": 60 } }
+          "mascot": { "stride": 60 } }
         """)
         XCTAssertEqual(reading.notes, [])
         XCTAssertEqual(reading.state, .read(fields: 3))
         XCTAssertEqual(reading.look.composer.spacing, 31)
         XCTAssertEqual(reading.look.composer.flank.muted, "bell.slash")
-        XCTAssertEqual(reading.look.mascot.roamSpeed, 60)
+        XCTAssertEqual(reading.look.mascot.stride, 60)
     }
 
     /// A control's mark is a symbol the system has: a name it has not is refused and the compiled

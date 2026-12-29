@@ -208,9 +208,11 @@ import TopoCoreTesting
         brain.hears = true
         let (runner, lease) = try await makeRunner(database: db, brain: brain, probe: AlwaysConfirms())
         _ = try await runner.run("first", model: .sonnet, nonce: "n1", known: [])
-        // A pass cannot ask the lease: iCloud is away as far as this device can tell.
+        // A pass cannot ask the lease: iCloud is away as far as this device can tell. The fresh
+        // lease's renewal is lost, and so is the read of the long way after it.
         let log = TurnLog(database: store)
         _ = try await log.writer(for: DeviceID("watch")).append(.person, "from the wrist", continuing: try await log.read(), nonce: "w1")
+        db.loseNextSave()
         db.loseNextLeaseFetch()
         await #expect(throws: RecordDatabaseError.self) { try await runner.answerPending(model: .sonnet) }
         #expect(await lease.isPrimary())
@@ -492,8 +494,15 @@ import TopoCoreTesting
         let brain = ScriptedBrain(.failure(Refused()), .success("second time"))
         let (runner, _) = try await makeRunner(database: db, brain: brain)
         let watch = try await TurnLog(database: db).writer(for: DeviceID("watch"))
-        _ = try await watch.append(.person, "hello", parents: [])
-        await #expect(throws: Refused.self) { try await runner.answerPending(model: .sonnet) }
+        let person = try await watch.append(.person, "hello", parents: [])
+        do {
+            _ = try await runner.answerPending(model: .sonnet)
+            Issue.record("expected the reply to fail")
+        } catch TurnRunnerError.answerFailed(let answering, let underlying) {
+            // The failure names the turns the pass asked about, so the caller marks those.
+            #expect(answering.map(\.ref) == [person.ref])
+            #expect(underlying is Refused)
+        }
         let answer = try #require(try await runner.answerPending(model: .sonnet))
         #expect(answer.text == "second time")
 

@@ -10,6 +10,10 @@ import XCTest
 /// `Speaker` and `VoiceInput` on the audio seams, so what is held is what a press on the glass does.
 @MainActor
 final class StopWhileSpeakingTests: XCTestCase {
+    /// The session the last `chat` was made over.
+    private var audio: AudioSession!
+    private var center: NotificationCenter!
+
     override func tearDown() {
         UIApplication.shared.isIdleTimerDisabled = false
         super.tearDown()
@@ -34,34 +38,37 @@ final class StopWhileSpeakingTests: XCTestCase {
     /// hears `heard`, sharing one audio session. The microphone prompt answers yes, so a press
     /// goes through `pressDown` and `pressUp` as the chat's does. The speaker asks the microphone
     /// whether it is open, as the app wires the two.
-    private func chat(heard: String = "",
+    private func chat(heard: String = "", ear: (any SpeechEngine)? = nil,
                       permission: @escaping @MainActor () async -> Bool = { true }) async -> (Speaker, VoiceInput, HeldVoice) {
         let held = HeldVoice()
-        let (speaker, input, _) = await chat(heard: heard, voice: held, permission: permission)
+        let (speaker, input, _) = await chat(heard: heard, voice: held, ear: ear, permission: permission)
         return (speaker, input, held)
     }
 
-    private func chat(heard: String, voice engine: any VoiceEngine,
+    private func chat(heard: String, voice engine: any VoiceEngine, ear earEngine: (any SpeechEngine)? = nil,
                       permission: @escaping @MainActor () async -> Bool) async -> (Speaker, VoiceInput, Seams) {
         let seams = Seams()
         let center = NotificationCenter()
-        let audio = AudioSession(center: center, configure: seams.configure, isActive: { true })
+        let audio = AudioSession(center: center, configure: seams.configure, deactivate: seams.deactivate, isActive: { true })
+        self.audio = audio
         let voice = Voice(engine: engine)
-        voice.load(base: URL(fileURLWithPath: "/dev/null"))
+        voice.load(folder: URL(fileURLWithPath: "/dev/null"))
         await settle("the voice to load") { voice.state == .ready }
         let speaker = Speaker(audio: audio, voice: voice, center: center,
                               makeEngine: { seams.makePlayEngine(rate: Voice.rate) })
         let ear = Ear(vocabulary: Vocabulary(defaults: UserDefaults(suiteName: "topo.tests.\(UUID().uuidString)")!),
-                      engine: ScriptedEngine(bare: heard, boosted: heard))
+                      engine: earEngine ?? ScriptedEngine(bare: heard, boosted: heard))
         let nowhere = URL(fileURLWithPath: "/dev/null")
-        ear.load(parakeet: nowhere, ctc: nowhere)
+        ear.load(acoustic: nowhere)
         await settle("the ear to load") { ear.ready }
+        self.center = center
         let input = VoiceInput(audio: audio, ear: ear, center: center,
                                makeEngine: { seams.makeEngine() },
                                formats: { seams.readFormats($0) },
                                permission: permission,
+                               permitted: { true },
                                voiceProcessing: { try seams.process($0, $1) })
-        speaker.microphoneOpen = { input.listening }
+        speaker.microphoneOpen = { input.busy }
         return (speaker, input, seams)
     }
 
@@ -237,7 +244,7 @@ final class StopWhileSpeakingTests: XCTestCase {
 
         // A hold, not a tap: the release sends what was said.
         try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
-        await press.gesture(false, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        await press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
         XCTAssertEqual(sent.texts, ["purple elephants"], "the release did not send the recording")
         XCTAssertFalse(voice.listening)
         await settle("the reply to start once the microphone closed") { speaker.report.started }
@@ -278,7 +285,7 @@ final class StopWhileSpeakingTests: XCTestCase {
         XCTAssertEqual(speaker.report.speaks, 0)
 
         try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
-        await press.gesture(false, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        await press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
         XCTAssertEqual(sent.texts, ["purple elephants"], "the release did not send the recording")
         await settle("the reply to start once the microphone closed") { speaker.report.started }
         XCTAssertEqual(speaker.report.speaks, 1)
@@ -307,7 +314,7 @@ final class StopWhileSpeakingTests: XCTestCase {
         seams.playEngineRefusals = 1
         utterance(into: voice.sink)
         try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
-        await press.gesture(false, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        await press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
         XCTAssertEqual(sent.texts, ["purple elephants"])
         XCTAssertFalse(speaker.speaking, "nothing renders, so nothing is read")
         XCTAssertTrue(speaker.waitingForMicrophone, "the refused reply was dropped")
@@ -323,7 +330,7 @@ final class StopWhileSpeakingTests: XCTestCase {
         XCTAssertEqual(speaker.awaiting, ["earlier"], "the press ended the wait of a reply still owed")
         utterance(into: voice.sink)
         try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
-        await press.gesture(false, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        await press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
         await settle("the reply to start") { speaker.report.started }
         XCTAssertFalse(speaker.waitingForMicrophone)
         XCTAssertEqual(settled.texts, ["earlier"])
@@ -357,7 +364,7 @@ final class StopWhileSpeakingTests: XCTestCase {
 
         try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
         utterance(into: voice.sink)
-        await press.gesture(false, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        await press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
         await settle("the newer reply to start") { speaker.report.started }
         XCTAssertEqual(speaker.report.text, "Rome.")
         XCTAssertEqual(speaker.awaiting, [], "a wait outlived the reply it was for")
@@ -413,6 +420,178 @@ final class StopWhileSpeakingTests: XCTestCase {
         XCTAssertEqual(sent.texts, [])
         XCTAssertEqual(Composer.MicState(voice, speaking: speaker.speaking).appearance, .handsFree)
     }
+
+    /// The release of a spoken press holds the process from the thumb coming up, before the final
+    /// transcription and the send, so a lock in between finds it held. The turn's own wait is
+    /// taken at the send, and the release lets go as that wait is taken.
+    func testASpokenReleaseIsHeldUntilItsTurnsWaitIsTaken() async {
+        let (speaker, voice, held) = await chat(heard: "purple elephants")
+        defer { held.releaseTheHeldFrame(); speaker.stop(); voice.cancel() }
+        let press = MicPress()
+        let showing = { Composer.MicState(voice, speaking: speaker.speaking) }
+        await press.gesture(true, drawn: showing(), speaker: speaker, voice: voice) { _ in }?.value
+        XCTAssertTrue(voice.listening)
+        utterance(into: voice.sink)
+        try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
+        XCTAssertFalse(audio.holding, "something held the process before the release")
+
+        var heldAtTheSend = false
+        var releasesPastTheWait = -1
+        let up = press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice, speaks: true) { _ in
+            heldAtTheSend = self.audio.holding
+            _ = speaker.awaitReply("turn", readAloud: true)
+            // The send goes on past its wait, as `sendSpoken`'s drain of the line does: the
+            // release is the wait's business from here, not the send's.
+            releasesPastTheWait = speaker.releasesHeld
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(audio.holding, "the release was not held from the thumb coming up")
+        await up?.value
+        XCTAssertTrue(heldAtTheSend, "the process was not held between the release and the send")
+        XCTAssertEqual(releasesPastTheWait, 0, "the release outlived its turn's wait")
+        XCTAssertEqual(speaker.awaiting, ["turn"])
+        XCTAssertTrue(audio.holding)
+        speaker.endAwaiting("turn", "the test is done")
+        XCTAssertFalse(audio.holding, "the release's hold outlived its send")
+    }
+
+    /// A release that sends nothing — a tap that leaves the microphone open — lets its hold go.
+    func testAReleaseThatSendsNothingLetsItsHoldGo() async {
+        let (speaker, voice, held) = await chat(heard: "purple elephants")
+        defer { held.releaseTheHeldFrame(); speaker.stop(); voice.cancel() }
+        let press = MicPress()
+        let showing = { Composer.MicState(voice, speaking: speaker.speaking) }
+        let sent = Sent()
+        await press.gesture(true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        await press.gesture(false, drawn: showing(), speaker: speaker, voice: voice, speaks: true) { sent.add($0) }?.value
+        XCTAssertTrue(voice.listening, "a tap did not leave the microphone open")
+        XCTAssertEqual(sent.texts, [])
+        XCTAssertEqual(speaker.releasesHeld, 0)
+        XCTAssertFalse(audio.holding, "a release that sent nothing kept its hold")
+    }
+
+    /// The press that closes a hands-free microphone sends what it heard, so it is held from the
+    /// press to its send as a release is.
+    func testAPressThatClosesTheOpenMicrophoneIsHeldUntilItsSend() async {
+        let (speaker, voice, held) = await chat(heard: "purple elephants")
+        defer { held.releaseTheHeldFrame(); speaker.stop(); voice.cancel() }
+        let press = MicPress()
+        let showing = { Composer.MicState(voice, speaking: speaker.speaking) }
+        let opening = press.gesture(true, drawn: showing(), speaker: speaker, voice: voice, speaks: true) { _ in }
+        XCTAssertEqual(speaker.releasesHeld, 0, "the press that opens the microphone took a release")
+        await opening?.value
+        await press.gesture(false, drawn: showing(), speaker: speaker, voice: voice, speaks: true) { _ in }?.value
+        XCTAssertTrue(voice.listening, "a tap did not leave the microphone open")
+        XCTAssertFalse(audio.holding)
+        utterance(into: voice.sink)
+
+        var heldAtTheSend = false
+        var releasesPastTheWait = -1
+        let closing = press.gesture(true, drawn: showing(), speaker: speaker, voice: voice, speaks: true) { _ in
+            heldAtTheSend = self.audio.holding
+            _ = speaker.awaitReply("turn", readAloud: true)
+            // The send goes on past its wait, as `sendSpoken`'s drain of the line does: the
+            // release is the wait's business from here, not the send's.
+            releasesPastTheWait = speaker.releasesHeld
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(audio.holding, "the press that closes the microphone was not held from the press")
+        await closing?.value
+        XCTAssertTrue(heldAtTheSend, "the process was not held between the press and the send")
+        XCTAssertEqual(releasesPastTheWait, 0, "the release outlived its turn's wait")
+        XCTAssertEqual(speaker.awaiting, ["turn"])
+        speaker.endAwaiting("turn", "the test is done")
+        XCTAssertFalse(audio.holding, "the press's hold outlived its send")
+    }
+
+    /// Sam's lock before the bubble turns blue: the scene going, or the interruption the lock
+    /// screen posts, lands while a released press's words are being decoded. The words are the
+    /// person's and are sent; only a microphone still listening is dropped.
+    func testALockDuringTheReleasesDecodeKeepsItsWords() async {
+        let decode = DecodeOnCue(heard: "purple elephants")
+        let (speaker, voice, held) = await chat(ear: decode)
+        defer { held.releaseTheHeldFrame(); speaker.stop(); voice.cancel() }
+        let press = MicPress()
+        let showing = { Composer.MicState(voice, speaking: speaker.speaking) }
+        let sent = Sent()
+        await press.gesture(true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        utterance(into: voice.sink)
+        try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
+        let up = press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice, speaks: true) { text in
+            sent.add(text)
+            _ = speaker.awaitReply("turn", readAloud: true)
+        }
+        await settle("the release's decode to start") { decode.decoding }
+        voice.drop(.chat)
+        center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        await drain()
+        XCTAssertTrue(audio.holding, "the release's hold went with the lock")
+        decode.finish()
+        await up?.value
+        XCTAssertEqual(sent.texts, ["purple elephants"], "the lock dropped the words being decoded")
+        XCTAssertEqual(speaker.awaiting, ["turn"])
+        speaker.endAwaiting("turn", "the test is done")
+    }
+
+    /// A release whose decode never finishes is let go at its bound, so a stalled decode does not
+    /// keep the phone awake; the words that come after it still go.
+    func testAReleaseWhoseDecodeStallsIsLetGoAtItsBound() async {
+        let decode = DecodeOnCue(heard: "purple elephants")
+        let (speaker, voice, held) = await chat(ear: decode)
+        defer { held.releaseTheHeldFrame(); speaker.stop(); voice.cancel() }
+        let clock = ManualSleep()
+        speaker.releaseSleep = clock.sleep
+        let press = MicPress()
+        let showing = { Composer.MicState(voice, speaking: speaker.speaking) }
+        let sent = Sent()
+        await press.gesture(true, drawn: showing(), speaker: speaker, voice: voice) { sent.add($0) }?.value
+        utterance(into: voice.sink)
+        try? await Task.sleep(for: .seconds(VoiceInput.tapLimit + 0.1))
+        let up = press.gesture(false, held: true, drawn: showing(), speaker: speaker, voice: voice, speaks: true) { sent.add($0) }
+        await settle("the release's decode to start") { decode.decoding }
+        await settle("the release's bound to be waited on") { clock.waiting == 1 }
+        XCTAssertEqual(clock.asked, [Speaker.releaseBound])
+        XCTAssertEqual(speaker.releasesHeld, 1)
+        XCTAssertTrue(audio.holding)
+        clock.fire()
+        await settle("the release to go at its bound") { speaker.releasesHeld == 0 }
+        XCTAssertFalse(audio.holding, "a release past its bound kept the process held")
+        decode.finish()
+        await up?.value
+        XCTAssertEqual(sent.texts, ["purple elephants"])
+    }
+
+    /// A microphone still listening when the scene goes is dropped, words and all.
+    func testALockWithTheMicrophoneOpenDropsIt() async {
+        let (speaker, voice, held) = await chat(heard: "purple elephants")
+        defer { held.releaseTheHeldFrame(); speaker.stop(); voice.cancel() }
+        await MicPress().gesture(true, drawn: Composer.MicState(voice, speaking: speaker.speaking),
+                                 speaker: speaker, voice: voice) { _ in }?.value
+        XCTAssertTrue(voice.listening)
+        voice.drop(.chat)
+        XCTAssertFalse(voice.listening)
+        XCTAssertNil(voice.owner)
+    }
+
+    /// The speaker counts the presses opening: one press's answer is not another's, in
+    /// whichever order the two are answered.
+    func testAReplyWaitsUntilEveryPressOpeningHasAnswered() async {
+        let (speaker, voice, held) = await chat()
+        defer { held.releaseTheHeldFrame(); speaker.stop(); voice.cancel() }
+        _ = speaker.awaitReply("n", readAloud: true)
+        speaker.microphoneOpening()
+        speaker.microphoneOpening()
+        XCTAssertTrue(speaker.speak("Paris is the capital. It is on the Seine.", answering: "n"))
+        speaker.microphoneOpened(counted: true)
+        await drain()
+        XCTAssertEqual(speaker.report.speaks, 0, "one press's answer read the reply under the other")
+        XCTAssertTrue(speaker.waitingForMicrophone)
+        speaker.microphoneOpened(counted: false)
+        XCTAssertTrue(speaker.waitingForMicrophone, "a press that was not opening counted one off")
+        speaker.microphoneOpened(counted: true)
+        await settle("the reply to start once no press was opening") { speaker.report.started }
+    }
 }
 
 /// A microphone prompt that stays up until the test answers it.
@@ -440,4 +619,44 @@ private final class Prompt {
 private final class Sent {
     private(set) var texts: [String] = []
     func add(_ text: String) { texts.append(text) }
+}
+
+/// The ear's engine with a release's decode that waits to be let go, so a test can land a lock
+/// in the middle of it. Caption glances hear nothing.
+final class DecodeOnCue: SpeechEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var started = false
+    private var finished = false
+    let heard: String
+
+    init(heard: String) { self.heard = heard }
+
+    var decoding: Bool { lock.withLock { started && !finished } }
+
+    func finish() {
+        let resume = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            finished = true
+            defer { waiting = nil }
+            return waiting
+        }
+        resume?.resume()
+    }
+
+    func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {}
+    func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
+
+    func transcribe(_ samples: [Float], boosted: Bool) async throws -> String {
+        guard boosted else { return "" }
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                started = true
+                if finished { return true }
+                waiting = continuation
+                return false
+            }
+            if now { continuation.resume() }
+        }
+        return heard
+    }
 }

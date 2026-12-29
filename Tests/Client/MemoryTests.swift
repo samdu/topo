@@ -45,11 +45,11 @@ final class MemoryTests: XCTestCase {
         try await writer.write(text, to: path, continuing: store.read(), at: when)
     }
 
-    /// Lets everything that can run, run. Nothing here waits on time or on iCloud, so a
-    /// handful of turns is the whole of what any of it needs; this asserts nothing, because
-    /// what it is used for is to give a wrong answer its chance to appear.
-    private func settle(_ turns: Int = 400) async {
-        for _ in 0..<turns { await Task.yield() }
+    /// Gives a wrong answer its chance to appear before a negative is read. The mirror hands its
+    /// coordinated reads and writes to a queue of its own, which no number of yields advances, so
+    /// this waits real time; it asserts nothing.
+    private func settle() async {
+        try? await Task.sleep(for: .milliseconds(200))
     }
 
     /// Waits for something the test can observe, failing rather than hanging when it never comes.
@@ -103,7 +103,7 @@ final class MemoryTests: XCTestCase {
 
         let transport = ScriptedTransport()
         let beats = Beats()
-        let harness = Harness(database: db, tokens: FixedToken(), device: phone, ensureZone: {},
+        let harness = Harness(database: db, device: phone, ensureZone: {},
                               defaults: makeDefaults(), brain: guestBrain(over: transport),
                               leaseSleep: { _ in try await Task.sleep(for: .seconds(3600)) },
                               pause: { try await beats.pause($0) })
@@ -129,7 +129,7 @@ final class MemoryTests: XCTestCase {
         let transport = ScriptedTransport((200, reply("and hello to you")))
         transport.duringRequest = { await order.add("model") }
         let beats = Beats()
-        let harness = Harness(database: db, tokens: FixedToken(), device: phone, ensureZone: {},
+        let harness = Harness(database: db, device: phone, ensureZone: {},
                               defaults: makeDefaults(), brain: guestBrain(over: transport),
                               leaseSleep: { _ in try await Task.sleep(for: .seconds(3600)) },
                               pause: { try await beats.pause($0) })
@@ -164,7 +164,7 @@ final class MemoryTests: XCTestCase {
         let transport = ScriptedTransport((200, reply("and hello to you")))
         transport.duringRequest = { await order.add("model") }
         let beats = Beats()
-        let harness = Harness(database: db, tokens: FixedToken(), device: phone, ensureZone: {},
+        let harness = Harness(database: db, device: phone, ensureZone: {},
                               defaults: makeDefaults(), brain: guestBrain(over: transport),
                               leaseSleep: { _ in try await Task.sleep(for: .seconds(3600)) },
                               pause: { try await beats.pause($0) })
@@ -295,6 +295,7 @@ final class MemoryTests: XCTestCase {
         let after = Task { await memory.sync() }
         try await eventually("the second sync to ask") { memory.requests == 2 }
         await settle()
+        XCTAssertEqual(memory.passes, 1, "the sync after the sign-in began a pass beside the one before it")
         XCTAssertNil(text("Meeting notes.md", in: directory),
                      "the sync after the sign-in ran beside the one before it, over the same folder")
 
@@ -521,8 +522,9 @@ final class NotePushTests: XCTestCase {
 /// hold a sync at the moment it is waiting on the store. `release` lets a read that is already
 /// parked go on; `permit` lets the next read to arrive pass without parking at all, which is
 /// how one sync is held while another is let run.
-private actor GatedDatabase: RecordDatabase {
+private actor GatedDatabase: ForwardingDatabase {
     private let inner: InMemoryRecordDatabase
+    nonisolated var base: any RecordDatabase { inner }
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var permits = 0
     private(set) var waiting = 0
@@ -537,18 +539,14 @@ private actor GatedDatabase: RecordDatabase {
         parked.removeFirst().resume()
     }
 
-    func save(_ records: [Record]) async throws -> [Record] { try await inner.save(records) }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { try await inner.fetch(ids) }
-    func query(_ query: RecordQuery) async throws -> [Record] { try await inner.query(query) }
-
-    func records(ofType type: String) async throws -> [Record] {
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
         if permits > 0 {
             permits -= 1
         } else {
             waiting += 1
             await withCheckedContinuation { parked.append($0) }
         }
-        return try await inner.records(ofType: type)
+        return try await base.records(ofType: type)
     }
 }
 
@@ -644,9 +642,6 @@ private func reply(_ text: String) -> String {
     #"{"id":"msg","type":"message","model":"claude-haiku-4-5","content":[{"type":"text","text":"\#(text)"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#
 }
 
-private struct FixedToken: TokenProvider {
-    func accessToken() async throws -> String { "tok" }
-}
 
 /// Holds a coordinated write on a folder until it is let go, which is what an editor with the
 /// vault open looks like from here.

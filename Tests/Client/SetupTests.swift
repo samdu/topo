@@ -142,16 +142,105 @@ final class SetupTests: XCTestCase {
         let claudeBehind = Setup.lines(phase: .ready(.reused), claude: .fetching, workspace: present, ear: .loading, earFetch: present,
                                        earLoading: Ear.preparing, voice: .cold, voiceFetch: present, voiceLoading: Voice.preparing)
         XCTAssertFalse(Setup.standing(claudeBehind, stood: false))
+        // The voice's store finding its copy whole, which every launch does, is no install; its
+        // copy and its download are.
+        let checking = Setup.lines(phase: .ready(.reused), claude: .fetched(pin), workspace: present, ear: .ready, earFetch: present,
+                                   earLoading: Ear.preparing, voice: .fetching,
+                                   voiceFetch: Setup.Fetch(fraction: nil, words: Voice.checking), voiceLoading: Voice.preparing)
+        XCTAssertFalse(Setup.standing(checking, stood: false), "the store's check drew the meter")
+        // The ear's store finding its copy whole, which every launch does too.
+        let earChecking = Setup.lines(phase: .ready(.reused), claude: .fetched(pin), workspace: present, ear: .fetching,
+                                      earFetch: Setup.Fetch(fraction: nil, words: Ear.checking), earLoading: Ear.preparing,
+                                      voice: .fetching, voiceFetch: Setup.Fetch(fraction: nil, words: Voice.afterEar),
+                                      voiceLoading: Voice.preparing)
+        XCTAssertFalse(Setup.installing(earChecking))
+        XCTAssertFalse(Setup.standing(earChecking, stood: false), "the ear's store's check drew the meter")
+        let earCopying = Setup.lines(phase: .ready(.reused), claude: .fetched(pin), workspace: present, ear: .fetching,
+                                     earFetch: Setup.Fetch(fraction: nil, words: Ear.copying), earLoading: Ear.preparing,
+                                     voice: .cold, voiceFetch: present, voiceLoading: Voice.preparing)
+        XCTAssertTrue(Setup.installing(earCopying), "the ear's copy is an install")
+        for words in [Voice.copying, Voice.renewingWords] {
+            let copy = Setup.lines(phase: .ready(.reused), claude: .fetched(pin), workspace: present, ear: .ready, earFetch: present,
+                                   earLoading: Ear.preparing, voice: .fetching,
+                                   voiceFetch: Setup.Fetch(fraction: nil, words: words), voiceLoading: Voice.preparing)
+            XCTAssertTrue(Setup.standing(copy, stood: false), words)
+        }
         // An install: each of these brings it.
         for install in [lines(.fetching, .cold, .cold), lines(.importing, .cold, .cold), lines(.ready(.imported), .fetching, .cold),
                         lines(.ready(.reused), .ready, .fetching, fetch: held), lines(.ready(.reused), .failed("no room"), .ready),
                         lines(.failed("no room"), .ready, .ready)] {
             XCTAssertTrue(Setup.standing(install, stood: false), "\(install)")
         }
+        // The voice's compile waiting for the ear's is every launch's, and alone draws nothing.
+        let afterEar = Setup.Fetch(fraction: nil, words: Voice.afterEar)
+        let compileWaits = Setup.lines(phase: .ready(.reused), claude: .fetched(pin), workspace: present, ear: .loading, earFetch: present,
+                                       earLoading: Ear.preparing, voice: .fetching, voiceFetch: afterEar, voiceLoading: Voice.preparing)
+        XCTAssertEqual(compileWaits.last?.state, .waiting(Voice.afterEar))
+        XCTAssertFalse(Setup.standing(compileWaits, stood: false), "a launch's voice waiting on its ear drew the meter")
+        XCTAssertTrue(Setup.standing(compileWaits, stood: true), "an install's meter stays through the wait")
         // Once it stands it stays through the preparing, and goes when all three are done.
         XCTAssertTrue(Setup.standing(lines(.ready(.imported), .loading, .cold), stood: true))
         XCTAssertFalse(Setup.standing(lines(.ready(.imported), .ready, .ready), stood: true))
         XCTAssertFalse(Setup.standing([], stood: true))
+    }
+
+    /// A phone keeps its fakefs across a new rootfs pin and never fetches that pin's files, so the
+    /// workspace's line leaves them out: counted, they are bytes always missing, and every launch
+    /// would draw an install's meter until the ear and the voice had loaded.
+    func testAWholeFakefsLeavesItsFilesOutOfTheCount() {
+        XCTAssertEqual(Setup.workspaceEntries(hasRootfs: true), [ModelManifest.claudeCode])
+        XCTAssertEqual(Setup.workspaceEntries(hasRootfs: false), [ModelManifest.rootfs, ModelManifest.shell, ModelManifest.claudeCode])
+        // A launch after such an update, before the userland has looked: Claude Code on the phone,
+        // the new rootfs and packages not.
+        let statuses: [String: ModelDownloads.Status] = [ModelManifest.claudeCode: .present]
+        func fraction(hasRootfs: Bool) -> Double? {
+            let ids = Setup.workspaceEntries(hasRootfs: hasRootfs)
+            return ModelDownloads.fraction(ids.map { _ in 100 }, ids.map { statuses[$0] ?? .absent })
+        }
+        XCTAssertNil(fraction(hasRootfs: true), "a whole fakefs's launch has something to download")
+        XCTAssertNotNil(fraction(hasRootfs: false))
+    }
+
+    /// The same launch through the parts themselves: the chat's first frame, before anything has
+    /// been prepared, on a phone with its fakefs whole, Claude Code downloaded and a new rootfs
+    /// pinned that it does not have. No meter; and with no fakefs the same downloads draw one.
+    func testAWholeFakefsUnderANewRootfsPinDrawsNoMeter() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("topo-setup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        func file(_ name: String) throws -> URL {
+            let url = base.appendingPathComponent(name)
+            try Data("abc".utf8).write(to: url)
+            return url
+        }
+        let digest = try ModelStore.sha256(of: file("digest"))
+        let manifest = ModelManifest(models: [ModelManifest.rootfs, ModelManifest.shell, ModelManifest.claudeCode].map {
+            .init(id: $0, repo: "example/\($0)", revision: String(repeating: "0", count: 40),
+                  files: [.init(path: "file", size: 3, sha256: digest)])
+        })
+        let store = ModelStore(root: base.appendingPathComponent("Models", isDirectory: true))
+        let claude = try XCTUnwrap(manifest.model(ModelManifest.claudeCode))
+        try store.admit(file("claude"), as: claude.files[0], of: claude)
+        let suite = "topo-setup-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        // Nothing here starts a download, so the session makes no request.
+        let downloads = ModelDownloads(store: store, manifest: .success(manifest), configuration: .ephemeral, defaults: defaults)
+        XCTAssertEqual(downloads.status(for: ModelManifest.claudeCode), .present)
+        XCTAssertEqual(downloads.status(for: ModelManifest.rootfs), .absent)
+
+        let whole = RootfsInstaller(directory: base.appendingPathComponent("Whole"), importer: MakesADirectory())
+        try whole.install(rootfs: RootfsLayer(file: file("rootfs"), pin: RootfsPin(size: 3, sha256: digest)), packages: [])
+        let ear = Ear(vocabulary: Vocabulary(defaults: defaults), downloads: downloads)
+        let voice = Voice(defaults: defaults)
+        func lines(_ installer: RootfsInstaller) -> [Setup.Line] {
+            Setup.lines(userland: Userland(installer: installer), ear: ear, voice: voice, downloads: downloads)
+        }
+        let updated = lines(whole)
+        XCTAssertEqual(updated.first?.state, .waiting(ModelDownloads.downloaded))
+        XCTAssertFalse(Setup.standing(updated, stood: false), "a launch after a new rootfs pin drew the meter: \(updated)")
+        let new = lines(RootfsInstaller(directory: base.appendingPathComponent("None"), importer: MakesADirectory()))
+        XCTAssertTrue(Setup.standing(new, stood: false), "a phone with no fakefs has an install to draw: \(new)")
     }
 
     /// A download that failed is a failure on the meter, in the downloads' own words for why,
@@ -227,5 +316,11 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(DebugRun.standsIn(["TOPO_DEBUG_EAR": "loading"]))
         XCTAssertTrue(DebugRun.standsIn(["TOPO_DEBUG_VOICE": "loading"]))
         XCTAssertFalse(DebugRun.standsIn(["TOPO_DEBUG_EAR": ""]))
+    }
+}
+
+private struct MakesADirectory: FakefsImporter {
+    func makeFakefs(from rootfs: URL, packages: [URL], at directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 }

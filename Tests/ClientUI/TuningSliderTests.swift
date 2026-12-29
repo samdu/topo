@@ -26,6 +26,7 @@ final class TuningSliderTests: XCTestCase {
 
         let slider = try openTuning(app, badge: badge)
         slider.adjust(toNormalizedSliderPosition: 0.5)
+        XCTAssertTrue(reads(slider, otherThan: shipped), "the slider did not move from \(shipped)")
         // The slider's value is its field's, in points; halfway along 0...64 is 32.
         let moved = try XCTUnwrap((slider.value as? String).flatMap(Double.init), "the slider has no value")
         XCTAssertNotEqual(moved, shipped, "the slider did not move")
@@ -117,7 +118,7 @@ final class TuningSliderTests: XCTestCase {
 
     /// Closes the settings with Done once it can be hit, and waits for the sheet to be gone, so
     /// what is read next is the chat and not the sheet over it.
-    private func done(_ app: XCUIApplication) {
+    private func done(_ app: TopoApplication) {
         let settings = app.navigationBars["Settings"]
         let done = settings.buttons["Done"]
         XCTAssertTrue(becomes(done, "hittable == true"), "Done cannot be hit")
@@ -131,7 +132,7 @@ final class TuningSliderTests: XCTestCase {
         var presence: Double?
     }
 
-    private func wait(in app: XCUIApplication, _ wanted: (Placed) -> Bool) -> Bool {
+    private func wait(in app: TopoApplication, _ wanted: (Placed) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
             let raw = app.buttons["topo-debug-chat"].value as? String ?? ""
@@ -143,7 +144,7 @@ final class TuningSliderTests: XCTestCase {
 
     /// Opens the settings on the Topo section, which is the first in the sheet: where he sits, his
     /// pin and Reset are there to be hit with nothing scrolled.
-    private func openSettings(_ app: XCUIApplication, badge: XCUIElement) {
+    private func openSettings(_ app: TopoApplication, badge: XCUIElement) {
         badge.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "the tap did not open the settings")
         XCTAssertTrue(becomes(app.buttons["tuning-placement"], "hittable == true"), "the settings do not open on where Topo sits")
@@ -155,7 +156,7 @@ final class TuningSliderTests: XCTestCase {
     /// to a starved app can arrive as a touch too short to move the list, so the list is dragged
     /// until it gets there, a bounded number of times, from the leading margin, where no row's
     /// control is to be picked up by it.
-    private func openTuning(_ app: XCUIApplication, badge: XCUIElement) throws -> XCUIElement {
+    private func openTuning(_ app: TopoApplication, badge: XCUIElement) throws -> XCUIElement {
         openSettings(app, badge: badge)
         let slider = app.sliders["tuning-clearance"]
         let form = app.collectionViews.firstMatch
@@ -164,16 +165,28 @@ final class TuningSliderTests: XCTestCase {
                 .press(forDuration: 0.1, thenDragTo: form.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.3)))
         }
         XCTAssertTrue(slider.isHittable, "the settings have no clearance slider")
+        XCTAssertTrue(slider.centred(in: form, window: app.windows.firstMatch),
+                      "the clearance slider would not come away from the sheet's edge")
         return slider
     }
 
-    private func clearance(in app: XCUIApplication) -> Double? {
+    /// Waits, bounded, for `slider` to read a value other than `value`.
+    private func reads(_ slider: XCUIElement, otherThan value: Double, timeout: TimeInterval = 3) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let now = (slider.value as? String).flatMap(Double.init), now != value { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return false
+    }
+
+    private func clearance(in app: TopoApplication) -> Double? {
         struct Report: Decodable { var clearance: Double? }
         let raw = app.buttons["topo-debug-chat"].value as? String ?? ""
         return (try? JSONDecoder().decode(Report.self, from: Data(raw.utf8)))?.clearance
     }
 
-    private func wait(for wanted: Double, in app: XCUIApplication) -> Bool {
+    private func wait(for wanted: Double, in app: TopoApplication) -> Bool {
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if let now = clearance(in: app), abs(now - wanted) < 0.001 { return true }

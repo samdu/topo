@@ -17,8 +17,9 @@ import TopoCore
 /// noticed: with every push dropped, the app answers on the loop's interval.
 ///
 /// The iOS target only. The watch and the TV read the log and never answer, so
-/// neither subscribes to it. The watch carries the push entitlement for its own
-/// `Surface` push (`SurfacePush`), which fetches its slots; the TV carries none.
+/// neither subscribes to it. The watch carries the push entitlement for the
+/// `Surface` push (`SurfacePush`), which fetches its slots, as the phone does for
+/// its own copy of them (`PhoneSurfaces`); the TV carries none.
 enum TurnPush {
     /// Fixed, so the subscription is made once per Apple ID and every later
     /// launch finds it rather than making a second one.
@@ -60,7 +61,7 @@ enum TurnPush {
     /// subscribe still answers on the loop, so this must never be a reason
     /// the screen shows an error.
     static func ensureSubscription() async throws {
-        guard AppRecords.isCloudKit else { return }
+        guard await AppRecords.isCloudKit() else { return }
         let database = CKContainer(identifier: TopoCloudKit.containerIdentifier).privateCloudDatabase
         do {
             _ = try await database.subscription(for: subscriptionID)

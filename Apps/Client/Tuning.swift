@@ -3,14 +3,14 @@ import Observation
 import SwiftUI
 
 /// This device's own hand on the look: where Topo sits — the placement, and the pin a drag on him
-/// writes — in a debug build a few of Topo's and the transcript's lengths played with from the
-/// settings sheet's Tuning section, and any field of the look the mind in the guest set through
-/// `topo look set` (`LookTool`). It is kept in this device's defaults and worn over the look the
-/// vault gives, so a pin survives a relaunch and a `look.json` from the vault does not undo it. It
-/// is a `look.json` of the same shape, decoded onto that look by `LookDocument` like any other, so
-/// every value it carries is read in the range its field is read in and one out of range falls back
-/// for that field alone; a field the mind sets is judged by that same reader before it is kept at
-/// all. Reset removes it.
+/// writes — in a debug build a few of Topo's
+/// and the transcript's lengths played with from the settings sheet's Tuning section, and any
+/// field of the look the mind in the guest set through `topo look set` (`LookTool`). It is kept in
+/// this device's defaults and worn over the look the vault gives, so a pin survives a relaunch and
+/// a `look.json` from the vault does not undo it. It is a `look.json` of the same shape, decoded
+/// onto that look by `LookDocument` like any other, so every value it carries is read in the range
+/// its field is read in and one out of range falls back for that field alone; a field the mind
+/// sets is judged by that same reader before it is kept at all. Reset removes it.
 @MainActor
 @Observable
 final class Tuning {
@@ -30,14 +30,14 @@ final class Tuning {
     /// One slider: which field of the look it sets, the range it slides in (the range
     /// `LookDocument` reads that field in), the step, and the unit its value is labelled in.
     enum Knob: String, CaseIterable, Identifiable {
-        case clearance, replyTrailingInset, personLeadingInset, scale, roamSpeed
+        case clearance, replyTrailingInset, personLeadingInset, scale, stride
 
         var id: String { rawValue }
 
         /// The part of the look the field is in, as the document names it.
         var part: String {
             switch self {
-            case .clearance, .scale, .roamSpeed: "mascot"
+            case .clearance, .scale, .stride: "mascot"
             case .replyTrailingInset, .personLeadingInset: "transcript"
             }
         }
@@ -47,7 +47,7 @@ final class Tuning {
             case .clearance: 0...64
             case .replyTrailingInset, .personLeadingInset: 0...200
             case .scale: 0.25...4
-            case .roamSpeed: 10...400
+            case .stride: 30...200
             }
         }
 
@@ -59,15 +59,14 @@ final class Tuning {
             case .replyTrailingInset: "Reply inset"
             case .personLeadingInset: "Your inset"
             case .scale: "Topo's scale"
-            case .roamSpeed: "Topo's speed"
+            case .stride: "Topo's stroke"
             }
         }
 
-        /// The value with its unit: points, points to an art pixel, points a second.
+        /// The value with its unit: points, or points to an art pixel.
         func label(_ value: Double) -> String {
             switch self {
             case .scale: String(format: "%.2f pt/px", value)
-            case .roamSpeed: String(format: "%.0f pt/s", value)
             default: String(format: "%.0f pt", value)
             }
         }
@@ -79,7 +78,7 @@ final class Tuning {
             case .replyTrailingInset: Double(look.transcript.replyTrailingInset)
             case .personLeadingInset: Double(look.transcript.personLeadingInset)
             case .scale: Double(look.mascot.scale)
-            case .roamSpeed: Double(look.mascot.roamSpeed)
+            case .stride: Double(look.mascot.stride)
             }
         }
     }
@@ -98,8 +97,8 @@ final class Tuning {
     private(set) var mind: [String: Any] = [:]
 
     /// Whether the sliders' values are worn: in a debug build, which has the sliders. A release
-    /// build has only the placement and the pin to show, so it reads only those, and slider values
-    /// a debug install left in the defaults are neither worn nor kept.
+    /// build has only the placement and the pin to show, so it reads only those,
+    /// and slider values a debug install left in the defaults are neither worn nor kept.
     #if DEBUG
     static let knobsWorn = true
     #else
@@ -321,7 +320,8 @@ final class Tuning {
     }
 
     /// What a kept override says, read back as loosely as it was written: anything that is not one
-    /// of these is left out here, and anything out of its range is refused where it is worn.
+    /// of these is left out here, and dropped at the next save, and anything out of its range is
+    /// refused where it is worn.
     private static func read(_ document: String?, knobs: Bool)
         -> (values: [Knob: Double], placement: Look.Mascot.Placement?, pin: CGPoint?) {
         guard let data = document?.data(using: .utf8),
@@ -341,9 +341,11 @@ final class Tuning {
     }
 }
 
-/// The settings sheet's Topo section, its first: where Topo sits, with the pin a drag left, and
-/// the Reset for everything this device wears over the vault's look. What it shows is read off
-/// the look in the environment, which is the tuned one, so what it says is what is drawn.
+/// The settings sheet's Topo section, its first: where Topo sits, with the pin a drag left, whether
+/// the row of Topo's steps is drawn under a turn (`work.shown`), and the Reset for everything this
+/// device wears over the vault's look.
+/// What it shows is read off the look in the environment, which is the tuned one, so what it says
+/// is what is drawn.
 struct PlacementSection: View {
     @Environment(\.look) private var look
     var tuning = Tuning.shared
@@ -359,10 +361,13 @@ struct PlacementSection: View {
                                                           look.mascot.pin.x * 100, look.mascot.pin.y * 100))
                     .accessibilityIdentifier("tuning-pin")
             }
+            Toggle("Show Topo's steps", isOn: Binding(get: { look.work.shown },
+                                                      set: { _ = tuning.set(["work", "shown"], to: $0, over: look) }))
+                .accessibilityIdentifier("tuning-steps")
             Button("Reset", role: .destructive) { tuning.reset() }
                 .disabled(tuning.isEmpty)
         } footer: {
-            Text("Drag Topo to pin him. Worn over the vault's look on this device until reset.")
+            Text("Drag Topo to pin him. Topo's steps are the row under your message of what he searched, ran and read before answering. Worn over the vault's look on this device until reset.")
         }
     }
 }

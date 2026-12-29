@@ -1,5 +1,6 @@
 import ReplayKit
 import SwiftUI
+import TopoIdentity
 
 /// The settings row a screen share is started from: the system's own broadcast button, set to
 /// Topo's extension, which puts up the system's sheet. The person presses it and the sheet's
@@ -20,12 +21,32 @@ struct ScreenShareSection: View {
     }
 }
 
+/// The sheet the composer's `+` puts up to share the screen from: the settings row and its
+/// words, with the system's own button to press, and nothing of the app's that presses it.
+struct ScreenShareSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form { ScreenShareSection() }
+                .navigationTitle("Share your screen")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }.accessibilityIdentifier("screen-share-done")
+                    }
+                }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
 /// `RPSystemBroadcastPickerView`, offering Topo's broadcast alone and no microphone.
 struct BroadcastButton: UIViewRepresentable {
     var tint: Color
     var side: CGFloat
 
-    static let broadcast = "zone.hexagon.topo.broadcast"
+    static let broadcast = TopoIdentity.current.broadcast
 
     func makeUIView(context: Context) -> RPSystemBroadcastPickerView {
         // The picker sizes its button from the frame it is made with and stretches it from there;

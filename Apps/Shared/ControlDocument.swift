@@ -40,98 +40,10 @@ enum ControlSlot {
     }
 }
 
-/// What a control's tap does, as the mind wired it.
-enum ControlAction: Equatable, Sendable {
-    /// Cue a turn: `control <slot>: <say>`, or `control <slot>: tapped`.
-    case turn(say: String?)
-    /// Bring the app forward, no turn.
-    case open
-    /// One `topo` call from the widgets' allowlist, run in the app with no turn; a toggle's gets
-    /// `on` or `off` appended.
-    case run([String])
-    /// One HTTP request, made by the app with no turn.
-    case request(ControlRequest)
-
-    var kind: String {
-        switch self {
-        case .turn: "turn"
-        case .open: "open"
-        case .run: "run"
-        case .request: "request"
-        }
-    }
-
-    var json: [String: Any] {
-        switch self {
-        case .turn(let say): say.map { ["kind": "turn", "say": $0] } ?? ["kind": "turn"]
-        case .open: ["kind": "open"]
-        case .run(let argv): ["kind": "run", "topo": argv]
-        case .request(.one(let form)): form.json.merging(["kind": "request"]) { $1 }
-        case .request(.toggle(let on, let off)): ["kind": "request", "on": on.json, "off": off.json]
-        }
-    }
-}
-
-/// A control's `request`: a button's one form, or a toggle's two, one for each state asked for.
-/// Every form was judged by the reader (Review Focus 12); what it may never keep is
-/// `ControlRequest.perform`'s (13).
-enum ControlRequest: Equatable, Sendable {
-    case one(Form)
-    case toggle(on: Form, off: Form)
-
-    static let methods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-    static let urlLimit = 2048
-    static let headerLimit = 16
-    /// A header's name or value, in bytes.
-    static let headerByteLimit = 1024
-    static let bodyByteLimit = 8 * 1024
-    /// The headers that carry a credential, whose whole value has to be one secret's reference,
-    /// the secret holding all of it (`Bearer <token>` included), so nothing literal sits beside it.
-    static let credentialHeaders: Set<String> = ["authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token", "api-key"]
-    /// `${secret:<name>}`, a reference to a control secret the app resolves at the tap.
-    static var reference: Regex<(Substring, Substring)> { /\$\{secret:([A-Za-z0-9_.-]{1,64})\}/ }
-
-    /// Whether `url` carries userinfo (`user:password@host`, or an empty `@` before the host).
-    static func hasUserinfo(_ url: String) -> Bool {
-        guard let components = URLComponents(string: url) else { return false }
-        return components.user != nil || components.password != nil
-    }
-
-    struct Form: Hashable, Sendable {
-        var method: String
-        var url: String
-        /// In the order the reader sorted them, which is the order they are sent in.
-        var headers: [Header] = []
-        var body: String?
-
-        var json: [String: Any] {
-            var object: [String: Any] = ["method": method, "url": url]
-            if !headers.isEmpty { object["headers"] = Dictionary(uniqueKeysWithValues: headers.map { ($0.name, $0.value) }) }
-            if let body { object["body"] = body }
-            return object
-        }
-
-        /// The secret names the form refers to, in its headers and body.
-        var secrets: Set<String> {
-            Set((headers.map(\.value) + [body].compactMap { $0 }).flatMap { text in
-                text.matches(of: ControlRequest.reference).map { String($0.output.1) }
-            })
-        }
-    }
-
-    struct Header: Hashable, Sendable {
-        var name: String
-        var value: String
-    }
-
-    /// The form a tap sends: a toggle's for the state asked for, or the opposite of `on` when none was.
-    func form(turningOn: Bool?, on: Bool) -> Form {
-        switch self {
-        case .one(let form): form
-        case .toggle(let whenOn, let whenOff): (turningOn ?? !on) ? whenOn : whenOff
-        }
-    }
-}
+/// What a control's tap does, as the mind wired it: the widgets' actions, read by the controls'
+/// own reader (`ControlReader`), so a control and a widget's control carry one kind of action and
+/// one `request`.
+typealias ControlAction = WidgetAction
 
 /// One control slot's document: what the system draws for a placed control — symbol, title, a
 /// second line, tint, a toggle's state — and what a tap does. Kept in the app group as
@@ -173,6 +85,8 @@ struct ControlDocument: Equatable, Sendable {
     /// A toggle's drawn state, which the mind sets and every run's outcome keeps.
     var on = false
     var action = ControlAction.turn(say: nil)
+    /// Whether a press asks for the phone to be unlocked before it runs (`needsUnlock`).
+    var unlock = false
 
     init(kind: ControlSlot.Kind) {
         self.kind = kind
@@ -195,6 +109,18 @@ struct ControlDocument: Equatable, Sendable {
         guard case .run(let argv) = action else { return nil }
         guard kind == .toggle else { return argv }
         return argv + [(turningOn ?? !on) ? "on" : "off"]
+    }
+
+    /// Whether a press is run only once the phone is unlocked: the document asked for it, or its
+    /// `run` is one a widget asks for unlock for (`WidgetAction.unlockReason`). A control's
+    /// template takes one intent type whatever its slot, so no control can carry the system's
+    /// authentication policy; a press that needs unlock continues in the foreground first, which
+    /// on a locked phone asks for Face ID or the passcode. A `request` runs as pressed unless the
+    /// document asks, as it always has from Control Center and the Action button.
+    var needsUnlock: Bool {
+        if unlock { return true }
+        if case .run = action { return action.unlockReason != nil }
+        return false
     }
 
     /// The request a `request` tap sends, as `argv(turningOn:)` chooses a run's call.
@@ -266,6 +192,7 @@ extension ControlDocument {
         if let offSymbol { object["offSymbol"] = offSymbol }
         if let tint { object["tint"] = tint.json }
         if let hint { object["hint"] = hint }
+        if unlock { object["unlock"] = true }
         if kind == .toggle { object["on"] = on }
         return object
     }
@@ -279,8 +206,8 @@ extension ControlDocument {
 // MARK: The reader
 
 /// One read of one control document: the notes it gathers as it walks. It shares the widgets'
-/// colour, symbol and allowlist readers (`WidgetColour`, `WidgetReader.isSymbol`,
-/// `WidgetAction.refusal`), so a control is judged as a widget's control is.
+/// colour, symbol, request and URL readers (`WidgetColour`, `WidgetReader.isSymbol`,
+/// `ControlRequest.read`, `WidgetAction.url`), so a control is judged as a widget's control is.
 final class ControlReader {
     private(set) var notes: [String] = []
     private let source: WidgetDocument.Source
@@ -374,6 +301,10 @@ final class ControlReader {
             if let colour = WidgetColour(tint) { document.tint = colour } else { note("tint", WidgetReader.notAColour + ", and was not read") }
         }
         document.hint = text("hint", limit: ControlDocument.hintLimit)
+        if let raw = take("unlock") {
+            if let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { document.unlock = number.boolValue }
+            else { note("unlock", "is not true or false, and was not read") }
+        }
         switch kind {
         case .button:
             document.subtitle = text("subtitle", limit: ControlDocument.subtitleLimit)
@@ -399,7 +330,7 @@ final class ControlReader {
     /// The action, or nil with a note, which the document takes as the default's.
     private func action(_ raw: Any) -> ControlAction? {
         guard let object = raw as? [String: Any] else { note("action", "is not an object naming a kind" + Self.refused); return nil }
-        let kinds = ["turn", "open", "run", "request"]
+        let kinds = ["turn", "open", "run", "request", "url"]
         guard let kind = object["kind"] as? String, kinds.contains(kind) else {
             note("action.kind", "is not one of \(kinds.joined(separator: ", "))" + Self.refused)
             return nil
@@ -423,7 +354,20 @@ final class ControlReader {
             fields = ["kind"]
             made = .open
         case "request":
-            return request(object)
+            do {
+                return .request(try ControlRequest.read(object, toggle: self.kind == .toggle, besides: ["kind"]))
+            } catch {
+                note("action.\(error.key)", error.why + Self.refused)
+                return nil
+            }
+        case "url":
+            guard self.kind == .button else {
+                note("action.kind", "is url, which a toggle takes no url of" + Self.refused)
+                return nil
+            }
+            fields = ["kind", "url"]
+            let (url, why) = WidgetAction.url(object["url"])
+            if let url { made = .url(url) } else { note("action.url", (why ?? "is not a URL") + Self.refused); made = nil }
         default:
             fields = ["kind", "topo"]
             made = run(object["topo"])
@@ -432,103 +376,8 @@ final class ControlReader {
         return made
     }
 
-    /// A `request`: a button's one form, whose fields are the action's own, or a toggle's `on` and
-    /// `off` forms, both needed. One form refused refuses the action.
-    private func request(_ object: [String: Any]) -> ControlAction? {
-        switch kind {
-        case .button:
-            let fields: Set<String> = ["kind", "method", "url", "headers", "body"]
-            if let key = object.keys.sorted().first(where: { !fields.contains($0) }) {
-                note("action.\(key)", "is not a field of a button's request" + Self.refused)
-                return nil
-            }
-            return form(object, at: "action").map { .request(.one($0)) }
-        case .toggle:
-            if let key = object.keys.sorted().first(where: { !["kind", "on", "off"].contains($0) }) {
-                note("action.\(key)", "is not a field of a toggle's request, which is an on and an off form" + Self.refused)
-                return nil
-            }
-            for state in ["on", "off"] where !(object[state] is [String: Any]) {
-                note("action.\(state)", "is not a request form, and a toggle's request needs one for on and one for off" + Self.refused)
-                return nil
-            }
-            guard let on = form(object["on"] as! [String: Any], at: "action.on"),
-                  let off = form(object["off"] as! [String: Any], at: "action.off") else { return nil }
-            return .request(.toggle(on: on, off: off))
-        }
-    }
-
-    /// One request form at `path`, or nil with a note naming the first rule it broke (Review Focus 12).
-    private func form(_ object: [String: Any], at path: String) -> ControlRequest.Form? {
-        func refuse(_ key: String, _ why: String) -> ControlRequest.Form? {
-            note("\(path).\(key)", why + Self.refused)
-            return nil
-        }
-        if kind == .toggle, let key = object.keys.sorted().first(where: { !["method", "url", "headers", "body"].contains($0) }) {
-            return refuse(key, "is not a field of a request form")
-        }
-        guard let url = object["url"] as? String else { return refuse("url", "is not text") }
-        guard url.count <= ControlRequest.urlLimit else {
-            return refuse("url", "is \(url.count) characters, over the \(ControlRequest.urlLimit) a request's holds")
-        }
-        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
-            return refuse("url", "is not an http or https URL")
-        }
-        guard let host = parsed.host(), !host.isEmpty else { return refuse("url", "names no host") }
-        guard !ControlRequest.hasUserinfo(url) else {
-            return refuse("url", "carries a user or password, which the document would keep; name a secret in a header instead")
-        }
-        var body: String?
-        if let raw = object["body"] {
-            guard let text = raw as? String else { return refuse("body", "is not text") }
-            guard text.utf8.count <= ControlRequest.bodyByteLimit else {
-                return refuse("body", "is \(text.utf8.count) bytes, over the \(ControlRequest.bodyByteLimit / 1024) KB a request's holds")
-            }
-            body = text
-        }
-        let method: String
-        if let raw = object["method"] {
-            guard let text = raw as? String, ControlRequest.methods.contains(text) else {
-                return refuse("method", "is not one of \(ControlRequest.methods.joined(separator: ", "))")
-            }
-            method = text
-        } else {
-            // A body defaults to POST, which the transport never resends (Review Focus 13).
-            method = body == nil ? "GET" : "POST"
-        }
-        var headers: [ControlRequest.Header] = []
-        if let raw = object["headers"] {
-            guard let table = raw as? [String: Any] else { return refuse("headers", "is not an object of names and values") }
-            guard table.count <= ControlRequest.headerLimit else {
-                return refuse("headers", "holds \(table.count) headers, over the \(ControlRequest.headerLimit) a request holds")
-            }
-            for name in table.keys.sorted() {
-                guard let value = table[name] as? String else { return refuse("headers.\(name)", "is not text") }
-                guard Self.isToken(name), name.utf8.count <= ControlRequest.headerByteLimit else {
-                    return refuse("headers", "names a header that is not an HTTP token of at most \(ControlRequest.headerByteLimit) bytes")
-                }
-                guard !value.contains(where: \.isNewline),
-                      value.utf8.count <= ControlRequest.headerByteLimit else {
-                    return refuse("headers.\(name)", "holds a line break or is over \(ControlRequest.headerByteLimit) bytes")
-                }
-                if ControlRequest.credentialHeaders.contains(name.lowercased()), value.wholeMatch(of: ControlRequest.reference) == nil {
-                    return refuse("headers.\(name)", "carries a credential, whose whole value is one ${secret:<name>} and nothing else; the secret holds all of it, Bearer and the token included")
-                }
-                headers.append(ControlRequest.Header(name: name, value: value))
-            }
-        }
-        return ControlRequest.Form(method: method, url: url, headers: headers, body: body)
-    }
-
-    /// An HTTP token (RFC 9110): one or more of the letters, digits and ``!#$%&'*+-.^_`|~``.
-    static func isToken(_ name: String) -> Bool {
-        !name.isEmpty && name.unicodeScalars.allSatisfy { scalar in
-            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "!#$%&'*+-.^_`|~".unicodeScalars.contains(scalar))
-        }
-    }
-
-    /// A `run`, judged against the widgets' allowlist, a toggle's in both of the forms a tap can
-    /// give it.
+    /// A `run`: any `topo` call, a toggle's in both of the forms a tap can give it, each judged
+    /// by its own tool's reader at `set` (`WidgetRunJudge`).
     private func run(_ raw: Any?) -> ControlAction? {
         guard let list = raw as? [Any], let argv = list as? [String] else {
             note("action.topo", "is not a list of the words after topo" + Self.refused)

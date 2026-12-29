@@ -19,15 +19,49 @@ struct TranscriptView: View {
     /// drawn.
     var draft: Draft?
     /// Turns on their way that the row is not holding: said before its own, and said after it.
-    /// Each is drawn in the draft's sending colour until the log has it and it is a turn.
+    /// Each is drawn as the row draws a turn on its way, with its margin, until the log has it
+    /// and it is a turn.
     var queued: (before: [QueuedTurn], after: [QueuedTurn]) = ([], [])
+    /// What the margin beside a queued turn does when pressed. The default does nothing, and its
+    /// controls are then not drawn.
+    var line = LineActions()
+    /// The person's turns whose reply has stopped (`Harness.repliesStopped`), drawn failed with
+    /// `line.askAgain` in their margin.
+    var stopped: Set<TurnRef> = []
     /// The guest's reply to the turn the row holds, as far as it is written, while that turn is
     /// not in the log: drawn under the row, as the reply to a queued turn is under its words.
     var answer: Turn?
     /// The code block the voice has just reached (`Speaker.cue`): scrolled into view, and drawn
     /// pulsing by the reply it is in. Nil on a screen with no voice.
     var cue: CodeBlockCue?
+    /// What the guest did before each reply, by the nonce of the person's turn it answers
+    /// (`TurnWork`): drawn under that turn. Empty on a screen that ran no turn.
+    var work: [String: [WorkStep]] = [:]
+    /// The nonce of the turn the guest is answering now, whose row is live.
+    var liveWork: String?
+    /// The nonce of the turn the reply being written answers (`TurnWork.latest`), which stays drawn
+    /// as written after the turn ends until the log has it: its steps stay between its words.
+    var writingWork: String?
+    /// What is open of the rows, held across the reply being drawn again (`TurnWork.opened`).
+    var workOpened: WorkOpened?
+    /// Asks for a hub's call in full as its line opens, by the turn's nonce and the call's id.
+    var askStep: ((_ nonce: String, _ id: String) -> Void)?
+    /// The nonce of the turn the row holds, whose work is drawn between the row and its answer
+    /// until the log has the turn (`rowWork`).
+    var rowNonce: String?
+    /// How many times the way back to the newest turn has been pressed (`JumpToLatest`): each
+    /// press scrolls to whatever is drawn last, as a turn landing does.
+    var jumps = 0
+
+    /// The row's turn whose work is drawn between the row and its answer: none once a turn of the
+    /// log carries its nonce, whose own work row is drawn under it instead, so a turn's work is
+    /// drawn once.
+    var rowWork: String? {
+        guard let rowNonce, !turns.contains(where: { $0.nonce == rowNonce }) else { return nil }
+        return rowNonce
+    }
     @Environment(\.look) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The turns whose rows the lazy stack has made, which a code block can be scrolled to by its
     /// own place, and the block waiting on its row to be made; a reference, so a row coming and
     /// going redraws nothing.
@@ -42,7 +76,8 @@ struct TranscriptView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
+        let laid = self.laid
+        return ScrollViewReader { proxy in
             ScrollView {
                 // The draft's row is outside the lazy stack, so it is always made: over a
                 // transcript taller than the screen, a row inside a lazy stack scrolled to it
@@ -59,17 +94,20 @@ struct TranscriptView: View {
                         }
                         ForEach(turns) { turn in
                             TurnRow(turn: turn, replay: replay, actions: actions,
-                                    cue: cue?.reply == turn.ref ? cue : nil).id(turn.ref)
+                                    cue: cue?.reply == turn.ref ? cue : nil,
+                                    askAgain: askAgain(turn), between: between(turn, laid)).id(turn.ref)
                                 .onAppear { made.turns.insert(turn.ref) }
                                 .onDisappear { made.turns.remove(turn.ref) }
+                            if turn.role == .person { workRow(turn.nonce, laid) }
                         }
                     }
-                    ForEach(queued.before) { queued($0) }
+                    ForEach(queued.before) { queued($0, laid) }
                     if let draft, draft.drawer == .row {
                         DraftRow(draft: draft).id(Self.draftID)
                     }
-                    if let answer { TurnRow(turn: answer, replay: replay, actions: actions).id(answer.ref) }
-                    ForEach(queued.after) { queued($0) }
+                    if let rowWork { workRow(rowWork, laid) }
+                    if let answer { TurnRow(turn: answer, replay: replay, actions: actions, between: between(answer, laid)).id(answer.ref) }
+                    ForEach(queued.after) { queued($0, laid) }
                 }
                 .padding(.horizontal, look.transcript.horizontalPadding)
                 .padding(.vertical, look.transcript.spacing)
@@ -98,6 +136,10 @@ struct TranscriptView: View {
             // A reply the guest wrote ahead of iCloud arrives under words already drawn.
             .onChange(of: end) { _, _ in scroll(proxy, animated: true) }
             .onChange(of: unsavedWords) { _, _ in scroll(proxy, animated: true) }
+            // The live turn's work grows under the newest turn before any word of the reply.
+            .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in scroll(proxy, animated: true) }
+            // The way back pressed: to the end, at once where motion is reduced.
+            .onChange(of: jumps) { _, _ in scroll(proxy, animated: JumpToLatest.moves(reduceMotion: reduceMotion)) }
             // A block the voice reaches is brought into view, by as little as shows it whole: one
             // already on the screen does not move. A block inside a row the lazy stack has not
             // made has no place to be scrolled to yet, so its row is brought in first, and the
@@ -148,14 +190,31 @@ struct TranscriptView: View {
     /// the row while it is shown, then a turn on its way said before it or its reply, then the
     /// newest turn — so a caption arriving with no keyboard is scrolled to like anything else,
     /// and neither a turn still owed below the row nor a reply the log does not hold yet is left
-    /// under the fold.
+    /// under the fold. A person's turn with a work row under it ends at the row.
     var end: AnyHashable? {
-        if let last = queued.after.last { return Self.end(of: last) }
+        if let last = queued.after.last { return end(of: last) }
         if let answer { return AnyHashable(answer.ref) }
+        if let row = workEnd(rowWork) { return row }
         if draft?.drawer == .row { return AnyHashable(Self.draftID) }
-        if let last = queued.before.last { return Self.end(of: last) }
-        return turns.last.map { AnyHashable($0.ref) }
+        if let last = queued.before.last { return end(of: last) }
+        guard let last = turns.last else { return nil }
+        return (last.role == .person ? workEnd(last.nonce) : nil) ?? AnyHashable(last.ref)
     }
+
+    /// The work row drawn under the turn of this nonce, if one is.
+    private func workEnd(_ nonce: String?) -> AnyHashable? {
+        #if os(iOS)
+        guard let nonce, work[nonce]?.isEmpty == false else { return nil }
+        return AnyHashable(Self.workID(nonce))
+        #else
+        return nil
+        #endif
+    }
+
+    static func workID(_ nonce: String) -> String { "work-\(nonce)" }
+
+    /// The nonce of the reply being written, drawn as the newest turn (`ChatView.shownTurns`).
+    static let writingNonce = "writing"
 
     /// The words of every reply drawn below the log's turns, top to bottom: each grows as the
     /// guest writes it and moves whatever is drawn under it, so the transcript follows its end
@@ -164,8 +223,8 @@ struct TranscriptView: View {
         queued.before.compactMap { $0.reply?.text } + (answer.map { [$0.text] } ?? []) + queued.after.compactMap { $0.reply?.text }
     }
 
-    private static func end(of turn: QueuedTurn) -> AnyHashable {
-        turn.reply.map { AnyHashable($0.ref) } ?? AnyHashable(turn.id)
+    private func end(of turn: QueuedTurn) -> AnyHashable {
+        turn.reply.map { AnyHashable($0.ref) } ?? workEnd(turn.nonce) ?? AnyHashable(turn.id)
     }
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -178,6 +237,29 @@ struct TranscriptView: View {
     }
 }
 
+/// Whether the way back to the newest turn is offered: while more of the transcript than
+/// `screens` of its own visible height is below the bottom of what is seen. A pure function of
+/// the scroll's numbers, so the chat reads it as a `Bool` off the scroll geometry and is told of a
+/// scroll only when it crosses the line, not at each of its frames.
+///
+/// What is seen is the scroll geometry's `visibleRect`, which SwiftUI makes of the offset, the
+/// insets that hold the bar over the transcript and the pane under it, and the container, so how
+/// those three are counted is SwiftUI's and not this function's: at the end the rect's bottom is
+/// the content's, and nothing is below. A transcript that fits what is seen has no end to be away
+/// from, and a pull past either end is at that end and no further.
+enum JumpToLatest {
+    static func shown(content: CGFloat, seenBottom: CGFloat, seen: CGFloat, screens: CGFloat) -> Bool {
+        guard [content, seenBottom, seen, screens].allSatisfy(\.isFinite) else { return false }
+        guard seen > 0, content > seen else { return false }
+        let below = min(content - seenBottom, content - seen)
+        return below > max(screens, 0) * seen
+    }
+
+    /// Whether the way back comes and goes, and its press scrolls, in motion: not where Reduce
+    /// Motion is on, where both happen at once. The mark's animation and the scroll both ask here.
+    static func moves(reduceMotion: Bool) -> Bool { !reduceMotion }
+}
+
 /// One turn: the person's on the right in a bubble, Topo's on the left as plain text. Which side
 /// a turn is on and whether it is enclosed is what says who said it; there is no caption over it.
 /// The time sits under the words, on the turn's own side.
@@ -187,23 +269,60 @@ struct TurnRow: View {
     var actions = TurnActions()
     /// The code block of this turn the voice has reached, if any.
     var cue: CodeBlockCue?
+    /// Asks again for the reply to one of the person's turns whose reply has stopped
+    /// (`Harness.repliesStopped`): the turn is drawn in the look's failed enclosure with this in
+    /// its margin, as a turn the line stopped on is. Nil for every other turn.
+    var askAgain: (@MainActor () -> Void)?
+    /// The steps taken between this reply's words, drawn where they happened. Nil draws the
+    /// words whole.
+    var between: Between?
     @Environment(\.look) private var look
 
+    /// A reply's words laid out with the steps taken between them, as `TranscriptView` hands it.
+    struct Between {
+        let layout: ReplyLayout
+        /// The reply is being written: the newest of its steps is live.
+        let live: Bool
+        var ask: ((String) -> Void)?
+        var held: WorkOpened?
+    }
+
     private var mine: Bool { turn.role == .person }
+    private var stopped: Bool { mine && askAgain != nil }
+    /// The batch of a turn the hub's inbox sent (`Inbox.batch`): drawn folded to its first line
+    /// under a label, and opened by a tap, since it is what the mind was told and not what the
+    /// person said. Nil for every other turn.
+    private var batch: String? { mine ? Inbox.batch(in: turn.text) : nil }
+    @State private var open = false
 
     /// What the words are drawn on. The view chooses the side and the look chooses everything
     /// drawn on it, Topo's side included, which is why there is no number here.
-    private var enclosure: Look.Enclosure { mine ? look.bubble : look.plain }
+    private var enclosure: Look.Enclosure { mine ? (stopped ? look.draft.failed : look.bubble) : look.plain }
 
     /// Nothing is drawn around the words, so what Topo stands clear of is the words themselves.
     private var bare: Bool { enclosure.drawsNothing }
 
     var body: some View {
         VStack(alignment: mine ? .trailing : .leading, spacing: look.transcript.captionSpacing) {
-            words
-                .padding(.horizontal, enclosure.horizontalPadding)
-                .padding(.vertical, enclosure.verticalPadding)
-                .background { TurnShape.fill(enclosure) }
+            if batch != nil {
+                Text("INBOX")
+                    .font(look.transcript.labelFont)
+                    .foregroundStyle(look.transcript.caption)
+                    .padding(.horizontal, enclosure.horizontalPadding)
+            }
+            if let batch {
+                enclosed
+                    .contentShape(Rectangle())
+                    .onTapGesture { open.toggle() }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint(open ? "Folds the inbox batch" : "Opens the inbox batch")
+                Label(open ? "fold" : Inbox.size(of: batch), systemImage: open ? "chevron.up" : "chevron.down")
+                    .font(look.transcript.labelFont)
+                    .foregroundStyle(look.transcript.caption)
+                    .padding(.horizontal, enclosure.horizontalPadding)
+            } else {
+                enclosed
+            }
             Text(turn.at, format: .dateTime.hour().minute())
                 .font(look.transcript.labelFont)
                 .foregroundStyle(look.transcript.caption)
@@ -221,13 +340,9 @@ struct TurnRow: View {
         #if os(iOS)
         // Held, never tapped: a turn brushed in passing must not start talking. What is offered
         // is `TurnMenu`'s to say, so which items a turn gets is a value a test can read rather
-        // than a gesture nothing can press.
-        .contextMenu {
-            ForEach(TurnMenu.items(for: turn, replay: replay, actions: actions,
-                                   copy: { UIPasteboard.general.string = $0 })) { item in
-                Button { item.act() } label: { Label(item.title, systemImage: item.systemImage) }
-            }
-        }
+        // than a gesture nothing can press. A reply with steps between its words is held by its
+        // words alone (`parts`), so a row's touches are the row's.
+        .modifier(TurnHeld(items: between == nil ? items : nil))
         #endif
         #if os(tvOS)
         // The remote scrolls a tvOS list by moving focus, so every turn has
@@ -236,65 +351,295 @@ struct TurnRow: View {
         #endif
     }
 
+    /// The words on their enclosure, and beside a turn whose reply has stopped, the margin's
+    /// ask-again in the slot a turn on its way keeps.
+    @ViewBuilder
+    private var enclosed: some View {
+        let drawn = words
+            .padding(.horizontal, enclosure.horizontalPadding)
+            .padding(.vertical, enclosure.verticalPadding)
+            .background { TurnShape.fill(enclosure) }
+        if stopped {
+            HStack(alignment: .bottom, spacing: look.draft.spacing) {
+                drawn.accessibilityValue(TurnMargin.resend.said)
+                TurnMarginSlot(margin: .resend, resend: askAgain)
+            }
+        } else {
+            drawn
+        }
+    }
+
     /// Topo's words are markdown, drawn as their blocks. The person's are drawn as they were
     /// typed: the row they are written in is drawn at the size the landed turn will be, which a
-    /// turn restyled on landing would not be, and what they typed is theirs to see as typed.
+    /// turn restyled on landing would not be, and what they typed is theirs to see as typed. The
+    /// one line drawn otherwise is an image's, drawn as the picture where it is on this device
+    /// (`PersonWords`).
     /// Words with nothing drawn around them report their lines, so the room at the end of a
     /// short line is room for Topo.
     @ViewBuilder
     private var words: some View {
-        if mine {
-            Text(turn.text)
-                .font(look.transcript.bodyFont)
-                .foregroundStyle(look.transcript.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .mascotLines(bare)
+        if let batch {
+            PersonWords(text: open ? batch : (batch.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? batch),
+                        bare: bare)
+                .lineLimit(open ? nil : 1)
+        } else if mine {
+            PersonWords(text: turn.text, bare: bare)
+        } else if let between {
+            parts(between)
         } else {
-            MarkdownText(source: turn.text, bare: bare, reply: turn.ref, cue: cue)
+            MarkdownText(source: turn.text, bare: bare, reply: turn.ref, cue: cue, origin: ReplyOrigin.of(turn))
+        }
+    }
+
+    #if os(iOS)
+    /// What holding the turn offers, the whole turn's whichever part of it is held.
+    private var items: [TurnMenu.Item] {
+        TurnMenu.items(for: turn, replay: replay, actions: actions, copy: { UIPasteboard.general.string = $0 })
+    }
+    #endif
+
+    /// The reply's words part by part, each part's steps in a work row under it. Every part is
+    /// the same reply: its code blocks are numbered and cued as the whole reply's, and the turn's
+    /// menu, its copy and its reading are the whole reply's words.
+    @ViewBuilder
+    private func parts(_ between: Between) -> some View {
+        let parts = between.layout.parts
+        let newest = parts.lastIndex { !$0.steps.isEmpty }
+        let codes = parts.map { part in Markdown.cached(part.text).filter { $0.codeNumber != nil }.count }
+        VStack(alignment: .leading, spacing: look.work.inlineSpacing) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
+                MarkdownText(source: part.text, bare: bare, reply: turn.ref, cue: cue, codeBefore: codes[..<i].reduce(0, +),
+                             origin: ReplyOrigin.of(turn))
+                    #if os(iOS)
+                    .modifier(TurnHeld(items: items))
+                    #endif
+                #if os(iOS)
+                if !part.steps.isEmpty {
+                    WorkRow(steps: part.steps, live: between.live && i == newest, ask: between.ask, held: between.held).mascotObstacle(bare)
+                }
+                #endif
+            }
         }
     }
 }
 
 extension TranscriptView {
+    /// The margin's ask-again for a turn whose reply has stopped, and nil for any other.
+    fileprivate func askAgain(_ turn: Turn) -> (@MainActor () -> Void)? {
+        guard stopped.contains(turn.ref), let ask = line.askAgain else { return nil }
+        let ref = turn.ref
+        return { ask(ref) }
+    }
+
+    /// What the guest did answering the person's turn with this nonce, when this device ran it,
+    /// before its reply's first word: the steps after it are drawn between the reply's words
+    /// (`between`). With no reply drawn, every step is drawn here.
+    @ViewBuilder fileprivate func workRow(_ nonce: String, _ laid: Laid) -> some View {
+        #if os(iOS)
+        let layout = laid.layouts[nonce]
+        if let steps = layout?.lead ?? work[nonce], !steps.isEmpty {
+            WorkRow(steps: steps, live: liveWork == nonce && layout?.cut != true,
+                    ask: askStep.map { ask in { ask(nonce, $0) } }, held: workOpened).mascotObstacle().id(Self.workID(nonce))
+        }
+        #endif
+    }
+
     /// A turn on its way, and under it the guest's reply when it has one the log does not.
-    @ViewBuilder fileprivate func queued(_ turn: QueuedTurn) -> some View {
-        QueuedTurnRow(turn: turn).id(turn.id)
-        if let reply = turn.reply { TurnRow(turn: reply, replay: replay, actions: actions).id(reply.ref) }
+    @ViewBuilder fileprivate func queued(_ turn: QueuedTurn, _ laid: Laid) -> some View {
+        QueuedTurnRow(turn: turn, line: line).id(turn.id)
+        workRow(turn.nonce, laid)
+        if let reply = turn.reply { TurnRow(turn: reply, replay: replay, actions: actions, between: between(reply, laid)).id(reply.ref) }
+    }
+
+    /// Each drawn reply's steps laid out with its words (`ReplyLayout`), by the nonce of the
+    /// person's turn they answer, and which nonce each reply is laid out with. A reply of the log
+    /// answers the person's turns its parents name; the reply being written answers the turn the
+    /// guest or a hub is answering (`liveWork`); a reply the log does not have yet answers the turn
+    /// it is drawn under. A reply none of these names is drawn whole, its steps under the person's turn.
+    struct Laid {
+        var layouts: [String: ReplyLayout] = [:]
+        var nonces: [TurnRef: String] = [:]
+    }
+
+    var laid: Laid {
+        var laid = Laid()
+        guard !work.isEmpty else { return laid }
+        func lay(_ reply: Turn, _ nonce: String?) {
+            guard let nonce, let steps = work[nonce], !steps.isEmpty, laid.layouts[nonce] == nil else { return }
+            laid.layouts[nonce] = ReplyLayout.of(reply.text, steps: steps)
+            laid.nonces[reply.ref] = nonce
+        }
+        var persons: [TurnRef: String] = [:]
+        for turn in turns where turn.role == .person { persons[turn.ref] = turn.nonce }
+        for turn in turns where turn.role == .assistant {
+            if turn.nonce == Self.writingNonce {
+                lay(turn, writingWork ?? liveWork)
+            } else {
+                lay(turn, turn.parents.compactMap { persons[$0] }.first { work[$0]?.isEmpty == false })
+            }
+        }
+        for turn in queued.before + queued.after { if let reply = turn.reply { lay(reply, turn.nonce) } }
+        if let answer { lay(answer, rowWork ?? rowNonce) }
+        return laid
+    }
+
+    /// The steps drawn between this reply's words, when any are.
+    fileprivate func between(_ reply: Turn, _ laid: Laid) -> TurnRow.Between? {
+        guard reply.role == .assistant, let nonce = laid.nonces[reply.ref], let layout = laid.layouts[nonce], layout.cut else { return nil }
+        return TurnRow.Between(layout: layout, live: liveWork == nonce, ask: askStep.map { ask in { ask(nonce, $0) } },
+                               held: workOpened)
     }
 }
+
+#if os(iOS)
+/// A turn's menu on what holds it, or nothing for nil.
+private struct TurnHeld: ViewModifier {
+    let items: [TurnMenu.Item]?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let items {
+            content.contextMenu {
+                ForEach(items) { item in
+                    Button { item.act() } label: { Label(item.title, systemImage: item.systemImage) }
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+#endif
 
 /// Words on the line that are not in the log and not in the row: a turn on its way that nothing
 /// else draws.
 struct QueuedTurn: Identifiable, Equatable {
     let text: String
     let nonce: String
+    /// What the slot beside it holds (`Harness.margin`).
+    var margin: TurnMargin = .sending
+    /// It can be taken back (`Harness.canWithdraw`): holding it offers Cancel, which is the way
+    /// back from a failed turn the row is not holding, whose margin is the resend.
+    var withdrawable = false
     /// The guest's reply to these words, written before iCloud took the turn: no turn of the
     /// log's, drawn under the words until the log has both.
     var reply: Turn?
     var id: String { nonce }
 }
 
-/// A turn on its way that the row is not holding, drawn where the person's turn will land and in
-/// the colour the row draws a turn on its way in (`look.draft.sending`): it is not a turn until the
-/// log has it, and then it is drawn as one, in the person's own bubble.
+/// A turn on its way that the row is not holding, drawn as the row draws a turn on its way: the
+/// person's bubble indented as the landed turn's, in the colour of where it stands
+/// (`look.draft.sending`, or `look.draft.failed` when the line stopped on it), with the slot
+/// beside it holding what the margin offers. It is not a turn until the log has it, and then it
+/// is drawn as one, in the person's own bubble.
 struct QueuedTurnRow: View {
     let turn: QueuedTurn
+    var line = LineActions()
     @Environment(\.look) private var look
 
+    /// The margin's cancel, for this turn's nonce.
+    private var cancel: (@MainActor () -> Void)? {
+        guard let cancel = line.cancel else { return nil }
+        let nonce = turn.nonce
+        return { cancel(nonce) }
+    }
+
     var body: some View {
-        let enclosure = look.draft.sending
-        Text(turn.text)
-            .font(look.transcript.bodyFont)
-            .foregroundStyle(look.transcript.text)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, enclosure.horizontalPadding)
-            .padding(.vertical, enclosure.verticalPadding)
-            .background { TurnShape.fill(enclosure) }
+        let enclosure: Look.Enclosure = look.draft.onItsWay(stopped: turn.margin == .resend)
+        return DraftInset(inset: look.transcript.personLeadingInset, keep: DraftRow.kept(look.draft)) {
+            HStack(alignment: .bottom, spacing: look.draft.spacing) {
+                // The line's words as typed, put in the log's form so `PersonWords` gives them back whole.
+                PersonWords(text: SpokenMark.typed(turn.text))
+                    .padding(.horizontal, enclosure.horizontalPadding)
+                    .padding(.vertical, enclosure.verticalPadding)
+                    .background { TurnShape.fill(enclosure) }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(turn.margin.said)
+                    #if os(iOS)
+                    .contextMenu {
+                        if turn.withdrawable, let cancel {
+                            Button(role: .destructive) { cancel() } label: {
+                                Label("Cancel", systemImage: look.draft.cancelSymbol)
+                            }
+                        }
+                    }
+                    #endif
+                TurnMarginSlot(margin: turn.margin, cancel: cancel, resend: line.resend)
+            }
             .mascotObstacle()
-            .padding(.leading, look.transcript.personLeadingInset)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .accessibilityElement(children: .combine)
-            .accessibilityValue("Sending")
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// What the margin beside a queued turn does: take it back, by its nonce, or send the stopped
+/// line again from its head. Nil where the screen has nothing behind it.
+struct LineActions {
+    var cancel: (@MainActor (String) -> Void)?
+    var resend: (@MainActor () -> Void)?
+    /// Asks again for the reply to a landed turn whose reply has stopped (`Harness.answerAgain`).
+    var askAgain: (@MainActor (TurnRef) -> Void)?
+}
+
+/// What the slot beside a turn on its way holds. Which it is, is the harness's word
+/// (`Harness.margin`): the spinner while an attempt may be writing the turn or nothing can take
+/// it back, a cancel while it waits and can be, and a resend once the line stopped on it with
+/// something failed. Never the spinner on a turn that has stopped.
+enum TurnMargin: String, Equatable, Sendable {
+    case sending
+    case cancel
+    case resend
+
+    /// What the turn's words say they are to whoever reads the screen.
+    var said: String {
+        switch self {
+        case .sending: "Sending"
+        case .cancel: "Waiting to send"
+        case .resend: "Not sent"
+        }
+    }
+}
+
+/// The slot itself, one size in every state so nothing moves as the state changes. A control
+/// with no action behind it is drawn as the spinner, since a button that does nothing is not one.
+struct TurnMarginSlot: View {
+    var margin: TurnMargin
+    var cancel: (@MainActor () -> Void)?
+    var resend: (@MainActor () -> Void)?
+    @Environment(\.look) private var look
+
+    /// What the margin's controls say they are to whoever reads the screen.
+    static let cancelLabel = "Cancel sending"
+    static let resendLabel = "Send again"
+
+    var body: some View {
+        Color.clear
+            .frame(width: look.draft.slot, height: look.draft.slot)
+            .overlay { control }
+    }
+
+    @ViewBuilder private var control: some View {
+        switch margin {
+        case .resend where resend != nil:
+            button(look.draft.resendSymbol, ink: look.draft.resendInk, label: Self.resendLabel) { resend?() }
+        case .cancel where cancel != nil:
+            button(look.draft.cancelSymbol, ink: look.draft.cancelInk, label: Self.cancelLabel) { cancel?() }
+        default:
+            ProgressView()
+                .tint(look.draft.sendInk)
+                .accessibilityLabel("Sending")
+        }
+    }
+
+    private func button(_ symbol: String, ink: Color, label: String, act: @escaping @MainActor () -> Void) -> some View {
+        Button(action: act) {
+            Image(systemName: symbol)
+                .font(look.draft.marginFont)
+                .foregroundStyle(ink)
+                .frame(width: look.draft.slot, height: look.draft.slot)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -326,7 +671,8 @@ enum TurnMenu {
         if turn.role == .person, let edit = actions.edit {
             items.append(Item(title: "Edit", systemImage: "pencil", act: { edit(turn) }))
         }
-        let text = turn.text
+        // A person's words are copied as said, without a spoken turn's mark (`SpokenMark`).
+        let text = turn.role == .person ? SpokenMark.words(in: turn.text) : turn.text
         items.append(Item(title: "Copy", systemImage: "doc.on.doc", act: { copy(text) }))
         return items
     }
@@ -373,6 +719,14 @@ struct Draft {
     /// there is nothing to take back — nothing on its way, an attempt in flight that may be
     /// landing as it is asked, or a turn already known to be in the log.
     var edit: (@MainActor () -> Void)?
+    /// What the slot beside a turn on its way holds (`Harness.margin`).
+    var margin: TurnMargin = .sending
+    /// Takes the turn on its way back and its words with it, so it is never sent: the margin's
+    /// cancel. Nil where `edit` is, and for the same reasons.
+    var cancel: (@MainActor () -> Void)?
+    /// Sends the stopped line again from its head, under the nonces it already carries: the
+    /// margin's resend.
+    var resend: (@MainActor () -> Void)?
 
     /// The three states of the draft.
     enum State: String, Equatable, Sendable {
@@ -426,11 +780,11 @@ struct Draft {
 /// drawn at the size the turn will be — the same type, the same width for the same words, an
 /// enclosure of the same shape — so nothing moves when it lands. What it is not yet is a turn,
 /// and the colour says so: it is drawn in `look.draft.written` while it is being written and in
-/// `look.draft.sending` while it is on its way, and becomes the person's own `look.bubble` by
-/// landing in the log.
+/// `look.draft.sending` while it is on its way (`look.draft.failed` once the line stopped on it),
+/// and becomes the person's own `look.bubble` by landing in the log.
 ///
 /// It is words and no field. A tap on what is being written raises the keyboard, and the words
-/// are then the glass's field's. A spinner beside a turn on its way says so a second way, and
+/// are then the glass's field's. The margin beside a turn on its way says so a second way (`TurnMargin`), and
 /// holding the row is the way back from that: it takes the words out of the outbox and puts them
 /// back to be changed, so what is said again is one turn and not two.
 struct DraftRow: View {
@@ -439,11 +793,11 @@ struct DraftRow: View {
 
     var body: some View {
         // Indented as the person's turn it is about to become, so it wraps where that will, as
-        // far as leaves the bubble its minimum width and the spinner its slot.
+        // far as leaves the bubble its minimum width and the margin its slot.
         DraftInset(inset: look.transcript.personLeadingInset, keep: Self.kept(look.draft)) {
             HStack(alignment: .bottom, spacing: look.draft.spacing) {
                 bubble
-                spinner
+                slot
             }
             .mascotObstacle()
         }
@@ -451,13 +805,13 @@ struct DraftRow: View {
     }
 
     /// What the row keeps of its width whatever the person's inset: the bubble at its minimum,
-    /// the room beside it and the spinner's slot.
+    /// the room beside it and the margin's slot.
     static func kept(_ draft: Look.Draft) -> CGFloat {
         draft.minimumWidth + draft.spacing + draft.slot
     }
 
     /// The person's inset as the row takes it in `width`: all of it where it leaves `kept`, and
-    /// only as much as does where it would not, so the inset yields and the spinner stays in
+    /// only as much as does where it would not, so the inset yields and the margin stays in
     /// the column.
     static func inset(_ inset: CGFloat, keeping kept: CGFloat, in width: CGFloat) -> CGFloat {
         guard inset.isFinite, width.isFinite else { return 0 }
@@ -468,7 +822,7 @@ struct DraftRow: View {
     /// in. The view picks between two values the look names rather than changing one of them, so
     /// a look that wants a draft drawn differently in either state says so there.
     private var enclosure: Look.Enclosure {
-        draft.sending ? look.draft.sending : look.draft.written
+        draft.sending ? look.draft.onItsWay(stopped: draft.margin == .resend) : look.draft.written
     }
 
     /// What the UI suites find the row's words by.
@@ -497,17 +851,14 @@ struct DraftRow: View {
             #endif
     }
 
-    /// One slot beside the bubble at every state, so the row does not move when the turn goes.
-    private var spinner: some View {
-        Color.clear
-            .frame(width: look.draft.slot, height: look.draft.slot)
-            .overlay {
-                if draft.state == .inFlight {
-                    ProgressView()
-                        .tint(look.draft.sendInk)
-                        .accessibilityLabel("Sending")
-                }
-            }
+    /// One slot beside the bubble at every state, so the row does not move when the turn goes:
+    /// empty while the words are written, and what the margin holds while they are on their way.
+    @ViewBuilder private var slot: some View {
+        if draft.state == .inFlight {
+            TurnMarginSlot(margin: draft.margin, cancel: draft.cancel, resend: draft.resend)
+        } else {
+            Color.clear.frame(width: look.draft.slot, height: look.draft.slot)
+        }
     }
 }
 
@@ -553,7 +904,7 @@ struct Replay {
     /// every row is then the one that stops it, since two replies over each other is noise.
     var speaking = false
     /// Whether the phone can say anything at all: the voice is resident. A phone still
-    /// downloading Pocket is offered nothing rather than offered an item it would hear nothing
+    /// still copying or compiling the voice is offered nothing rather than offered an item it would hear nothing
     /// from, and the diagnostics `voice` row says how far along it is.
     var canSpeak = false
     /// Says a turn again; the turn rather than its words, so what the voice reaches in it is

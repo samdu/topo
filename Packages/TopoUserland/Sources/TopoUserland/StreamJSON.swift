@@ -1,8 +1,9 @@
 import Foundation
+import TopoCore
 
 /// One event of Claude Code's `--output-format stream-json --verbose` output, as far as the app
-/// reads it: what a turn said, that it thought, which tools it called and the file a writing tool
-/// names, what each tool's result said and whether it was an error, the model and how much
+/// reads it: what a turn said, that it thought and what, which tools it called with what input
+/// and the file a writing tool names, what each tool's result said and whether it was an error, the model and how much
 /// context it holds, and how it ended. Everything else in a line is
 /// left unread.
 public enum StreamEvent: Sendable, Equatable {
@@ -20,18 +21,39 @@ public enum StreamEvent: Sendable, Equatable {
     /// A message of the turn's own begun: what `writing` gives next is its words, not the last
     /// message's.
     case writingBegan
+    /// A model request answered: its `message_start`, the turn's own or a sub-agent's, with the
+    /// context it was sent, `tokens` (input, cache read and cache written, from the start's usage).
+    /// What marks a request's time, since nothing of the app's sits between Claude Code and
+    /// Anthropic: the request went before it, and the model's answer begins with it.
+    case requestBegan(subagent: Bool, tokens: Int)
+    /// A model request's answer ended (`message_stop`).
+    case requestEnded(subagent: Bool)
+    /// `system`/`api_retry`: a request failed and Claude Code is trying it again: which attempt,
+    /// and the HTTP status when there was one.
+    case retry(attempt: Int?, status: Int?)
+    /// A tool call begun in a message of the turn's own (`content_block_start` of a `tool_use`
+    /// block), before its input streams: the message's words before it are whole. A sub-agent's
+    /// makes none, as its words make none.
+    case toolCallBegan
     /// A tool the assistant called, by name. For a tool that writes a file — `Write`, `Edit`,
     /// `MultiEdit`, `NotebookEdit` (`StreamJSON.fileTools`) — `path` is the file it names, which is
     /// what says whether the turn is writing code, prose or the memory; nothing else of a tool's
-    /// input is read, and every other tool's path is nil.
-    case toolUse(name: String, path: String? = nil)
+    /// input is read, and every other tool's path is nil. `id` is the call's `id`, which its
+    /// result names.
+    case toolUse(name: String, path: String? = nil, id: String? = nil)
     /// A tool's result coming back, in a `user` message: whether Claude Code marked it an error
     /// (`is_error`), and its text — the result's string, or its text blocks joined by newlines.
-    /// It names the call it answers only by `tool_use_id`, which is not read: calls made one at a
-    /// time come back in the order they were made (`Tests/StreamJSON/tool-turn.jsonl`).
-    case toolResult(isError: Bool, text: String)
+    /// `id` is the `tool_use_id` of the call it answers: calls made at once come back in the order
+    /// they finish, and a sub-agent's results come between its own call's and its call's result.
+    case toolResult(isError: Bool, text: String, id: String? = nil)
     /// A thinking block of an assistant message: that the model thought, and nothing of what.
     case thinking
+    /// A tool call of the turn's own, for the transcript's work row (`ToolStep`): its `id`, the
+    /// line's one-line summary, and its input in full, capped. A sub-agent's call makes none.
+    case toolInput(id: String, name: String, summary: String, input: String)
+    /// A thinking block of the turn's own, for the work row, with its text when the block
+    /// carries any (nil for one written with none). A sub-agent's makes none.
+    case thought(String?)
     /// An assistant message's usage.
     case usage(Usage)
     /// `system`/`compact_boundary`: the conversation was compacted, by `/compact` or by Claude
@@ -39,8 +61,22 @@ public enum StreamEvent: Sendable, Equatable {
     case compacted(Compacted)
     /// `system`/`status` saying a compaction was tried and failed, with Claude Code's reason.
     case compactFailed(String)
+    /// `system`/`background_tasks_changed`: how many tasks Claude Code has running in the
+    /// background now (a `run_in_background` command, a background agent). Nothing of what they
+    /// are is read: a task's description is the model's words and can carry the person's.
+    case backgroundTasks(Int)
+    /// An input of the app's echoed back as Claude Code takes it up (`--replay-user-messages`):
+    /// a `user` line marked `isReplay`, carrying the `uuid` the input was written with. It comes
+    /// after the `system/init` of the turn that answers that input and before any of that turn's
+    /// messages, so it is what says which turn is whose: Claude Code also runs turns of its own,
+    /// answering a background task's notice, whose lines and result come between an input being
+    /// written and its turn beginning.
+    case received(id: String)
     /// The turn's end, answered or failed.
     case result(TurnResult)
+    /// Claude Code's answer to a control request of the app's, by the request's id: the answer to
+    /// `StreamJSON.initialize` comes once it reads stdin, which is when it is ready for a turn.
+    case controlResponse(id: String)
     /// A well-formed event of a kind the app does not read — a hook's lines, a rate-limit notice,
     /// a `user` message carrying no tool result — named by its `type` and `subtype`.
     case other(String)
@@ -91,16 +127,55 @@ public enum StreamEvent: Sendable, Equatable {
         /// (`modelUsage.<model>.contextWindow`, the largest where it names several); nil when it
         /// names none.
         public let window: Int?
+        /// How long Claude Code took to send the turn's first request, when it says
+        /// (`CLAUDE_CODE_EMIT_STARTUP_TIMING`, set only in a timed run).
+        public let timing: Timing?
 
         public init(isError: Bool, subtype: String, text: String?, session: String?, duration: Duration?,
-                    errors: [String] = [], window: Int? = nil) {
+                    errors: [String] = [], window: Int? = nil, timing: Timing? = nil) {
             self.window = window
+            self.timing = timing
             self.isError = isError
             self.subtype = subtype
             self.text = text
             self.session = session
             self.duration = duration
             self.errors = errors
+        }
+    }
+}
+
+extension StreamEvent.TurnResult {
+    /// Claude Code's own account of the time from a turn's start to its first model request:
+    /// numbers and the names of its phases, nothing of what was said.
+    public struct Timing: Sendable, Equatable {
+        /// `time_to_request_ms`: from the turn's start to its first request.
+        public let toRequest: Int
+        /// `time_to_request_cpu_ms`: the CPU the process spent in that window.
+        public let cpu: Int?
+        /// `time_to_request_from_spawn_ms`: from the process's spawn to that request, on a
+        /// process's first turn.
+        public let fromSpawn: Int?
+        /// `time_to_request_phases_ms`: the window by phase, in milliseconds.
+        public let phases: [String: Int]
+
+        public init(toRequest: Int, cpu: Int? = nil, fromSpawn: Int? = nil, phases: [String: Int] = [:]) {
+            self.toRequest = toRequest
+            self.cpu = cpu
+            self.fromSpawn = fromSpawn
+            self.phases = phases
+        }
+
+        /// The mark's words: `request=<ms> cpu=<ms> spawn=<ms> phases=<name>:<ms>,…`, the phases
+        /// largest first, and a phase name that is not a plain identifier left out.
+        public var words: String {
+            var words = ["request=\(toRequest)"]
+            if let cpu { words.append("cpu=\(cpu)") }
+            if let fromSpawn { words.append("spawn=\(fromSpawn)") }
+            let named = phases.filter { $0.key.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") } }
+                .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            if !named.isEmpty { words.append("phases=" + named.map { "\($0.key):\($0.value)" }.joined(separator: ",")) }
+            return words.joined(separator: " ")
         }
     }
 }
@@ -129,22 +204,48 @@ public enum StreamJSON {
                 return [.other("system/compact_boundary")]
             }
             return [.compacted(.init(trigger: metadata["trigger"] as? String ?? "", pre: pre.intValue, post: post.intValue))]
+        case ("system", "background_tasks_changed"):
+            guard let tasks = object["tasks"] as? [Any] else { return [.other("system/background_tasks_changed")] }
+            return [.backgroundTasks(tasks.count)]
+        case ("system", "api_retry"):
+            return [.retry(attempt: (object["attempt"] as? NSNumber)?.intValue, status: (object["error_status"] as? NSNumber)?.intValue)]
         case ("system", "status") where object["compact_result"] as? String == "failed":
             return [.compactFailed(clip(object["compact_error"] as? String ?? "no reason given"))]
         case ("assistant", _):
             return assistant(object) ?? [.malformed(clip(trimmed))]
+        case ("user", _) where object["isReplay"] as? Bool == true:
+            // An echo has no tool result to read; one with no uuid names no input of the app's.
+            guard let id = object["uuid"] as? String else { return [.other("user/replay")] }
+            return [.received(id: id)]
         case ("user", _):
             let results = toolResults(object)
             return results.isEmpty ? [.other(subtype.map { "\(type)/\($0)" } ?? type)] : results
+        case ("control_response", _):
+            guard let response = object["response"] as? [String: Any], let id = response["request_id"] as? String else {
+                return [.other("control_response")]
+            }
+            return [.controlResponse(id: id)]
         case ("result", _):
             return [.result(result(object, subtype: subtype))]
         case ("stream_event", _):
             // A sub-agent's message is written inside a tool call of the turn's: none of it is
-            // the reply's words.
-            guard !isSubagents(object), let event = object["event"] as? [String: Any] else { return [.other(type)] }
+            // the reply's words, and only its requests' starts and ends are read.
+            guard let event = object["event"] as? [String: Any] else { return [.other(type)] }
+            let subagent = isSubagents(object)
             switch event["type"] as? String {
             case "message_start":
-                return [.writingBegan]
+                let usage = (event["message"] as? [String: Any])?["usage"] as? [String: Any] ?? [:]
+                let tokens = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                    .compactMap { (usage[$0] as? NSNumber)?.intValue }.reduce(0, +)
+                return subagent ? [.requestBegan(subagent: true, tokens: tokens)]
+                    : [.writingBegan, .requestBegan(subagent: false, tokens: tokens)]
+            case "message_stop":
+                return [.requestEnded(subagent: subagent)]
+            case _ where subagent:
+                return [.other(type)]
+            case "content_block_start":
+                guard (event["content_block"] as? [String: Any])?["type"] as? String == "tool_use" else { return [.other(type)] }
+                return [.toolCallBegan]
             case "content_block_delta":
                 guard let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
                       let text = delta["text"] as? String, !text.isEmpty else { return [.other(type)] }
@@ -175,10 +276,16 @@ public enum StreamJSON {
                 if let name = block["name"] as? String {
                     events.append(.toolUse(name: name, path: fileTools[name].flatMap { key in
                         (block["input"] as? [String: Any])?[key] as? String
-                    }))
+                    }, id: block["id"] as? String))
+                    if replies, let id = block["id"] as? String {
+                        events.append(.toolInput(id: id, name: name,
+                                                 summary: ToolStep.summary(name: name, input: block["input"]),
+                                                 input: ToolStep.cap(ToolStep.render(input: block["input"]), ToolStep.inputMax).text))
+                    }
                 }
             case "thinking", "redacted_thinking":
                 events.append(.thinking)
+                if replies { events.append(.thought(ToolStep.thought(block))) }
             default:
                 break
             }
@@ -208,24 +315,14 @@ public enum StreamJSON {
               let content = message["content"] as? [Any] else { return [] }
         return content.compactMap { item -> StreamEvent? in
             guard let block = item as? [String: Any], block["type"] as? String == "tool_result" else { return nil }
-            let text: String
-            switch block["content"] {
-            case let string as String:
-                text = string
-            case let parts as [Any]:
-                text = parts.compactMap { part in
-                    guard let part = part as? [String: Any], part["type"] as? String == "text" else { return nil }
-                    return part["text"] as? String
-                }.joined(separator: "\n")
-            default:
-                text = ""
-            }
-            return .toolResult(isError: (block["is_error"] as? Bool) ?? false, text: text)
+            let text = ToolStep.resultText(block["content"])
+            return .toolResult(isError: (block["is_error"] as? Bool) ?? false, text: text,
+                               id: block["tool_use_id"] as? String)
         }
     }
 
-    /// The tools that write a file, and the key of their input that names it. The one thing read
-    /// from any tool's input.
+    /// The tools that write a file, and the key of their input that names it: the one thing of a
+    /// tool's input `toolUse` carries. The input in full is `toolInput`'s, the work row's alone.
     public static let fileTools: [String: String] = [
         "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path",
     ]
@@ -239,7 +336,15 @@ public enum StreamJSON {
             .compactMap { ($0 as? [String: Any])?["contextWindow"] as? NSNumber }.map(\.intValue).filter { $0 > 0 }
         return .init(isError: isError, subtype: subtype, text: object["result"] as? String,
                      session: object["session_id"] as? String, duration: duration, errors: errors,
-                     window: windows?.max())
+                     window: windows?.max(), timing: timing(object))
+    }
+
+    private static func timing(_ object: [String: Any]) -> StreamEvent.TurnResult.Timing? {
+        guard let toRequest = (object["time_to_request_ms"] as? NSNumber)?.intValue else { return nil }
+        let phases = (object["time_to_request_phases_ms"] as? [String: Any])?
+            .compactMapValues { ($0 as? NSNumber)?.intValue } ?? [:]
+        return .init(toRequest: toRequest, cpu: (object["time_to_request_cpu_ms"] as? NSNumber)?.intValue,
+                     fromSpawn: (object["time_to_request_from_spawn_ms"] as? NSNumber)?.intValue, phases: phases)
     }
 
     private static func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
@@ -247,6 +352,15 @@ public enum StreamJSON {
     /// A malformed line as it is reported: its start, since it may be anything.
     private static func clip(_ line: String) -> String {
         line.count <= 200 ? line : String(line.prefix(200)) + "…"
+    }
+
+    /// The control request a launch writes first: `initialize`, carrying nothing, which Claude Code
+    /// answers (`controlResponse`) once it is reading its input, so its answer is the moment the
+    /// process is ready for a turn.
+    public static func initialize(id: String) -> String {
+        let object: [String: Any] = ["type": "control_request", "request_id": id, "request": ["subtype": "initialize"]]
+        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// The input line that asks Claude Code for a turn: a `user` message carrying `text`. `id`,

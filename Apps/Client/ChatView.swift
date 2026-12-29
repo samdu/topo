@@ -18,9 +18,18 @@ struct ChatView: View {
     @State private var setupStood = false
     @Environment(VoiceInput.self) private var voice
     @Environment(Speaker.self) private var speaker
+    @Environment(Conversation.self) private var conversation
+    /// What the composer's `+` attaches, where the app made one; a canvas or a screen made
+    /// without it offers nothing there.
+    @Environment(ComposerAttachments.self) private var attachments: ComposerAttachments?
     @Environment(\.look) private var look
+    /// Brings the Things forward, while they are not beside the chat (`ThingsBeside`).
+    @Environment(\.toThings) private var toThings
+    @Environment(\.thingsFitBesideNotices) private var thingsFitBesideNotices
     @Environment(\.scenePhase) private var scenePhase
     @Environment(Mascot.self) private var mascot
+    /// What the guest did before each reply this device wrote, for the transcript's work row.
+    @Environment(TurnWork.self) private var work: TurnWork?
     @AppStorage(Mute.key) private var readAloud = true
     /// The model chosen on the bar's slider, which is the head Topo wears between the guest's turns
     /// (during one, the model the guest reports).
@@ -54,12 +63,23 @@ struct ChatView: View {
     @State private var showDiagnostics = false
     /// The two edges the pane's presence is read from, in the chat's own space: where the
     /// transcript stops drawing, measured down from its own top edge, and where that top edge
-    /// and the pane's own are. Each is nil until something has measured it — iOS 17 has no
-    /// scroll geometry to read at all — and the pane is drawn whole while any of them is.
+    /// and the pane's own are. Each is nil until something has measured it, and the pane is drawn
+    /// whole while any of them is.
     @State private var contentBottomInTranscript: CGFloat?
+    /// Whether the transcript is scrolled far enough above its end for the way back to be
+    /// offered (`JumpToLatest`), and how many times it has been pressed.
+    @State private var jumpShown = false
+    @State private var jumps = 0
+    #if DEBUG
+    /// How many times `jumpShown` has changed, which a UI suite reads to see a scroll tell the
+    /// chat of a crossing and of nothing else.
+    @State private var jumpCrossings = 0
+    #endif
     #if DEBUG
     /// What a tap on a reply's link asked to be opened, over a fixture transcript.
     @State private var debugOpened: [URL] = []
+    /// Whether `TOPO_DEBUG_WORK=landing`'s reply has landed (`DebugRun.landing`).
+    @State private var debugLanded = false
     #endif
     @State private var transcriptTop: CGFloat?
     /// Topo stands nowhere, as his roam last reported.
@@ -68,6 +88,8 @@ struct ChatView: View {
     /// Where the memory's folder lives, and the control that moves it: the settings sheet's
     /// Memory section, and what the offer card above the composer opens.
     @State private var showMemory = false
+    /// The sheet the `+` puts up to share the screen from, holding the system's own button.
+    @State private var showScreenShare = false
     /// The offer card's answer, once and for good: Choose folder or Not now. It is the chat's
     /// rather than the sheet's, because the card it answers is drawn here.
     @AppStorage("memoryOfferAnswered") private var memoryOfferAnswered = false
@@ -177,14 +199,16 @@ struct ChatView: View {
                                                           : "Send \(harness.waiting.count) waiting") {
                         await harness.retry()
                     }
-                } else if let unfinished = harness.unfinished, !harness.busy {
+                } else if let unfinished = harness.unfinishedWords, !harness.busy {
                     // The guest was cut off answering this turn. It may have run tools, so it is
                     // never asked again by itself: only this, which the person chooses.
-                    lineButton("Unfinished: ask \"\(unfinished.text)\" again") {
+                    lineButton("Unfinished: ask \"\(unfinished)\" again") {
                         await harness.askAgain()
                     }
                 } else if asking {
-                    FirstRunLine(denied: voice.denied, unheld: topoNowhere)
+                    FirstRunLine(denied: voice.denied, unheld: topoNowhere,
+                                 hearsFirst: FirstRun.hearsFirst(earReady: voice.ear.ready, voice: speaker.voice.state,
+                                                                 installing: !standingSetup.isEmpty))
                 }
             } card: {
                 // Once, and only while the memory is still in this app's own folder and has
@@ -223,14 +247,14 @@ struct ChatView: View {
             .toolbar {
                 bar
                 middle
-                // The jewel is the glass here, so from iOS 26 on the bar puts none of its own
-                // behind it. That is a shape the bar draws rather than a value the badge does,
-                // so it is an availability branch and not a `Look` field.
-                if #available(iOS 26, *) {
-                    badgeItem.sharedBackgroundVisibility(.hidden)
-                } else {
-                    badgeItem
+                // A notice that needs the button's room has it for as long as it stands.
+                if let toThings, thingsFitBesideNotices || shownNotices.notice?.isShort != false {
+                    ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }
                 }
+                // The jewel is the glass here, so the bar puts none of its own behind it. That is
+                // a shape the bar draws rather than a value the badge does, so it is not a `Look`
+                // field.
+                badgeItem.sharedBackgroundVisibility(.hidden)
             }
             .sheet(isPresented: $showSettings) { SettingsView(signOut: signOut) }
             // The diagnostics are the badge's own, held rather than tapped, so they open from
@@ -239,6 +263,15 @@ struct ChatView: View {
             // The memory screen is the sheet's Memory section, and also what the offer card
             // above the composer opens, so the chat presents it too.
             .sheet(isPresented: $showMemory) { MemoryView() }
+            .sheet(isPresented: $showScreenShare) { ScreenShareSheet() }
+            // The pickers the `+` puts up and the sheet over what was picked, on a view of
+            // their own so the chat's own sheets and theirs never share one presentation.
+            .background {
+                if let attachments {
+                    Color.clear.modifier(ComposerPickers(attachments: attachments,
+                                                         marks: ShareSheet.Marks(image: look.composer.flank.photo, file: look.composer.flank.file)))
+                }
+            }
         }
         .task {
             #if DEBUG && os(iOS)
@@ -285,12 +318,19 @@ struct ChatView: View {
             // Muted, neither is read: the mute is asked as each comes, off the defaults and not
             // this view's copy, which a task started earlier does not see change.
             SpokenReply.follow(harness, speaker: speaker) { Mute.readsAloud() }
+            // An open microphone carried behind the lock sends through this screen's own send,
+            // and only a session whose destination is a send is carried (`Conversation`).
+            conversation.send = { heard in await sendSpoken(heard) }
+            conversation.sends = { dictation.sends }
             defer {
+                conversation.send = nil
+                conversation.sends = nil
                 // Sign-out, a takeover, the screen going: nothing here is going to read a reply
                 // aloud any more, so nothing keeps the process awake for one.
                 harness.onReply = nil
                 harness.onWriting = nil
                 harness.onTurnFailed = nil
+                harness.onTurnFailure = nil
                 speaker.settled = nil
                 speaker.endAllWaits("the chat stopped answering")
             }
@@ -328,6 +368,8 @@ struct ChatView: View {
         // the keyboard ends a spoken turn: what was heard so far stays, and what is typed is not
         // written over by the next caption.
         .onChange(of: row.text) { _, text in
+            // Behind the lock the conversation's own sends write the row; nobody is typing.
+            guard !conversation.on else { return }
             guard voice.owner == .chat, voice.listening, !dictation.standing(in: text) else { return }
             voice.cancel(.chat)
         }
@@ -343,17 +385,24 @@ struct ChatView: View {
         // not still talking. What was heard stays in the draft, to be finished by hand.
         .onChange(of: row.typing) { _, up in
             guard up else { return }
+            if conversation.inFront { conversation.stop("the keyboard came up", sending: false) }
             voice.cancel(.chat)
         }
         // What the look calls the models is what the notice calls them.
         .onChange(of: look.mind, initial: true) { _, mind in harness.mind = mind }
         .onChange(of: scenePhase) { _, phase in
             // A microphone open when the scene goes is dropped, words and all: nobody is holding
-            // it, so nothing said into it was meant. A reply plays on — that is what the hold is
-            // for — and the press that starts the next one is what stops it.
-            if phase != .active { voice.cancel(.chat) }
+            // it, so nothing said into it was meant. One already released is not: its words are
+            // being decoded to be sent, and the release's hold carries them behind the lock
+            // (`VoiceInput.drop`). A reply plays on — that is what the hold is for — and the press
+            // that starts the next one is what stops it. A hands-free spoken turn the lock carries
+            // into a call is the exception (`Conversation.scene`).
+            conversation.scene(phase)
         }
-        .onDisappear { voice.cancel(.chat) }
+        .onDisappear {
+            if conversation.inFront { conversation.stop("the chat went", sending: false) }
+            if !conversation.on { voice.cancel(.chat) }
+        }
     }
 
     /// A control under the transcript that sends something again: the line stopped on a failure,
@@ -383,12 +432,9 @@ struct ChatView: View {
                              SpokenReply.muteChanged(readsAloud: on, speaker: speaker)
                          })
         }
-        // From iOS 26 on the bar draws neighbouring items on one piece of glass; the room
-        // between them is the bar's to give, so this is an availability branch and not a `Look`
-        // field.
-        if #available(iOS 26, *) {
-            ToolbarSpacer(.fixed, placement: .topBarLeading)
-        }
+        // The bar draws neighbouring items on one piece of glass; the room between them is the
+        // bar's to give, so it is not a `Look` field.
+        ToolbarSpacer(.fixed, placement: .topBarLeading)
         ToolbarItem(placement: .topBarLeading) {
             ChatBar.ModelButton(chosen: harness.name(of: chosenModel), open: modelsOpen,
                                 setOpen: { open in
@@ -461,6 +507,7 @@ struct ChatView: View {
                                                         overridePin: Tuning.shared.pin,
                                                         presence: panePresence,
                                                         contentBottom: contentBottomInTranscript,
+                                                        jumpCrossings: jumpCrossings,
                                                         opened: debugOpened,
                                                         guestHome: GuestImages.Mounts.shared.home,
                                                         model: harness.model))
@@ -470,19 +517,20 @@ struct ChatView: View {
 
     /// The far end of a takeover, built here for the same reason as the way out below.
     private var takeover: Takeover {
-        Takeover(forgetShares: { ShareStore.shared()?.close() }, demoteHarness: { await harness.demote() }, acceptDemotion: { roleSelector.acceptDemotion() },
+        Takeover(moveEpoch: { LoginLife.shared.moveEpoch() }, forgetShares: { ShareStore.shared()?.close() }, demoteHarness: { await harness.demote() }, acceptDemotion: { roleSelector.acceptDemotion() },
                  stopSpeaking: { speaker.stop() }, forgetMemory: { memory.forget() },
-                 forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared()) },
+                 runTeardowns: { LoginLife.shared.runTeardowns() },
+                 forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .takeover) },
                  forgetConnections: { connections.forget() },
                  forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })
     }
 
-    /// The way out, built here because this is where the five things it ends are in scope, and
+    /// The way out, built here because this is where the things it ends are in scope, and
     /// handed to the settings sheet. The far end of a takeover, below, ends the same things by
     /// its own path, since a demotion writes what is waiting into the log first.
     private var signOut: SignOut {
-        SignOut(stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { await harness.forget() },
-                forgetMemory: { memory.forget() }, forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared()) },
+        SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { await harness.forget() },
+                forgetMemory: { memory.forget() }, runTeardowns: { LoginLife.shared.runTeardowns() }, forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .signOut) },
                 forgetConnections: { connections.forget() },
                 forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })
     }
@@ -514,16 +562,22 @@ struct ChatView: View {
             return
         }
         #endif
-        // The reply to this will be read aloud, so the process is held open from here: the turn
-        // is written, asked and answered behind the lock. Nothing is held for a reply that could
-        // not be heard anyway — the setting off, or a voice that is not resident.
+        // The reply to this will be read aloud, so the process is held open from here, the wait
+        // taking over from the release's hold: the turn is written, asked and answered behind
+        // the lock. Nothing is held for a reply that could not be heard anyway — the setting
+        // off, or a voice that is not resident.
         // The wait says whether the reply will be read aloud, which is what marks the turn as
         // spoken; whether the process is being kept running for it is its own answer, and this
-        // screen states no condition of its own either way.
+        // screen states no condition of its own either way. The mute is asked of the defaults at
+        // the send, not of this view's copy: the open microphone sends through the closure the
+        // chat's task installed when the screen appeared, and once what holds the chat draws it
+        // again that closure's copy of the view no longer sees the mute change (#793).
         // What was heard stands in the row as the turn on its way, rather than vanishing between
         // the release and the log: the bubble being written in is the bubble that lands.
         guard let nonce = row.send(heard: heard, via: harness) else { return }
-        if speaker.awaitReply(nonce, readAloud: readAloud).spoken { harness.markSpoken(nonce) }
+        // Said into the microphone: its hearing is part of its time (`topo perf`).
+        Perf.mark("turn.spoken \(Harness.turnMark(nonce))")
+        if speaker.awaitReply(nonce, readAloud: Mute.readsAloud()).spoken { harness.markSpoken(nonce) }
         #if DEBUG
         spokenNonce = nonce
         #endif
@@ -533,10 +587,7 @@ struct ChatView: View {
     /// The name of the space both edges are measured in.
     private static let space = "chat"
 
-    /// The transcript, and — from iOS 18, which is where there is a scroll geometry to read —
-    /// where its content ends and where its own top edge is. On iOS 17, the deployment target,
-    /// there is neither: nothing is measured and the pane is drawn whole, which is the pane as
-    /// it was before it had a presence. This is the one availability branch on this screen.
+    /// The transcript, and where its content ends and where its own top edge is.
     @ViewBuilder private func transcript(_ draft: Draft) -> some View {
         let queued = row.queued(in: harness)
         let drawn = !shownTurns.isEmpty || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
@@ -548,8 +599,12 @@ struct ChatView: View {
                                                  say: { speaker.speak($0.text, reply: $0.ref) },
                                                  stopSpeaking: { speaker.stop() }),
                                   actions: turnActions,
-                                  draft: draft, queued: queued, answer: row.answer(in: harness),
-                                  cue: speaker.cue)
+                                  draft: draft, queued: queued, line: lineActions, stopped: harness.repliesStopped,
+                                  answer: row.answer(in: harness), cue: speaker.cue,
+                                  work: shownWork, liveWork: look.work.shown ? work?.live : nil,
+                                  writingWork: look.work.shown ? shownWriting : nil, workOpened: work?.opened,
+                                  askStep: look.work.shown ? work.map { work in { work.ask($1, of: $0) } } : nil, rowNonce: row.sent,
+                                  jumps: jumps)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
             .overlay {
@@ -559,28 +614,41 @@ struct ChatView: View {
             .environment(\.replyImages, GuestImages.reader(epoch: GuestImages.Mounts.shared.epoch))
             #if DEBUG
             .recordingLinks { debugOpened.append($0) }
+            // The landing fixture's reply lands a moment after a row is first opened.
+            .task(id: work?.opened.rows.isEmpty) {
+                guard DebugRun.lands(), !debugLanded, work?.opened.rows.isEmpty == false else { return }
+                try? await Task.sleep(for: .seconds(1))
+                debugLanded = true
+            }
             #endif
-        if #available(iOS 18, *) {
-            view
-                // Where the transcript stops drawing, measured down from the transcript's own
-                // top edge. `contentOffset` is the content's y at the top of the scroll view's
-                // frame, which reaches under the navigation bar; taking the top inset off puts
-                // the number back at the edge of the frame this view was laid out in, which is
-                // what `transcriptTop` is measured for. The stack's own trailing padding comes
-                // off with it: those points are content and draw nothing, so a pane over them
-                // is a pane over nothing.
-                .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.contentSize.height - geometry.contentOffset.y
-                        - geometry.contentInsets.top - look.transcript.spacing
-                } action: { _, bottom in contentBottomInTranscript = bottom }
-                .topEdge(in: Self.space) { transcriptTop = $0 }
-        } else {
-            view
-        }
+        view
+            // Where the transcript stops drawing, measured down from the transcript's own
+            // top edge. `contentOffset` is the content's y at the top of the scroll view's
+            // frame, which reaches under the navigation bar; taking the top inset off puts
+            // the number back at the edge of the frame this view was laid out in, which is
+            // what `transcriptTop` is measured for. The stack's own trailing padding comes
+            // off with it: those points are content and draw nothing, so a pane over them
+            // is a pane over nothing.
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height - geometry.contentOffset.y
+                    - geometry.contentInsets.top - look.transcript.spacing
+            } action: { _, bottom in contentBottomInTranscript = bottom }
+            // Whether the way back to the newest turn is offered: a `Bool` off the same geometry,
+            // so the action runs when a scroll crosses the line and at none of its other frames.
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                JumpToLatest.shown(content: geometry.contentSize.height, seenBottom: geometry.visibleRect.maxY,
+                                   seen: geometry.visibleRect.height, screens: look.composer.jumpScreens)
+            } action: { _, shown in
+                jumpShown = shown
+                #if DEBUG
+                jumpCrossings += 1
+                #endif
+            }
+            .topEdge(in: Self.space) { transcriptTop = $0 }
     }
 
-    /// How much of a pane the pane is. One while any of the three edges is unmeasured: iOS 17
-    /// measures none of them, and a launch has not measured them yet. One while the pane's field
+    /// How much of a pane the pane is. One while any of the three edges is unmeasured, as a launch
+    /// has not measured them yet. One while the pane's field
     /// holds focus, which is the keyboard asked for, whatever the geometry, and while Topo sits
     /// on the glass.
     private var panePresence: Double {
@@ -589,6 +657,18 @@ struct ChatView: View {
                                paneTop: paneTop, rise: look.composer.presenceRise,
                                open: micState.open, keyboard: focused,
                                holdsTopo: look.mascot.placement == .glass)
+    }
+
+    /// What the composer's `+` offers: a file and a photo where the app made the attachments, the
+    /// camera where the phone has one, the way to share the screen (the chat's own sheet), and
+    /// none of those where the app made none; and the way to the Things, which is always here since
+    /// a long notice takes the bar's button's room.
+    private var composerMenu: ComposerMenu {
+        guard let attachments else { return ComposerMenu(showThings: toThings) }
+        var menu = ComposerMenu(attachFile: { attachments.pick(.file) }, choosePhoto: { attachments.pick(.photo) }, showThings: toThings)
+        if attachments.hasCamera { menu.takePhoto = { attachments.pick(.camera) } }
+        menu.shareScreen = { showScreenShare = true }
+        return menu
     }
 
     /// What the glass draws the microphone from: `VoiceInput`'s four facts and the speaker's one.
@@ -622,16 +702,18 @@ struct ChatView: View {
                                     dictation = going
                                 }
                                 micPress.gesture(down, drawn: drawn, speaker: speaker, voice: voice,
+                                                 dictating: !going.sends,
+                                                 speaks: going.sends && readAloud,
+                                                 pressed: { conversation.pressed() },
                                                  send: { await heard($0, going) })
                             },
+                            micHeld: { micPress.hold() },
                             micReport: micReport,
                             focused: { focused = $0 },
-                            room: room)
-        if #available(iOS 18, *) {
-            view.topEdge(in: Self.space) { paneTop = $0 }
-        } else {
-            view
-        }
+                            room: room,
+                            jump: jumpShown ? { jumps += 1 } : nil)
+            .environment(\.composerMenu, composerMenu)
+        view.topEdge(in: Self.space) { paneTop = $0 }
     }
 
     /// What the chat's harness says of the model and the context, for Topo: the model the debug
@@ -662,18 +744,48 @@ struct ChatView: View {
     /// `TOPO_DEBUG_TRANSCRIPT` the fixture it names.
     private var shownTurns: [Turn] {
         #if DEBUG
-        if let fixture = DebugRun.transcript() { return fixture }
+        if let fixture = DebugRun.transcript() {
+            return DebugRun.lands() ? DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef) : fixture
+        }
         #endif
         let behind = row.behind(in: harness)
         // What is being written for words not in the log yet is drawn under those words.
         guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return harness.turns + behind }
-        return harness.turns + behind + [Turn(ref: Self.writingRef, parents: [], role: .assistant, text: writing, at: Date(),
-                                              nonce: "writing")]
+        // The guest's own reply's row reads its pictures from the guest; a hub's stream's row reads none.
+        let ref = harness.guestWriting == nil ? Self.streamingRef : Self.writingRef
+        return harness.turns + behind + [Turn(ref: ref, parents: [], role: .assistant, text: writing, at: Date(),
+                                              nonce: TranscriptView.writingNonce)]
+    }
+
+    /// The nonce of the turn the reply being written answers: the hub's stream the row draws
+    /// (`Harness.streamedNonce`), which the next turn's steps beginning does not move, else
+    /// `TurnWork.latest`, or the landing fixture's last turn of the person's until its reply lands.
+    private var shownWriting: String? {
+        #if DEBUG
+        if DebugRun.lands(), !debugLanded { return shownTurns.last(where: { $0.role == .person })?.nonce }
+        #endif
+        if harness.guestWriting == nil, let nonce = harness.streamedNonce { return nonce }
+        return work?.latest
+    }
+
+    /// What the guest did before each reply, by the person's nonce: this device's `TurnWork`, or
+    /// in a debug build launched with `TOPO_DEBUG_WORK` the fixture's steps under the fixture
+    /// transcript's last turn of the person's.
+    private var shownWork: [String: [WorkStep]] {
+        guard look.work.shown else { return [:] }
+        #if DEBUG
+        if let fixture = DebugRun.work(), let last = shownTurns.last(where: { $0.role == .person }) {
+            return [last.nonce: fixture]
+        }
+        #endif
+        return work?.steps ?? [:]
     }
 
     /// The row the reply is drawn in while the guest writes it (`Harness.writing`): no turn of
     /// the log's, so no device's sequence can name it.
     private static let writingRef = TurnRef(device: DeviceID("writing"), sequence: 0)
+    /// The row a hub's reply is drawn in while it streams (`Harness.streamedWriting`).
+    private static let streamingRef = TurnRef(device: ReplyOrigin.streaming, sequence: 0)
 
     /// Where Topo stands, into the badge's debug report, off the view update it arrives in. Nil in
     /// a release build, which reports nothing.
@@ -724,7 +836,39 @@ struct ChatView: View {
     private func draft(row form: Bool) -> Draft {
         let bindable = Bindable(row)
         return Draft(text: bindable.text, typing: bindable.typing,
-                     sending: row.sending(in: harness), row: form, send: send, edit: editSending)
+                     sending: row.sending(in: harness), row: form, send: send, edit: editSending,
+                     margin: row.margin(in: harness), cancel: cancelSending, resend: resend)
+    }
+
+    /// The margin's resend: the stopped line goes again from its head under the nonces it
+    /// already carries, as the button under the transcript sends it.
+    private func resend() {
+        Task { await harness.retry() }
+    }
+
+    /// The margin beside a queued turn: its cancel, by the turn's nonce, and the line's resend.
+    private var lineActions: LineActions {
+        LineActions(cancel: { nonce in
+            Task {
+                // Not words the row has taken up meanwhile (`NextTurn.resume`): those are the
+                // row's to take back, and a row holding words on no line is stuck on them.
+                guard await harness.withdraw(nonce, unsent: true, while: { row.sent != nonce }) else { return }
+                // Nothing is coming for a turn that was never said, so nothing waits for it.
+                speaker.endAwaiting(nonce, "the turn was cancelled")
+            }
+        }, resend: resend, askAgain: { ref in Task { await harness.answerAgain(ref) } })
+    }
+
+    /// The margin's cancel beside the row's own turn: it comes off the line and its words go
+    /// with it, so it is never sent. Nil where the row offers no way back.
+    private var cancelSending: (@MainActor () -> Void)? {
+        guard row.canWithdraw(in: harness) else { return nil }
+        return {
+            Task {
+                guard let taken = await row.cancel(via: harness) else { return }
+                speaker.endAwaiting(taken, "the turn was cancelled")
+            }
+        }
     }
 
     /// The turn the row is holding is in the log — answered, or answered by nothing, which are
@@ -787,6 +931,17 @@ struct ChatNotices: View {
         case progress(String, queued: String?)
         /// Something that went right but not the usual way.
         case info(String)
+
+        /// Whether it is read whole beside the button to the Things on the narrowest phone: where a
+        /// turn is, with none behind it, and a turn gone to another device by a short name, which
+        /// stands until the next is sent. A failure and a count are longer.
+        var isShort: Bool {
+            switch self {
+            case .trouble: false
+            case .progress(_, let queued): queued == nil
+            case .info(let words): words.count <= 40
+            }
+        }
     }
 
     let notices: Said
@@ -853,7 +1008,6 @@ extension ChatNotices.Said {
     }
 }
 
-@available(iOS 18, *)
 private extension View {
     /// One view's top edge in a named space, reported as it moves. `onGeometryChange` rather
     /// than a `GeometryReader` behind the view: it is the view's own geometry, read after every
@@ -879,20 +1033,31 @@ enum ReadAloud {
 }
 
 /// Reads a reply that waited for the microphone once the microphone closes, however it closed —
-/// a release, the keyboard, the scene going, a reset — by watching `VoiceInput.listening`. Not a
-/// view, so it runs behind the lock and whether or not the chat is drawn; the app starts it once.
+/// a release, the keyboard, the scene going, a reset, a refused reopen — by watching
+/// `VoiceInput.busy`. Not a view, so it runs behind the lock and whether or not the chat is drawn;
+/// the app wires it once (`wire`), which is also what answers the speaker's question.
 /// A press closes the microphone too and says so itself (`MicPress`), so the reply does not wait
-/// on the watch's hop.
+/// on the watch's hop. It tells the speaker of an opening too, so the keeper's bed dips under a
+/// microphone whatever opened it.
 @MainActor
 enum MicrophoneWatch {
+    /// The speaker's question answered with `busy` — no reply is read into a microphone open or
+    /// opening, whoever opened it — and the watch started.
+    static func wire(_ voice: VoiceInput, _ speaker: Speaker) {
+        speaker.microphoneOpen = { [weak voice] in voice?.busy ?? false }
+        start(voice, speaker)
+    }
+
     static func start(_ voice: VoiceInput, _ speaker: Speaker) {
         withObservationTracking {
-            _ = voice.listening
+            _ = voice.busy
         } onChange: { [weak voice, weak speaker] in
-            // Called as the value is about to change, so the answer is read on the next turn.
+            // Called as the value is about to change, so the answer is read on the next turn. An
+            // open still in flight is neither: the microphone has closed once neither stands, a
+            // reopen the speaker was never told of included.
             Task { @MainActor in
                 guard let voice, let speaker else { return }
-                if !voice.listening { speaker.microphoneClosed() }
+                if voice.listening { speaker.microphoneListening() } else if !voice.busy { speaker.microphoneClosed() }
                 start(voice, speaker)
             }
         }
@@ -934,6 +1099,9 @@ enum SpokenReply {
     /// The chat's handlers for a spoken turn, as the screen installs them while it answers.
     static func follow(_ harness: Harness, speaker: Speaker, readsAloud: @escaping @MainActor () -> Bool) {
         wire(harness: harness, speaker: speaker, readsAloud: readsAloud)
+        // A spoken turn that failed for the person sounds so: the speaker cues `failed` for a
+        // wait standing for it, before the wait ends, and ends a reply it was reading with it.
+        harness.onTurnFailure = { nonce in speaker.turnFailed(nonce) }
         // A turn that ended in a failure, or whose reply the guest finished with iCloud behind,
         // is owed no reply from the log, so nothing waits for one.
         harness.onTurnFailed = { nonce in speaker.endAwaiting(nonce, "the turn failed") }
@@ -958,6 +1126,9 @@ enum SpokenReply {
 
     /// The mute pressed: muting ends what is being read and what was waited for, as Stop does.
     static func muteChanged(readsAloud: Bool, speaker: Speaker) {
+        // What the button asked for beside what the setting reads back, so a log says which of
+        // the two held a stale value.
+        AudioLog.say("mute pressed: \(readsAloud ? "read replies aloud" : "mute replies"); the setting reads \(Mute.readsAloud() ? "read aloud" : "muted")")
         if !readsAloud { speaker.stop() }
     }
 
@@ -975,7 +1146,7 @@ enum SpokenReply {
         guard speaker.speak(reply.text, answering: asked, reply: reply.ref) else { return false }
         // A reply waiting for the microphone keeps its turn marked until it is read
         // (`Speaker.settled`), so one the session refuses when the microphone closes is still owed.
-        if !speaker.waitingForMicrophone { harness.answeredAloud(asked) }
+        if !speaker.replyWaitsForMicrophone(asked) { harness.answeredAloud(asked) }
         return true
     }
 }
@@ -1006,41 +1177,93 @@ final class MicPress {
     /// The last press down was a stop, so the release that follows it is one too. Set afresh on
     /// every press, so a release the gesture never delivered strands nothing.
     private var stopping = false
+    /// The long press fired on the press now down (`hold`): its release is a hold, and without
+    /// it a tap. Cleared at every press down.
+    private var heldDown = false
+
+    /// The microphone's long press of `VoiceInput.tapLimit` fired with the thumb still down: the
+    /// release that follows is a hold. A stop's press has none to be.
+    func hold() {
+        if !stopping { heldDown = true }
+    }
 
     /// The gesture's own call, as the finger lands or lifts, with the state the composer drew
     /// the button in: the press is what the person saw, not what the speaker says by the time
     /// the callback runs. Answers the task carrying the press to `VoiceInput`, and nil for a stop
-    /// and its release, which reach nothing. What a release heard is handed to `send`.
+    /// and its release, which reach nothing. What a release heard is handed to `send`; with
+    /// `dictating`, `send` writes it into the row rather than sending it, so the release sounds
+    /// no cue — nothing went — and only the microphone's own `listening` is heard.
+    /// `held` overrides the verdict `hold` recorded, for a caller that knows it.
     @discardableResult
-    func gesture(_ down: Bool, drawn: Composer.MicState, speaker: Speaker, voice: VoiceInput,
+    func gesture(_ down: Bool, held: Bool? = nil, drawn: Composer.MicState, speaker: Speaker, voice: VoiceInput,
+                 dictating: Bool = false, speaks: Bool = false,
+                 pressed: @MainActor () -> Void = {},
                  send: @escaping @MainActor (String) async -> Void) -> Task<Void, Never>? {
         guard down else {
             if stopping {
                 stopping = false
                 return nil
             }
+            // Every press but Stop's ends a conversation in front before it reaches the session
+            // (`Conversation.pressed`); Stop's keeps it listening.
+            pressed()
+            // A release whose words will be read a reply is held from the thumb coming up, not
+            // from the send after the final transcription: a lock in between would otherwise
+            // suspend the process with the turn half made. Taken here, in the gesture's callback,
+            // and let go as the send takes its turn's wait (`Speaker.sending(under:)`), or once
+            // a send that took none returns.
+            let release = speaks ? speaker.releasing() : nil
+            // The gesture's verdict, taken here in the callback: whatever the task waits on, the
+            // release is the hold or the tap the thumb made.
+            let held = held ?? heldDown
+            heldDown = false
             return Task {
-                let heard = await voice.pressUp(as: .chat)
+                defer { release.map { speaker.released($0, "its send took no wait") } }
+                let heard = await voice.pressUp(as: .chat, held: held)
                 speaker.microphoneClosed()
+                // Nil is a tap that left the microphone open, or a release that reached no
+                // session: neither sends, and neither sounds.
                 guard let heard else { return }
+                if !dictating { speaker.sounded(release: heard) }
+                speaker.sending(under: release)
                 await send(heard)
             }
         }
         stopping = drawn.appearance == .stop
+        heldDown = false
+        if !stopping { pressed() }
         // A press on a closed microphone stops what is being read, so the mic does not hear it.
         // One on the open microphone leaves the speaker alone: nothing is read while it is open,
         // and a reply waiting for it to close is read once this press closes it.
+        let opens = !stopping && !drawn.open
         if stopping {
             speaker.stop()
-        } else if !drawn.open {
+        } else if opens {
             // From here to `pressDown`'s answer the microphone is opening, and nothing is read.
             speaker.microphoneOpening()
         }
         if stopping { return nil }
+        // A press on the open microphone closes it and sends what it heard, so it is that send's
+        // release and is held the same way.
+        let release = speaks && drawn.open ? speaker.releasing() : nil
         return Task {
+            defer { release.map { speaker.released($0, "its send took no wait") } }
+            #if DEBUG
+            DebugRun.stallPress()
+            #endif
             let heard = await voice.pressDown(as: .chat)
-            speaker.microphoneOpened()
-            guard let heard else { return }
+            speaker.microphoneOpened(counted: opens)
+            guard let heard else {
+                // Nil is a session begun or a press refused, and only the chat holding the
+                // microphone (`owner`, which every refusal that begins no session clears), on a press that found it
+                // closed, tells the two apart. The cue follows `VoiceInput`'s decision and never
+                // makes it.
+                if !drawn.open, voice.owner == .chat { speaker.earcons?.play(.listening) }
+                return
+            }
+            // The press on the open microphone's waveform, which sends what it heard.
+            if !dictating { speaker.sounded(release: heard) }
+            speaker.sending(under: release)
             await send(heard)
         }
     }

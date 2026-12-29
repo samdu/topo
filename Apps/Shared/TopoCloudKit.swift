@@ -5,10 +5,10 @@ import TopoCore
 /// The one container and zone every bundle shares: client, hub, Womble. The
 /// identifiers are a contract between them, not a per-target setting.
 enum TopoCloudKit {
-    static let containerIdentifier = "iCloud.zone.hexagon.topo"
+    static let containerIdentifier = CloudKitRecordDatabase.containerIdentifier
     /// The log lives in a custom zone; the default zone has no atomic
     /// batches, which the writers need.
-    static let zoneName = "Topo"
+    static let zoneName = CloudKitRecordDatabase.zoneName
 
     static var zoneID: CKRecordZone.ID {
         CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
@@ -44,6 +44,15 @@ enum TopoCloudKit {
         } catch {
             return "error: \(error.localizedDescription)"
         }
+    }
+
+    /// True when CloudKit refused because this device has no iCloud account signed in
+    /// (`notAuthenticated`), which is said as that rather than as a refusal.
+    static func meansNoAccount(_ error: any Error) -> Bool {
+        var errors: [any Error] = [error]
+        if case RecordDatabaseError.rejected(let underlying) = error { errors.append(underlying) }
+        if case RecordDatabaseError.unavailable(let underlying) = error { errors.append(underlying) }
+        return errors.contains { ($0 as? CKError)?.code == .notAuthenticated }
     }
 
     /// True when the error means the log does not exist yet rather than

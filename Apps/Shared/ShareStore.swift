@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import TopoIdentity
 
 /// One thing handed to Topo from outside it, to be a turn: what the person shared from another
 /// app's share sheet, with what they wrote about it, or what a Shortcut sent (`ShortcutIntents`).
@@ -12,6 +13,9 @@ struct Share: Codable, Equatable, Sendable {
         /// A quick task a Shortcut asked for, its `QuickTask` name in `text`: the words are the
         /// app's own.
         case task
+        /// A press of a button on one of Topo's timers (`TimerPresses`): in `text` the words the
+        /// mind kept for that press when it set the timer, in `from` the timer and the button.
+        case timer
     }
 
     /// The nonce the share's turn goes under, minted by the extension or the intent that kept it, so a share drained twice
@@ -28,6 +32,19 @@ struct Share: Codable, Equatable, Sendable {
     /// The name of the image or file kept beside the record.
     var file: String?
     var bytes: Int?
+    /// Where it came in: another app's share sheet, or the composer's own `+` on this phone (a
+    /// file picked, a photo chosen or taken). Absent on a record the extension wrote before there was a
+    /// second way in, and on a Shortcut's; only the composer's says so.
+    var via: Via?
+    /// A timer's turn: the timer's label and the button pressed, as `"Plank" timer's Again`.
+    var from: String?
+
+    enum Via: String, Codable, Sendable {
+        case sheet, composer
+    }
+
+    /// Whether the person attached it in Topo rather than handing it over from another app.
+    var attached: Bool { via == .composer }
 
     /// The longest note, in characters.
     static let noteLimit = 4000
@@ -84,6 +101,8 @@ enum ShareRefusal: Error, Equatable {
     case tooLong
     case tooMany
     case failed
+    /// The composer's file picker could not be put up (the app between two screens).
+    case noPicker
 
     var words: String {
         switch self {
@@ -94,6 +113,7 @@ enum ShareRefusal: Error, Equatable {
         case .tooLong: "That is more text than Topo takes at once."
         case .tooMany: "Topo is holding as many shares as it can. Open Topo so it can read them."
         case .failed: "Topo could not keep that."
+        case .noPicker: "Topo could not open the file picker. Try again."
         }
     }
 }
@@ -118,7 +138,7 @@ enum ShareRefusal: Error, Equatable {
 /// under, so one that outlives its login by any path is never sent under another. The folder is
 /// left out of the phone's backups: a phone restored from one holds no login.
 struct ShareStore: Sendable {
-    static let appGroup = "group.zone.hexagon.topo"
+    static let appGroup = TopoIdentity.current.appGroup
     /// The most shares held at once.
     static let held = 16
     static let record = ".share.json"
@@ -223,6 +243,9 @@ struct ShareStore: Sendable {
         case .task:
             guard attachment == nil, share.file == nil, share.note.isEmpty,
                   share.text.flatMap(QuickTask.init(rawValue:)) != nil else { throw .nothing }
+        case .timer:
+            guard attachment == nil, share.file == nil, share.note.isEmpty, share.from?.isEmpty == false,
+                  share.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else { throw .nothing }
         case .image, .file:
             guard door.files else { throw .anotherPhone }
             guard let attachment, let name = share.file, name == Share.name(name),

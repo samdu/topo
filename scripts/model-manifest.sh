@@ -133,19 +133,14 @@ fi
 # loader never reads. The CTC spotter: its two bundles, the vocabulary CtcModels reads and the
 # tokenizer CtcTokenizer reads.
 #
-# Pocket TTS: Topo's own pack of Kyutai's `english_2026-04` weights, which is
-# FluidInference's English v2.1 pack with its flow decoder replaced by one converted at one
-# step a frame in place of eight (the count is fixed at conversion; the recipe is
-# `topo-voice-pack` in samdu/experiments), in that pack's layout because FluidAudio reads `v2.1/english`. It holds
-# only what the `.ane` placement at fp16 loads —
-# `ModelNames.PocketTTS.requiredModels(precision:placement:)` names the four bundles, and
-# `PocketTtsConstantsLoader` the three files under `constants_bin/`, with `marius.safetensors`
-# the one stock speaker the voice asks for. `bos_before_voice.bin` is there so the loader finds its
-# cache complete: absent, it reaches for the network to backfill that one file.
+# Smart Turn: Topo's own Core ML package of Pipecat's v3.2 end-of-turn model, its fp32 weights
+# converted to an FP16 ML Program (the recipe is `smart-turn-coreml` in samdu/experiments), which
+# the phone compiles once it has it (`Apps/Client/SmartTurn.swift`).
 models="
 parakeet-tdt-0.6b-v2|FluidInference/parakeet-tdt-0.6b-v2-coreml|ee09c569f73759e6d44c9bd16766f477b2b36d39|Preprocessor.mlmodelc/ Encoder.mlmodelc/ Decoder.mlmodelc/ JointDecision.mlmodelc/ parakeet_vocab.json
 parakeet-ctc-110m-coreml|FluidInference/parakeet-ctc-110m-coreml|accdafd8cf8a2ff1cabe3c11e54416b405d409aa|MelSpectrogram.mlmodelc/ AudioEncoder.mlmodelc/ vocab.json tokenizer.json
-pocket-tts-coreml|samthehugenerd/Marius-Topo|0e896ab51092ac9ec3525688ee4918757e893983|v2.1/english/cond_prefill_ane.mlmodelc/ v2.1/english/flowlm_step_ane.mlmodelc/ v2.1/english/flow_decoder_fused.mlmodelc/ v2.1/english/mimi_decoder.mlmodelc/ v2.1/english/constants_bin/bos_emb.bin v2.1/english/constants_bin/bos_before_voice.bin v2.1/english/constants_bin/text_embed_table.bin v2.1/english/constants_bin/tokenizer.model v2.1/english/constants_bin/marius.safetensors
+silero-vad-coreml|FluidInference/silero-vad-coreml|b419383c55c110e2c9271fa6ee0ea83d03c70d96|silero-vad-unified-256ms-v6.2.1.mlmodelc/
+smart-turn-v3|samthehugenerd/Smart-Turn-Topo|2f07bf86005994dd804d467d5008e1ce9a5eaf30|smart-turn-v3.2-fp16.mlpackage/
 "
 
 # id | base URL | files: entries that are not on the Hub, fetched from the base URL plus each file
@@ -154,7 +149,7 @@ pocket-tts-coreml|samthehugenerd/Marius-Topo|0e896ab51092ac9ec3525688ee4918757e8
 # CDN, so Topo distributes none of it; the fakefs is made from it on the phone
 # (Packages/TopoUserland).
 direct="
-alpine-minirootfs|https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/|alpine-minirootfs-3.22.6-aarch64.tar.gz
+alpine-minirootfs|https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/|alpine-minirootfs-3.25.1-aarch64.tar.gz
 "
 
 # id | repository URL | packages: Alpine's own packages for the guest, each `<name>-<version>.apk`
@@ -167,7 +162,7 @@ alpine-minirootfs|https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/|
 # the minirootfs installed, at a version that meets the dependency's constraint. The repository keeps only the newest build of each package, so a package
 # superseded upstream is a bump here and a re-run, or its URL answers 404.
 packages="
-alpine-bash|https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/|bash-5.2.37-r0 readline-8.2.13-r1 libncursesw-6.5_p20250503-r0 ncurses-terminfo-base-6.5_p20250503-r0
+alpine-bash|https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/|bash-5.3.9-r2 readline-8.3.3-r1 libncursesw-6.6_p20261114-r0 ncurses-terminfo-base-6.6_p20261114-r0
 "
 
 # id | version | platform: Claude Code, from the release distribution the official installer reads
@@ -178,7 +173,7 @@ alpine-bash|https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/|bash-5.2.3
 # its own updater off, since the updater's TLS never completes a handshake under the emulator.
 releases="https://downloads.claude.ai/claude-code-releases"
 claude="
-claude-code|2.1.285|linux-arm64-musl
+claude-code|2.1.358|linux-arm64-musl
 "
 
 # id | version | platform: 1Password's CLI, `op`, as the zip 1Password's own install instructions
@@ -188,7 +183,7 @@ claude-code|2.1.285|linux-arm64-musl
 # ever handed a token. The platform is linux_arm64, a static Go build that runs in the guest.
 onepassword_cache="https://cache.agilebits.com/dist/1P/op2/pkg"
 onepassword="
-op-cli|2.39.0|linux_arm64
+op-cli|2.44.0|linux_arm64
 "
 
 tmp="$(mktemp -d)"

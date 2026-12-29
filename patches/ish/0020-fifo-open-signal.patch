@@ -1,0 +1,81 @@
+diff --git a/fs/real.c b/fs/real.c
+index d5af5b0..d62d4c5 100644
+--- a/fs/real.c
++++ b/fs/real.c
+@@ -15,6 +15,7 @@
+ #include <sys/file.h>
+ #include <sys/statvfs.h>
+ #include <poll.h>
++#include <signal.h>
+ 
+ #include "debug.h"
+ #include "misc.h"
+@@ -28,6 +29,7 @@
+ #include "fs/fake.h"
+ #include "fs/tty.h"
+ #include "util/fchdir.h"
++#include "util/timer.h"
+ 
+ static int getpath(int fd, char *buf) {
+ #if defined(__linux__)
+@@ -99,9 +101,59 @@ static dev_t_ realfs_devnum_for_path(const char *path) {
+     return 0;
+ }
+ 
++// The host's open of a FIFO parks the thread until the other end is opened, and
++// a signal's one SIGUSR1 is lost when it lands after the guest's last signal
++// check and before the host has parked. A repeat of the signal sends no other,
++// being pending already, so a second SIGTERM wakes nothing either and the open
++// lasts until the other end comes. A timer beside the open interrupts
++// it again for as long as a signal is pending; one that is interrupted before
++// it parks, or after it has opened, loses nothing.
++#define FIFO_WAKE_NS 20000000
++
++struct fifo_wait {
++    struct task *task;
++    pthread_t thread;
++    struct timer *timer;
++};
++
++static void fifo_wake(void *data) {
++    struct fifo_wait *wait = data;
++    // The next tick is an interval from now, not from the last one: the clock
++    // runs on while the app is suspended, and the ticks missed are not made up.
++    wait->timer->end = timespec_now(CLOCK_MONOTONIC);
++    struct sighand *sighand = wait->task->sighand;
++    if (sighand == NULL)
++        return;
++    lock(&sighand->lock);
++    bool pending = !!(wait->task->pending & ~wait->task->blocked);
++    unlock(&sighand->lock);
++    if (pending)
++        pthread_kill(wait->thread, SIGUSR1);
++}
++
++static int open_host(int root, const char *path, int real_flags, int mode) {
++    struct stat stat;
++    bool parks = current != NULL && !(real_flags & (O_NONBLOCK | O_RDWR)) &&
++        fstatat(root, path, &stat, AT_SYMLINK_NOFOLLOW) == 0 && S_ISFIFO(stat.st_mode);
++    if (!parks)
++        return openat(root, path, real_flags, mode);
++
++    struct fifo_wait wait = {.task = current, .thread = pthread_self()};
++    struct timer *timer = timer_new(CLOCK_MONOTONIC, fifo_wake, &wait);
++    wait.timer = timer;
++    struct timespec every = {.tv_nsec = FIFO_WAKE_NS};
++    timer_set(timer, (struct timer_spec) {.value = every, .interval = every}, NULL);
++    int fd = openat(root, path, real_flags, mode);
++    int err = errno;
++    // Takes the timer's lock, which its callback runs under: `wait` is not read after this.
++    timer_free(timer);
++    errno = err;
++    return fd;
++}
++
+ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mode) {
+     int real_flags = open_flags_real_from_fake(flags);
+-    int fd_no = openat(mount->root_fd, fix_path(path), real_flags, mode);
++    int fd_no = open_host(mount->root_fd, fix_path(path), real_flags, mode);
+     if (fd_no < 0)
+         return ERR_PTR(errno_map());
+     struct fd *fd = fd_create(&realfs_fdops);

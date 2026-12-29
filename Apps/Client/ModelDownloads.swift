@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import TopoCore
 import UIKit
 #if canImport(FluidAudio)
 import FluidAudio
@@ -66,9 +67,15 @@ struct ModelManifest: Codable, Sendable {
     /// the parent of the directory it is given.
     static let parakeet = "parakeet-tdt-0.6b-v2"
     static let ctc = "parakeet-ctc-110m-coreml"
-    /// The voice's repository. Its paths are repository-relative (`v2.1/english/…`), because
-    /// FluidAudio's Pocket loader reads the language pack from beneath the repository root.
-    static let pocket = "pocket-tts-coreml"
+    /// The models the manifest lists only so a phone's earlier download of them is present, which
+    /// nothing fetches: v2, until the ear's move to Ultra removes it. A task of one an earlier
+    /// build left in the session is never made again, at any launch, a background one included.
+    static let fetchedByNobody: Set<String> = [parakeet]
+    /// Silero's voice activity detector, which ends an utterance behind the lock (`Endpoint`).
+    static let vad = "silero-vad-coreml"
+    /// Smart Turn, which judges whether the speaker of an open microphone has finished
+    /// (`SmartTurn`, `Endpoint.Judging`): one Core ML package, compiled on the phone.
+    static let smartTurn = "smart-turn-v3"
     /// The guest's rootfs: Alpine's aarch64 minirootfs, one tarball, which the userland imports
     /// into a fakefs once it is here and verified (`Apps/Topo/Userland.swift`).
     static let rootfs = "alpine-minirootfs"
@@ -120,13 +127,13 @@ enum ModelStoreError: LocalizedError {
 /// anything less is a set to finish, file by file, not to start again.
 struct ModelStore: Sendable {
     let root: URL
-    /// The entries that live somewhere other than under `root`, by id, because the library that
-    /// reads them reads one path and no other. Two: the CTC spotter, whose tokenizer
-    /// `VocabularyBoostingSession` reads from `CtcModels.defaultCacheDirectory` whatever
-    /// directory the models were loaded from; and the voice's pack, which `PocketTtsManager`
-    /// reads from `<base>/Models/pocket-tts` beneath the base directory it is given. One copy
-    /// each, agreed on by both sides. The ledger and the resume data sit beside the files
-    /// wherever the entry lives.
+    /// The entries kept somewhere other than at `root/<id>`, by id. Two: the CTC spotter, kept at
+    /// `CtcModels.defaultCacheDirectory` (`VocabularyBoostingSession` reads its tokenizer from
+    /// the directory the models were loaded from, or from there when that is unknown, so the one
+    /// home agrees with both); and the voice activity detector, because the library that reads it
+    /// reads one path and no other: `VadManager` reads from `<base>/Models/silero-vad` (`Repo.vad.folderName`, with `-coreml`
+    /// dropped), so under its id it is present and never found. One copy each, agreed on by both sides. The ledger and the resume data sit beside
+    /// the files wherever the entry lives.
     let homes: [String: URL]
 
     init(root: URL, homes: [String: URL] = [:]) {
@@ -135,27 +142,28 @@ struct ModelStore: Sendable {
     }
 
     static func standard() -> ModelStore {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        standard(support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
+    }
+
+    /// The app's store under a support directory, with every home it keeps (the spotter's is
+    /// FluidAudio's own, outside it), and a copy kept under an id moved to that id's home.
+    static func standard(support: URL) -> ModelStore {
         var homes: [String: URL] = [:]
         #if canImport(FluidAudio)
         homes[ModelManifest.ctc] = CtcModels.defaultCacheDirectory(for: .ctc110m)
-        homes[ModelManifest.pocket] = Self.pocketHome(under: support)
+        homes[ModelManifest.vad] = Self.vadHome(under: support)
         #endif
         let store = ModelStore(root: support.appendingPathComponent("Models", isDirectory: true), homes: homes)
         store.rehome()
         return store
     }
 
-    /// The base directory `PocketTtsManager` is handed. It appends `Models/pocket-tts` to reach
-    /// the repository root, which is `pocketHome(under:)` — so the manifest's repository-relative
-    /// paths land exactly where the loader looks and the pack is spelt once.
-    var pocketBase: URL { root.deletingLastPathComponent() }
-
     #if canImport(FluidAudio)
-    /// Where the voice's pack lives under a base directory, in FluidAudio's own terms.
-    static func pocketHome(under base: URL) -> URL {
-        base.appendingPathComponent(PocketTtsConstants.defaultModelsSubdirectory, isDirectory: true)
-            .appendingPathComponent(Repo.pocketTts.folderName, isDirectory: true)
+    /// Where the voice activity detector lives under a base directory, in FluidAudio's own
+    /// terms: `VadManager(modelDirectory: base)` reads `<base>/Models/<Repo.vad.folderName>`.
+    static func vadHome(under base: URL) -> URL {
+        base.appendingPathComponent("Models", isDirectory: true)
+            .appendingPathComponent(Repo.vad.folderName, isDirectory: true)
     }
     #endif
 
@@ -215,7 +223,9 @@ struct ModelStore: Sendable {
     }
 
     /// A downloaded file, checked against the manifest and moved into place, or refused and
-    /// deleted. The temporary file is consumed either way.
+    /// deleted. The temporary file is consumed either way. The ledger lets go of the path before
+    /// its bytes change and names the new digest once they have, so a process killed between the
+    /// two leaves a file to fetch again and never a digest vouching for another file's bytes.
     func admit(_ temp: URL, as file: ModelManifest.File, of model: ModelManifest.Model) throws {
         defer { try? FileManager.default.removeItem(at: temp) }
         guard let got = size(at: temp), got == file.size else {
@@ -223,16 +233,30 @@ struct ModelStore: Sendable {
         }
         guard try Self.sha256(of: temp) == file.sha256 else { throw ModelStoreError.wrongDigest(file.path) }
         let destination = location(of: file, in: model)
+        var ledger = ledger(for: model)
+        if ledger.removeValue(forKey: file.path) != nil { try write(ledger, for: model) }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.moveItem(at: temp, to: destination)
+        #if DEBUG
+        try Self.placed?()
+        #endif
         try? FileManager.default.removeItem(at: resumeData(for: file, in: model))
-        var ledger = ledger(for: model)
         ledger[file.path] = file.sha256
+        try write(ledger, for: model)
+    }
+
+    private func write(_ ledger: [String: String], for model: ModelManifest.Model) throws {
         try JSONEncoder().encode(ledger).write(to: ledgerURL(for: model), options: .atomic)
     }
+
+    #if DEBUG
+    /// Called by `admit` with the file in place and the ledger not yet written, for the suite to
+    /// end it there as a kill would.
+    nonisolated(unsafe) static var placed: (@Sendable () throws -> Void)?
+    #endif
 
     /// The digest of a file, read in pieces: a weight file is half a gigabyte.
     static func sha256(of url: URL) throws -> String {
@@ -276,8 +300,8 @@ final class ModelDownloads {
     /// Nil when the bundle has no readable manifest, in which case every model is `failed`.
     let manifest: ModelManifest?
     private let trouble: String?
-    private let session: URLSession
-    private let relay: SessionRelay
+    let session: URLSession
+    let relay: SessionRelay
     /// The models on disk in full.
     private(set) var present: Set<String> = []
     /// Bytes verified per model, kept here so a status line does not read the ledger.
@@ -292,9 +316,24 @@ final class ModelDownloads {
     /// alone (a debug build given its models on the command line asks for none).
     private var wanted: Set<String> = []
     private var reconciling = false
+    /// The models whose first byte this process has marked (`download.firstByte`).
+    private var flowed: Set<String> = []
+    /// Whether a `start` asked for a fresh attempt at what failed since the last pass ran.
+    private var retrying = false
     /// What iOS gave `handleEventsForBackgroundURLSession`, called once the session has
     /// delivered the events it woke the app for.
     var completion: (() -> Void)?
+    /// Judges each task's rate and says which to cancel and when to make its replacement
+    /// (`DownloadWatchdog`). Fed from `.progress`, ticked while it is active and the app is.
+    let watchdog = DownloadWatchdog()
+    private let clock = ContinuousClock()
+    private var ticking = false
+    /// Counts every move in or out of the foreground, so a probe's answer is applied only for
+    /// the return that asked for it (`probed`).
+    private(set) var lifecycle = 0
+    /// The keys whose task this process made and has not seen the end of: a `reconcile` whose
+    /// snapshot of the session's tasks was taken before one was made leaves it alone.
+    private(set) var live: Set<String> = []
 
     /// The session's configuration: background, so the transfer outlives the process; nothing
     /// expensive or constrained, so the person's data settings decide; waiting for connectivity
@@ -309,7 +348,14 @@ final class ModelDownloads {
         return configuration
     }
 
-    private init(store: ModelStore = .standard(), manifest: Result<ModelManifest, Error> = Result { try ModelManifest.bundled() }) {
+    private convenience init() {
+        self.init(store: .standard(), manifest: Result { try ModelManifest.bundled() }, configuration: Self.configuration())
+    }
+
+    /// The app's is `shared`, over the background session; a test's is over an ephemeral one
+    /// whose protocol never answers, so nothing it makes reaches the network or completes.
+    init(store: ModelStore, manifest: Result<ModelManifest, Error>, configuration: URLSessionConfiguration,
+         defaults: UserDefaults = .standard) {
         self.store = store
         switch manifest {
         case .success(let m):
@@ -319,9 +365,17 @@ final class ModelDownloads {
             self.manifest = nil
             trouble = error.localizedDescription
         }
-        relay = SessionRelay(store: store, manifest: self.manifest)
-        session = URLSession(configuration: Self.configuration(), delegate: relay, delegateQueue: nil)
+        relay = SessionRelay(store: store, manifest: self.manifest, defaults: defaults)
+        session = URLSession(configuration: configuration, delegate: relay, delegateQueue: nil)
         relay.events = { [weak self] event in Task { @MainActor in self?.handle(event) } }
+        // A background session carries on while the app is suspended and no progress reaches
+        // the process meanwhile, so what was sampled before is no evidence now.
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resigned() }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.becameActive() }
+        }
         for model in self.manifest?.models ?? [] {
             done[model.id] = store.verifiedBytes(model)
             if store.isPresent(model) { present.insert(model.id) }
@@ -331,14 +385,22 @@ final class ModelDownloads {
     }
 
     /// Where a model's files are, for its loader. Throws for a name the manifest lacks.
+    /// Removes a model's folder from the store, and says whether it did: one whose home, or a
+    /// folder on the way to it, is a link (`ModelStore.reachedThroughLink`) is somewhere else's
+    /// folder, and is left where it is, as the sweep leaves it.
+    func remove(_ id: String) throws -> Bool {
+        guard let model = manifest?.model(id) else { throw ModelStoreError.unknownModel(id) }
+        guard !store.reachedThroughLink(model) else { return false }
+        let home = store.directory(for: model)
+        if FileManager.default.fileExists(atPath: home.path) { try FileManager.default.removeItem(at: home) }
+        present.remove(id)
+        return true
+    }
+
     func directory(for id: String) throws -> URL {
         guard let model = manifest?.model(id) else { throw ModelStoreError.unknownModel(id) }
         return store.directory(for: model)
     }
-
-    /// The base directory the voice's loader takes, which is not its model's directory: it
-    /// derives that itself.
-    var pocketBase: URL { store.pocketBase }
 
     /// Starts, or carries on, the download of the named models where they are not yet present.
     /// Idempotent and called on every foreground: tasks the session already holds (from before a
@@ -346,42 +408,190 @@ final class ModelDownloads {
     /// only the reconciliation runs, which is what a relaunch for a finished transfer needs.
     func start(_ ids: [String] = []) {
         wanted.formUnion(ids)
+        retrying = true
+        reconcile()
+    }
+
+    /// One pass over the session's tasks and the wanted models. Every pass reads `wanted`,
+    /// `present` and `failures` as they stand when it enqueues, on the main actor, so a `start`
+    /// or an arrival during a pass is in it.
+    private func reconcile() {
         guard let manifest, !reconciling else { return }
         reconciling = true
         session.getAllTasks { tasks in
             let running = Set(tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap(\.taskDescription))
             Task { @MainActor in
-                self.enqueue(manifest, excluding: running)
+                let retry = self.retrying
+                self.retrying = false
+                self.enqueue(manifest, excluding: running, retry: retry)
                 self.reconciling = false
             }
         }
     }
 
-    private func enqueue(_ manifest: ModelManifest, excluding running: Set<String>) {
-        for model in manifest.models where wanted.contains(model.id) && !present.contains(model.id) {
+    /// The manifest's models one pass enqueues, in its order: wanted, not on the phone, and, for
+    /// one that failed, only on a pass that retries.
+    nonisolated static func plan(_ models: [String], wanted: Set<String>, present: Set<String>,
+                                 failed: Set<String>, retry: Bool) -> [String] {
+        models.filter { wanted.contains($0) && !present.contains($0) && (retry || !failed.contains($0)) }
+    }
+
+    /// Whether any of these models' downloads has failed since it was last tried.
+    func failed(_ ids: [String]) -> Bool { ids.contains { failures[$0] != nil } }
+
+    func enqueue(_ manifest: ModelManifest, excluding running: Set<String>, retry: Bool) {
+        let due = Set(Self.plan(manifest.models.map(\.id), wanted: wanted, present: present,
+                                failed: Set(failures.keys), retry: retry))
+        for model in manifest.models where due.contains(model.id) {
             failures[model.id] = nil
-            for file in store.unverified(model) {
+            let unverified = store.unverified(model)
+            var made = 0, resumed = 0, carried = 0
+            defer {
+                if made > 0 || carried > 0 {
+                    Perf.mark("download.begin \(model.id) files=\(made) resumed=\(resumed) running=\(carried) bytes=\(unverified.reduce(0) { $0 + $1.size })")
+                }
+            }
+            for file in unverified {
                 let key = Self.key(model, file)
                 if running.contains(key) {
                     // The session's own, from before a relaunch: counted as in flight until it
                     // reports, so the status line does not read "not downloaded" meanwhile.
                     inFlight[key] = inFlight[key] ?? 0
+                    carried += 1
                     continue
                 }
-                guard !verifying.contains(key) else { continue }
-                let task: URLSessionDownloadTask
-                let resume = store.resumeData(for: file, in: model)
-                if let data = try? Data(contentsOf: resume) {
-                    task = session.downloadTask(withResumeData: data)
-                    try? FileManager.default.removeItem(at: resume)
-                } else {
-                    task = session.downloadTask(with: model.url(for: file))
-                }
-                task.taskDescription = key
+                // A key between the watchdog's cancel and its replacement: the session reads
+                // the cancelling task as neither running nor suspended, and a second task for
+                // the file would fetch it twice.
+                guard !verifying.contains(key), !watchdog.restarting(key), !live.contains(key) else { continue }
+                let (task, fromResume) = makeTask(model, file)
+                if fromResume { resumed += 1 }
                 inFlight[key] = inFlight[key] ?? 0
+                live.insert(key)
+                made += 1
                 task.resume()
             }
         }
+    }
+
+    /// One task for a file, under its key: from the file's resume data where the last task left
+    /// any, consumed, and from its URL otherwise. Not resumed.
+    private func makeTask(_ model: ModelManifest.Model, _ file: ModelManifest.File) -> (URLSessionDownloadTask, fromResume: Bool) {
+        let task: URLSessionDownloadTask
+        let resume = store.resumeData(for: file, in: model)
+        let fromResume: Bool
+        if let data = try? Data(contentsOf: resume) {
+            task = session.downloadTask(withResumeData: data)
+            try? FileManager.default.removeItem(at: resume)
+            fromResume = true
+        } else {
+            task = session.downloadTask(with: model.url(for: file))
+            fromResume = false
+        }
+        task.taskDescription = Self.key(model, file)
+        relay.made(Self.key(model, file), fromResume: fromResume)
+        return (task, fromResume)
+    }
+
+    /// The watchdog's loop: every `DownloadWatchdog.tick` while it has something to judge and the
+    /// app is in front, the slow tasks are cancelled and the replacements due are made. One loop
+    /// at a time; it ends when either condition does, and the next `.progress` or foreground
+    /// starts it again.
+    private func startTicking() {
+        guard !ticking, UIApplication.shared.applicationState == .active, watchdog.active else { return }
+        ticking = true
+        Task { @MainActor [weak self] in
+            defer { self?.ticking = false }
+            while let self, self.watchdog.active, UIApplication.shared.applicationState == .active {
+                try? await self.clock.sleep(for: DownloadWatchdog.tick)
+                // The app may have resigned in the sleep: a tick after that would judge what
+                // was sampled before, which the probe on return is for.
+                guard UIApplication.shared.applicationState == .active else { break }
+                self.tick()
+            }
+        }
+    }
+
+    func tick() {
+        let now = clock.now
+        for cancel in watchdog.decisions(at: now) { self.cancel(cancel) }
+        for key in watchdog.restartsDue(at: now) { restart(key) }
+    }
+
+    /// The app is leaving the foreground: the watchdog keeps the bytes each task is at, to judge
+    /// the time away as one span on return.
+    private func resigned() {
+        lifecycle += 1
+        watchdog.resigned(at: clock.now)
+    }
+
+    /// The app is in front again: the bytes the session says each task is at now, against those
+    /// kept at resign, and a crawl that ran the whole time away is cancelled at once rather than
+    /// a window from now. A key the session no longer has a task for is not in the probe.
+    private func becameActive() {
+        lifecycle += 1
+        let asked = lifecycle
+        watchdog.asking()
+        session.getAllTasks { [weak self] tasks in
+            var bytes: [String: Int64] = [:]
+            for task in tasks {
+                if let key = task.taskDescription, task.state == .running || task.state == .suspended {
+                    bytes[key] = task.countOfBytesReceived
+                }
+            }
+            let received = bytes
+            Task { @MainActor in
+                guard let self else { return }
+                self.probed(received, asked: asked, active: UIApplication.shared.applicationState == .active)
+            }
+        }
+    }
+
+    /// The probe's answer, applied only while the return that asked for it is the latest move
+    /// in or out of the foreground and the app is still in front: a probe that lands after the
+    /// app resigned again would clear that resign's baseline and judge while away.
+    func probed(_ received: [String: Int64], asked: Int, active: Bool) {
+        guard asked == lifecycle, active else { return }
+        for cancel in watchdog.probe(received, at: clock.now) { self.cancel(cancel) }
+        startTicking()
+    }
+
+    /// Cancels a slow task with its resume data, through the relay so its completion is a
+    /// restart and not a failure. A task the session no longer holds is forgotten instead.
+    private func cancel(_ cancel: DownloadWatchdog.Cancel) {
+        guard let (model, file) = parse(cancel.key) else { return }
+        let key = cancel.key
+        session.getAllTasks { [relay] tasks in
+            if let task = tasks.first(where: { $0.taskDescription == key }) as? URLSessionDownloadTask {
+                // Marked once the task is in hand, so every `download.slow` has its restart.
+                Perf.mark(DownloadWatchdog.slowMark(id: model.id, path: file.path, rate: cancel.rate, attempt: cancel.attempt))
+                relay.cancelForRestart(task, key: key)
+            } else {
+                Task { @MainActor in self.watchdog.forget(key) }
+            }
+        }
+    }
+
+    /// The replacement for a cancelled task, from the resume data its cancel wrote, under the same
+    /// key, with the bytes it was at when cancelled. Nothing for a file since verified or
+    /// forgotten, or of a model nothing fetches (`ModelManifest.fetchedByNobody`: a v2 task an
+    /// earlier build left in the session), which is let go rather than made again.
+    private func restart(_ key: String) {
+        guard let (model, file) = parse(key), inFlight[key] != nil, !verifying.contains(key),
+              !present.contains(model.id) else { return }
+        guard !ModelManifest.fetchedByNobody.contains(model.id) else { inFlight[key] = nil; return }
+        let (task, fromResume) = makeTask(model, file)
+        Perf.mark(DownloadWatchdog.restartedMark(id: model.id, path: file.path, at: inFlight[key] ?? 0, resumed: fromResume))
+        watchdog.restarted(key, resumed: fromResume)
+        live.insert(key)
+        task.resume()
+    }
+
+    /// The model and the file a key names, or nil for one the manifest does not.
+    private func parse(_ key: String) -> (ModelManifest.Model, ModelManifest.File)? {
+        guard let bar = key.firstIndex(of: "|"), let model = manifest?.model(String(key[..<bar])),
+              let file = model.files.first(where: { $0.path == String(key[key.index(after: bar)...]) }) else { return nil }
+        return (model, file)
     }
 
     func status(for id: String) -> Status {
@@ -499,21 +709,57 @@ final class ModelDownloads {
         "\(model.id)|\(file.path)"
     }
 
-    private func handle(_ event: SessionRelay.Event) {
+    func handle(_ event: SessionRelay.Event) {
         switch event {
         case .waiting(let key):
             waiting.insert(key)
         case .progress(let key, let bytes):
             waiting.remove(key)
             inFlight[key] = bytes
+            let id = String(key.prefix(while: { $0 != "|" }))
+            if flowed.insert(id).inserted { Perf.mark("download.firstByte \(id)") }
+            watchdog.observe(key, bytes: bytes, at: clock.now)
+            startTicking()
+        case .restarting(let key):
+            // The watchdog's cancel is complete and its resume data, if any, is on disk: the
+            // key stays in flight, with its bytes as last reported, until the replacement is
+            // made on a tick after this attempt's backoff. Not a failure anywhere. A key that has
+            // since gone to verifying or out of flight gets no replacement.
+            live.remove(key)
+            guard !verifying.contains(key), inFlight[key] != nil else { watchdog.forget(key); break }
+            watchdog.cancelled(key, at: clock.now)
+            startTicking()
+        case .resumed(let key, let offset):
+            if let (model, file) = parse(key) { Perf.mark(DownloadWatchdog.resumedMark(id: model.id, path: file.path, from: offset)) }
+            // A server that answers the resume with the whole file (200, the range ignored)
+            // gives an offset of 0: the task carries on from nothing, and nothing cancels it
+            // again, since its next replacement would start from nothing too.
+            if offset == 0 { watchdog.restarted(key, resumed: false) }
+        case .staleResume(let key):
+            // A task made from resume data the server no longer honours (the Hub's signed URLs
+            // expire): the data is gone with it, and the file is fetched from its URL afresh.
+            live.remove(key)
+            watchdog.forget(key)
+            guard let (model, file) = parse(key), !present.contains(model.id) else { break }
+            guard !ModelManifest.fetchedByNobody.contains(model.id) else { inFlight[key] = nil; break }
+            let (task, fromResume) = makeTask(model, file)
+            Perf.mark(DownloadWatchdog.restartedMark(id: model.id, path: file.path, at: 0, resumed: fromResume))
+            watchdog.restarted(key, resumed: fromResume)
+            inFlight[key] = 0
+            live.insert(key)
+            task.resume()
         case .verifying(let key):
             waiting.remove(key)
             inFlight[key] = nil
             verifying.insert(key)
+            live.remove(key)
+            watchdog.forget(key)
         case .verified(let id, let path, let size):
             verifying.remove("\(id)|\(path)")
+            watchdog.forget("\(id)|\(path)")
             done[id, default: 0] += size
             if let model = manifest?.model(id), store.isPresent(model) {
+                Perf.mark("download.present \(id)")
                 present.insert(id)
                 if let manifest { store.sweep(manifest) }
                 waiters.present(present).forEach { $0(.success(())) }
@@ -522,8 +768,11 @@ final class ModelDownloads {
             verifying.remove(key)
             waiting.remove(key)
             inFlight[key] = nil
+            live.remove(key)
+            watchdog.forget(key)
             let id = String(key.prefix(while: { $0 != "|" }))
             failures[id] = why
+            Perf.mark("download.failed \(id)")
             let failure = ModelDownloadFailure(id: id, why: why)
             waiters.failed(id).forEach { $0(.failure(failure)) }
         case .finished:
@@ -575,28 +824,80 @@ struct ModelWaiters {
 /// The session's delegate, off the main actor: the callbacks arrive on the session's own queue,
 /// and the one that hands over a finished file has to deal with it before returning. It verifies
 /// and admits the file there and then, and reports everything else to `ModelDownloads` as events.
-private final class SessionRelay: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    enum Event: Sendable {
+/// Internal rather than private for its tests: the restart's two callbacks, a stale status, and
+/// the resumed mark across a relaunch.
+final class SessionRelay: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    enum Event: Sendable, Equatable {
         case waiting(String)
         case progress(String, Int64)
         case verifying(String)
         case verified(id: String, path: String, size: Int64)
         case failed(String, String)
+        /// The watchdog's cancel of this key is complete and its resume data, if any, is on disk.
+        case restarting(String)
+        /// A task made from resume data picked up at this offset.
+        case resumed(String, Int64)
+        /// A task made from resume data answered with a status that says the data is stale.
+        case staleResume(String)
         case finished
     }
+
+    /// How a task is cancelled for a restart: `cancel(byProducingResumeData:)`, or a test's stand-in
+    /// that drives the handler itself.
+    typealias Cancel = @Sendable (URLSessionDownloadTask, @escaping @Sendable (Data?) -> Void) -> Void
 
     private let store: ModelStore
     private let manifest: ModelManifest?
     private let lock = NSLock()
     private var sink: (@Sendable (Event) -> Void)?
+    /// The tasks the watchdog has cancelled, by the session's own identifier, with which of the
+    /// two callbacks a cancel brings has come: the cancel's handler and the task's completion.
+    /// The completion is a restart, not a failure, and `.restarting` is said once both have
+    /// come, so whatever resume data either carried is on disk first. A task that finished as it
+    /// was cancelled is taken out at its finish, and its handler then writes nothing and says nothing.
+    private var restarting: [Int: Restart] = [:]
+    private struct Restart {
+        let key: String
+        var handled = false
+        var completed = false
+    }
+    /// The keys whose task was made from resume data, kept in `defaults` so a relaunch the
+    /// session wakes for still knows: a status from such a task that says the data is stale
+    /// (the server will not serve the range) is a fresh fetch, not a failure. A key has one task
+    /// at a time, and each task made for it sets or clears the mark (`made(_:fromResume:)`).
+    private let defaults: UserDefaults
+    nonisolated static let resumedKeys = "topo.models.resumedKeys"
+    private let cancel: Cancel
     /// Events from before the sink was set: the session can deliver a relaunch's events the
     /// moment it exists, and the one that calls the system's completion handler must not be
     /// lost to that gap.
     private var pending: [Event] = []
 
-    init(store: ModelStore, manifest: ModelManifest?) {
+    init(store: ModelStore, manifest: ModelManifest?, defaults: UserDefaults = .standard,
+         cancel: @escaping Cancel = { task, handler in task.cancel(byProducingResumeData: handler) }) {
         self.store = store
         self.manifest = manifest
+        self.defaults = defaults
+        self.cancel = cancel
+    }
+
+    /// The statuses a resumed task gets when its resume data is no longer honoured: forbidden
+    /// (a signed URL expired), precondition failed and range not satisfiable.
+    nonisolated static let staleResumeStatuses: Set<Int> = [403, 412, 416]
+
+    /// A task made for `key`, from resume data or not: a stale status from one made from resume
+    /// data is a fresh fetch (`staleResumeStatuses`).
+    func made(_ key: String, fromResume: Bool) {
+        lock.withLock {
+            var keys = Set(defaults.stringArray(forKey: Self.resumedKeys) ?? [])
+            if fromResume { keys.insert(key) } else { keys.remove(key) }
+            defaults.set(keys.sorted(), forKey: Self.resumedKeys)
+        }
+    }
+
+    /// Whether the task last made for `key` was made from resume data.
+    func madeFromResume(_ key: String) -> Bool {
+        lock.withLock { (defaults.stringArray(forKey: Self.resumedKeys) ?? []).contains(key) }
     }
 
     var events: (@Sendable (Event) -> Void)? {
@@ -628,18 +929,29 @@ private final class SessionRelay: NSObject, URLSessionDownloadDelegate, @uncheck
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // Finished, cancelled or not: its completion is nobody's restart now.
+        _ = lock.withLock { restarting.removeValue(forKey: downloadTask.taskIdentifier) }
         guard let (key, model, file) = lookup(downloadTask) else {
             try? FileManager.default.removeItem(at: location)
             return
         }
         if let status = (downloadTask.response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
             try? FileManager.default.removeItem(at: location)
-            report(.failed(key, ModelStoreError.badStatus(file.path, status).localizedDescription))
+            if Self.staleResumeStatuses.contains(status), madeFromResume(key) {
+                report(.staleResume(key))
+            } else {
+                report(.failed(key, ModelStoreError.badStatus(file.path, status).localizedDescription))
+            }
             return
         }
         report(.verifying(key))
         do {
+            let began = ContinuousClock.now
             try store.admit(location, as: file, of: model)
+            // The digest and the move, on this session's one delegate queue: every other file's
+            // arrival waits behind it.
+            let took = ContinuousClock.now - began
+            Perf.mark("download.verified \(model.id) bytes=\(file.size) ms=\(took.components.seconds * 1000 + took.components.attoseconds / 1_000_000_000_000_000)")
             report(.verified(id: model.id, path: file.path, size: file.size))
         } catch {
             report(.failed(key, error.localizedDescription))
@@ -652,14 +964,71 @@ private final class SessionRelay: NSObject, URLSessionDownloadDelegate, @uncheck
         report(.progress(key, totalBytesWritten))
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error, let (key, model, file) = lookup(task) else { return }
-        // What the server lets the next task pick up from, kept for the next `start`.
-        if let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
-            let resume = store.resumeData(for: file, in: model)
-            try? FileManager.default.createDirectory(at: resume.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: resume, options: .atomic)
+    /// Cancels a slow task for the watchdog, with whatever resume data the server lets the next
+    /// task pick up from. The task is marked first, so the completion the cancel brings is not a
+    /// failure. The cancel's handler and the completion each write the resume data they carry,
+    /// and whichever comes second reports `.restarting`, so the replacement is made only once
+    /// both are in. A task that finished as it was cancelled is unmarked at its finish, and its
+    /// handler writes nothing beside the verified file and reports nothing.
+    func cancelForRestart(_ task: URLSessionDownloadTask, key: String) {
+        let id = task.taskIdentifier
+        lock.withLock { restarting[id] = Restart(key: key) }
+        let found = lookup(task)
+        cancel(task) { [self] data in
+            // Under the lock, so a task whose finish has landed gets no resume data written
+            // beside its verified file.
+            let done: Bool = lock.withLock {
+                guard var restart = restarting[id] else { return false }
+                if let data, let (_, model, file) = found { write(data, for: file, in: model) }
+                restart.handled = true
+                if restart.completed { restarting[id] = nil; return true }
+                restarting[id] = restart
+                return false
+            }
+            if done { report(.restarting(key)) }
         }
+    }
+
+    /// Whether this task's cancel for a restart has not yet had both its callbacks. For the
+    /// test of that branch.
+    func isRestarting(_ task: URLSessionTask) -> Bool { lock.withLock { restarting[task.taskIdentifier] != nil } }
+
+    private func write(_ data: Data, for file: ModelManifest.File, in model: ModelManifest.Model) {
+        let resume = store.resumeData(for: file, in: model)
+        try? FileManager.default.createDirectory(at: resume.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: resume, options: .atomic)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didResumeAtOffset fileOffset: Int64, expectedTotalBytes: Int64) {
+        guard let key = downloadTask.taskDescription else { return }
+        report(.resumed(key, fileOffset))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let id = task.taskIdentifier
+        let cancelledForRestart = lock.withLock { restarting[id] != nil }
+        // What the server lets the next task pick up from, kept for the next task: the cancel's
+        // own handler writes it too, but an error that landed inside the cancel's window
+        // carries it here alone. Written before the restart is said.
+        if let error, let (_, model, file) = lookup(task),
+           let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+            write(data, for: file, in: model)
+        }
+        if cancelledForRestart {
+            // The watchdog's own cancel, with or without an error (a task whose finish never
+            // came completes too): whichever of this and the handler comes second says
+            // `.restarting`.
+            let done: (Bool, String?) = lock.withLock {
+                guard var restart = restarting[id] else { return (false, nil) }
+                restart.completed = true
+                if restart.handled { restarting[id] = nil; return (true, restart.key) }
+                restarting[id] = restart
+                return (false, nil)
+            }
+            if done.0, let key = done.1 { report(.restarting(key)) }
+            return
+        }
+        guard let error, let (key, _, _) = lookup(task) else { return }
         report(.failed(key, error.localizedDescription))
     }
 

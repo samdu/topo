@@ -28,12 +28,17 @@ final class WidgetCueTests: XCTestCase {
     private var store: SurfaceStore { SurfaceStore(folder: folder) }
     /// The slots whose record a drain owed a save.
     private var owedSaves: [String] = []
+    /// The addresses a `topo://open?…` URL had opened.
+    private var opened: [String] = []
+    /// How often the widgets were asked to be drawn again.
+    private var reloads = 0
 
     private func cues(_ harness: Harness) -> WidgetCues {
         let store = store
         return WidgetCues(harness: harness, store: { store },
-                          reloader: SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, schedule: { _, _ in }),
-                          changed: { [unowned self] in owedSaves.append($0) })
+                          reloader: SurfaceReloader(reloadKind: { [unowned self] _ in reloads += 1 }, reloadEverything: {}, schedule: { $1() }),
+                          changed: { [unowned self] slot, control in owedSaves.append("\(slot)/\(control)") },
+                          opener: { [unowned self] in opened.append($0.absoluteString) })
     }
 
     /// A cue on the slot's current revision.
@@ -192,6 +197,92 @@ final class WidgetCueTests: XCTestCase {
         XCTAssertEqual(harness.owed.map(\.text), ["widget _default: tapped ask"])
     }
 
+    private static let page = "https://example.com/dashboard"
+    /// A widget whose whole tap opens a page, with a link to another and controls that open none.
+    private static let dashboard = #"""
+    {"tap": {"kind": "url", "url": "https://example.com/dashboard"}, "families": {"systemMedium": {"kind": "vstack", "children": [
+      {"kind": "link", "id": "more", "label": "More", "action": {"kind": "url", "url": "https://example.com/more"}},
+      {"kind": "link", "id": "ask", "label": "Ask", "action": {"kind": "turn"}},
+      {"kind": "link", "id": "self", "label": "Self", "action": {"kind": "url", "url": "TOPO://open?slot=demo&control=self&revision=1"}}]}}}
+    """#
+
+    /// The whole widget's `tap` and a link open the address the slot's document holds, and send
+    /// nothing. What the widget hands on names the control and never the address.
+    func testAWholeTapAndALinkOpenTheDocumentsURL() async throws {
+        let harness = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(), ensureZone: { throw Unexpected() })
+        await harness.refresh()
+        let revision = try store.write(WidgetDocument.read(Self.dashboard).document, slot: "demo")
+        let surface = SurfaceProvider.surface(slot: "demo", family: .systemMedium, at: Date(), store: store)
+        guard case .drawn(_, let context, _, let tap?) = surface else { return XCTFail("drawn with no tap: \(surface)") }
+        let whole = try XCTUnwrap(WidgetURL.whole(tap, slot: context.slot, revision: context.revision))
+        XCTAssertEqual(whole.absoluteString, "topo://open?slot=demo&control=_tap&revision=\(revision)")
+        await cues(harness).open(whole)
+        await cues(harness).open(WidgetURL.opening(slot: "demo", control: "more", revision: revision))
+        XCTAssertEqual(opened, [Self.page, "https://example.com/more"])
+        XCTAssertEqual(harness.owed.count, 0)
+        XCTAssertEqual(store.cues(), [])
+        XCTAssertEqual(reloads, 0)
+    }
+
+    /// Each action the whole widget's `tap` can hold hands on its own URL, and no other has one.
+    func testTheWholeWidgetsURLIsItsActions() {
+        func whole(_ action: WidgetAction) -> String? { WidgetURL.whole(action, slot: "demo", revision: 4)?.absoluteString }
+        XCTAssertEqual(whole(.open), "topo://open")
+        XCTAssertEqual(whole(.turn(say: "hi")), "topo://cue?slot=demo&control=_tap&revision=4")
+        XCTAssertEqual(whole(.url(Self.page)), "topo://open?slot=demo&control=_tap&revision=4")
+        XCTAssertNil(whole(.run(["notify", "hi"])))
+        XCTAssertNil(whole(.request(.one(.init(method: "GET", url: Self.page)))))
+    }
+
+    /// A polled slot's drawing keeps the set document's tap, which is where the address is read.
+    func testAPolledSlotsWholeTapOpensTheSetDocumentsURL() async throws {
+        let harness = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(), ensureZone: { throw Unexpected() })
+        var set = WidgetDocument.read(Self.dashboard).document
+        set.revision = try store.write(set, slot: "demo")
+        let fetched = WidgetDocument.read(#"{"families": {"systemMedium": {"kind": "text", "text": "fetched"}}}"#, polled: true).document
+        let drawn = SurfaceProvider.drawing(fetched, over: set)
+        let whole = try XCTUnwrap(WidgetURL.whole(try XCTUnwrap(drawn.tap), slot: "demo", revision: drawn.revision))
+        await cues(harness).open(whole)
+        XCTAssertEqual(opened, [Self.page])
+    }
+
+    /// Any page can open a `topo://open?…` URL. One naming a revision the slot is not at, a control
+    /// that opens no URL or none at all, or a slot that is none opens nothing; an address of its own
+    /// is ignored, and one of Topo's own scheme, which could name itself for ever, is not followed.
+    func testAnOpenURLNamingNoURLOfTheDocumentOpensNothing() async throws {
+        let harness = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(), ensureZone: { throw Unexpected() })
+        await harness.refresh()
+        let revision = try store.write(WidgetDocument.read(Self.dashboard).document, slot: "demo")
+        for url in [
+            "topo://open", "topo://open?url=https://evil.example",
+            "topo://open?slot=demo&control=_tap&revision=\(revision + 1)",
+            "topo://open?slot=demo&control=nope&revision=\(revision)&url=https://evil.example",
+            "topo://open?slot=demo&control=ask&revision=\(revision)",
+            "topo://open?slot=demo&control=self&revision=\(revision)",
+            "topo://open?slot=other&control=_tap&revision=\(revision)",
+            "topo://open?slot=../../x&control=_tap&revision=0",
+            "topo://cue?slot=demo&control=_tap&revision=\(revision)",
+        ] {
+            await cues(harness).open(try XCTUnwrap(URL(string: url)))
+            XCTAssertEqual(opened, [], url)
+        }
+        XCTAssertEqual(harness.owed.count, 0)
+        XCTAssertEqual(store.cues(), [])
+
+        await cues(harness).open(try XCTUnwrap(URL(string: "topo://open?slot=demo&control=_tap&revision=\(revision)&url=https://evil.example")))
+        XCTAssertEqual(opened, [Self.page], "the URL's own address was opened")
+        let before = reloads
+        await cues(harness).open(WidgetURL.opening(slot: "demo", control: WidgetDocument.wholeTap, revision: revision - 1))
+        XCTAssertEqual(reloads, before + 1, "a stale widget was not drawn again")
+        // A widget still drawn after a sign-out opens nothing, nor does it in the next login.
+        try store.removeEverything()
+        let old = WidgetURL.opening(slot: "demo", control: WidgetDocument.wholeTap, revision: revision)
+        await cues(harness).open(old)
+        try store.write(WidgetDocument.read(Self.dashboard).document, slot: "demo")
+        await cues(harness).open(old)
+        XCTAssertEqual(opened, [Self.page], "an earlier login's URL was opened")
+    }
+
     /// A link's URL from an earlier login, opened signed out or after the next login's default is
     /// written, sends nothing: the store holds no document then, and no revision is given twice.
     func testACueFromAnEarlierLoginSendsNothing() async throws {
@@ -223,7 +314,7 @@ final class WidgetCueTests: XCTestCase {
         try store.appendCue(SurfaceStore.Cue(nonce: "T", slot: "demo", id: "fan", revision: revision, turningOn: true, time: Date()))
         await cues(harness).drain()
         XCTAssertEqual(harness.owed.map(\.text), ["widget demo: fan on"])
-        XCTAssertEqual(owedSaves, ["demo"], "the toggle's new state owed its record nothing")
+        XCTAssertEqual(owedSaves, ["demo/fan"], "the toggle's new state owed its record nothing")
     }
 
     /// A turn toggle's words are the opposite of its stored state, flipped as each cue is drained:
@@ -274,7 +365,7 @@ final class WidgetCueTests: XCTestCase {
 
     private func harness(_ database: any RecordDatabase, defaults: UserDefaults, transport: ScriptedTransport,
                          ensureZone: @escaping @Sendable () async throws -> Void = {}) -> Harness {
-        Harness(database: database, tokens: FixedToken(), device: phone, ensureZone: ensureZone,
+        Harness(database: database, device: phone, ensureZone: ensureZone,
                 defaults: defaults, brain: guestBrain(over: transport), leaseSleep: parked,
                 pause: { _ in throw CancellationError() })
     }
@@ -302,9 +393,6 @@ private func reply(_ text: String) -> String {
     #"{"id":"msg","type":"message","model":"claude-haiku-4-5","content":[{"type":"text","text":"\#(text)"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#
 }
 
-private struct FixedToken: TokenProvider {
-    func accessToken() async throws -> String { "tok" }
-}
 
 private struct Unexpected: Error {}
 

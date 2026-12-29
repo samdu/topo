@@ -3,7 +3,9 @@ name: Topo
 options:
   bundleIdPrefix: zone.hexagon.topo
   deploymentTarget:
-    iOS: "17.0"
+    # 26: the voice's model arrives as an Apple-hosted asset pack (Background Assets'
+    # `AssetPackManager`, Apps/Client/BundleStore.swift), which is iOS 26 and later.
+    iOS: "26.0"
     watchOS: "10.0"
     tvOS: "17.0"
     macOS: "14.0"
@@ -19,7 +21,15 @@ settings:
     CURRENT_PROJECT_VERSION: 1
     MARKETING_VERSION: 0.1
     GENERATE_INFOPLIST_FILE: true
-    INFOPLIST_KEY_CFBundleDisplayName: Topo
+    # Which Topo this is: the bundle IDs, the app groups, the keychain groups, the plist keys and
+    # the icon below are written in terms of these four, and Swift reads them back off the bundle
+    # (`TopoIdentity`). These are the released app's; Distribution/TopoTest.xcconfig is Topo Test's,
+    # which installs beside it (docs/install.md).
+    TOPO_ID: zone.hexagon.topo
+    TOPO_NAME: Topo
+    TOPO_SCHEME: topo
+    TOPO_ICON: AppIcon
+    INFOPLIST_KEY_CFBundleDisplayName: $(TOPO_NAME)
     ENABLE_USER_SCRIPT_SANDBOXING: true
 packages:
   TopoCore:
@@ -30,30 +40,51 @@ packages:
     path: Packages/TopoAuth
   TopoTurn:
     path: Packages/TopoTurn
+  # The mind on a Mac: the hub's native Claude Code and its answering loop (HubMind). The hub only.
+  TopoMind:
+    path: Packages/TopoMind
   # The guest: the iSH kernel and emulator of OpenMinis/ish-arm64 and the Swift over them. Its
   # framework is built by scripts/build-ish.sh, which has to have run before this project
   # resolves; the iOS app only.
   TopoUserland:
     path: Packages/TopoUserland
-  # The guest's two doors on the app's loopback: the relay Claude Code reaches api.anthropic.com
-  # through (plain HTTP in on 127.0.0.1, TLS out), and the tool service the guest's `topo` calls
-  # (TopoTools). The iOS app only.
+  # The guest's two doors on the app's loopback: the DNS forwarder its resolver asks, and the tool
+  # service the guest's `topo` calls (TopoTools), whose tool service and `topo secret` the hub
+  # serves its mind too.
   TopoProxy:
     path: Packages/TopoProxy
   # Topo the octopus, drawn in pixels from the agent's state, on the composer's glass. Sam's own
   # engine from samdu/experiments (topo-mascot-swift at 91139e8), unchanged. The iOS app only.
   TopoMascot:
     path: Packages/TopoMascot
-  # The phone's ear and its voice: NVIDIA Parakeet as CoreML with its CTC keyword spotter for
-  # the vocabulary rescoring (Apps/Client/Ear.swift), and Kyutai's Pocket TTS as CoreML
-  # (Apps/Client/Voice.swift). Pinned exactly: neither the vocabulary-boosting API the ear
-  # drives by hand (VocabularyBoostingSession) nor the per-stage compute units the voice sets
-  # (PocketTtsComputeUnits) is the version-stable part of the package, and a floating minor
-  # could move either. The iOS app only: nothing on the wrist or the television transcribes or
-  # speaks, and the models are the better part of a gigabyte.
+  # The phone's ear: NVIDIA Parakeet as CoreML with its CTC keyword spotter for the vocabulary
+  # rescoring (Apps/Client/Ear.swift), Silero's VAD and Smart Turn. Pinned exactly: the
+  # vocabulary-boosting API the ear drives by hand (VocabularyBoostingSession) is not the
+  # version-stable part of the package, and a floating minor could move it. The iOS app only:
+  # nothing on the wrist or the television transcribes, and the models are most of a gigabyte.
+  # The hub's updates (HubUpdates, docs/hub.md, *Updates*). The hub only.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: "2.11.1"
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
-    exactVersion: "0.17.7"
+    exactVersion: "0.18.8"
+    # The traits, named, so the set the ear is built with is the project's and not the package's
+    # default of the day. The default set at this pin less `TTS`: the voice is Phonon's
+    # (PhononTTS below), so FluidAudio's speech synthesis is left out of the build. Read again at
+    # every bump: a default trait a later version adds stays off until it is named here.
+    # Diarizer is nothing Topo calls, kept so the build is the package as released otherwise.
+    # Naming them does not cure a package state that last resolved another version or set:
+    # Xcode 27.2 carries that resolution's trait set into the next and refuses a named trait the
+    # old version did not declare, which is why the validation keeps its package state per pin
+    # (scripts/mac-suite.sh, build/packages) and why a build elsewhere that moves this pin or this
+    # set under a kept DerivedData wants its SourcePackages/workspace-state.json removed first.
+    traits: [NemoTextProcessing, Diarizer]
+  # The phone's voice: Gradium's Phonon on the Neural Engine (Apps/Client/Voice.swift), through
+  # Gradium's Swift package vendored at its tag with its compiled core fetched by
+  # scripts/fetch-phonon.sh, which has to have run before this project resolves. The iOS app only.
+  PhononTTS:
+    path: Packages/PhononTTS
 targets:
   Topo:
     type: application
@@ -77,6 +108,14 @@ targets:
       # The pinned file list the models are downloaded from; scripts/model-manifest.sh writes it.
       - path: Apps/Topo/Resources/models.json
         buildPhase: resources
+      # Smart Turn's mel filterbank (Apps/Client/SmartTurn.swift); scripts/smartturn-mel.py writes it.
+      - path: Apps/Topo/Resources/smartturn-mel.bin
+        buildPhase: resources
+      # The sounds played beside the voice: the spoken exchange's cues (`Earcons`, UI SFX's Zen
+      # sounds) and the keeper's (`KeeperSounds`); XcodeGen lands each at the bundle's root, which
+      # is where they are looked for.
+      - path: Apps/Topo/Resources/sounds
+        buildPhase: resources
       # The mark itself, read at launch rather than copied into Swift.
       - path: Design/topo-mark.svg
         buildPhase: resources
@@ -86,9 +125,14 @@ targets:
       # imported only behind DEBUG.
       - package: TopoCore
         product: TopoCoreTesting
+      - package: TopoCore
+        product: TopoIdentity
       - package: TopoAuth
       - package: TopoTurn
+      # The nudge to the hub that holds the lease (`HubNudge`), over the LAN.
+      - package: TopoLink
       - package: FluidAudio
+      - package: PhononTTS
       - package: TopoUserland
       - package: TopoProxy
       - package: TopoProxy
@@ -99,26 +143,56 @@ targets:
       # The screen share's broadcast extension, embedded in the app.
       - target: TopoBroadcast
       - target: TopoShare
+      # The Background Assets downloader that fetches the voice's asset pack, embedded in the app.
+      - target: TopoAssets
+      # The notices' buttons, set per notification on a press (`topo.notice`), embedded in the app.
+      - target: TopoNotice
+      # The watch app rides inside the phone's (`Topo.app/Watch/`), so every build of the phone
+      # app carries it and installing Topo on the phone offers it in the Watch app.
+      - target: TopoWatch
+        embed: true
+        copyFiles:
+          destination: productsDirectory
+          subpath: $(CONTENTS_FOLDER_PATH)/Watch
+    # The embed writes the voice's and the ear's bundles into the product's resources folder, a folder's files and
+    # not a declared output's own path, which the user-script sandbox cannot grant, so this target
+    # runs its scripts unsandboxed (ENABLE_USER_SCRIPT_SANDBOXING below); this is its only one.
+    postBuildScripts:
+      # The voice's and the ear's bundles in the app itself, for the builds the install page serves
+      # (`TOPO_EMBED_VOICES=YES`, which publish-topo.sh alone passes). Every other build removes
+      # any copy an earlier build left in the product, so an archive for the App Store never
+      # carries one; `scripts/check-built-assets.sh` reads the product either way.
+      - name: Embed the voice's and the ear's bundles (install-page builds)
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          "$SRCROOT/scripts/embed-bundles.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH" "${TOPO_EMBED_VOICES:-NO}"
     # Everything else in this target's Info.plist is generated from the INFOPLIST_KEY settings
     # below, which Xcode merges into this file. `UIBackgroundModes` is not one of the keys Xcode
     # generates — an `INFOPLIST_KEY_UIBackgroundModes` setting reaches the project and no built
     # app — and a background mode the product does not declare is a process iOS suspends, so it
     # is declared here, where it lands in the bundle. A silent push wakes the primary when a limb
-    # writes a turn (see TurnPush); `audio` is the reply to a spoken turn, heard behind the lock,
+    # writes a turn (see TurnPush) and when a `Surface` record is saved (SurfacePush), which
+    # the phone follows for every device's widgets; `fetch` is the background refresh that reads them
+    # too; `audio` is the reply to a spoken turn, heard behind the lock,
     # the process running while the play queue renders, which its keeper makes true from the
-    # release of the press (Apps/Client/Speaker.swift). Both modes and the push entitlement
-    # (`aps-environment`, in this target's own entitlements) are here for the answering loop and the
-    # voice: the watch and the TV never answer and never speak. The watch carries
-    # `remote-notification` and `aps-environment` for its own `Surface` push (below).
+    # release of the press (Apps/Client/Speaker.swift). There is no `voip`: Topo places no
+    # CallKit call, and `scripts/check-built-plist.sh` refuses a product that declares it. The
+    # modes and the push entitlement
+    # (`aps-environment`, in this target's own entitlements) are here for the answering loop, the
+    # widgets other devices write and the voice: the watch and the TV never answer and never speak. The watch carries `aps-environment`
+    # alone for its own `Surface` push (below): watchOS delivers a background push with no mode declared.
     info:
       path: Apps/Topo/Info.plist
       properties:
-        UIBackgroundModes: [remote-notification, audio]
+        UIBackgroundModes: [remote-notification, audio, fetch]
         # A turn sent in front asks for a continued-processing task under this prefix, which
         # keeps the app running behind another app until the turn ends (GuestLifecycle,
-        # Apps/Topo/ContinuedTurn.swift). Not a key Xcode generates, so it is here, and
+        # Apps/Topo/ContinuedTurn.swift). `zone.hexagon.topo.surfaces` is the background refresh
+        # that reads the person's widget slots behind Topo (Apps/Topo/PhoneSurfaces.swift), under the
+        # `fetch` mode above. Not a key Xcode generates, so it is here, and
         # `scripts/check-built-plist.sh` reads it off the product.
-        BGTaskSchedulerPermittedIdentifiers: [zone.hexagon.topo.turn.*]
+        BGTaskSchedulerPermittedIdentifiers: [$(TOPO_ID).turn.*, $(TOPO_ID).surfaces]
         # The memory is an Obsidian vault, and the folder it mirrors is `<Documents>/Vault` in
         # this container. These two keys are what put that folder in Files under On My iPhone ›
         # Topo and let an editor open it in place, which is how the person reads and writes the
@@ -131,14 +205,23 @@ targets:
         # and every TestFlight upload would carry the same build number (docs/testflight.md).
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Which Topo this is, which Swift reads (`TopoIdentity`) and `scripts/check-built-plist.sh`
+        # reads off every bundle that has code of Topo's.
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         # The commit this build's source is, which the About screen names as the corresponding
-        # source the GPL asks for; `scripts/archive-upload.sh` passes it, and it is empty elsewhere.
+        # source the GPL asks for; `scripts/archive-upload.sh` and the ota experiment's
+        # `publish-topo.sh` pass it, and it is empty in a build from Xcode. The channel is the
+        # pipeline that cut the build (`testflight`, `main`, `dev`), passed by the same two. Both
+        # reach the guest's environment (`BuildFacts`, docs/guest.md).
         TopoSourceCommit: $(TOPO_SOURCE_COMMIT)
+        TopoChannel: $(TOPO_CHANNEL)
         # `topo://open` and `topo://cue?…`, which the widgets open (Apps/Widgets/WidgetIntents.swift).
         # No setting generates this key, so it is here, and `scripts/check-built-plist.sh` reads it.
         CFBundleURLTypes:
-          - CFBundleURLName: zone.hexagon.topo
-            CFBundleURLSchemes: [topo]
+          - CFBundleURLName: $(TOPO_ID)
+            CFBundleURLSchemes: [$(TOPO_SCHEME)]
         # A control's `request` reaches any URL the mind names, plain `http` on the home network
         # included (Apps/Topo/ControlRequest.swift). No setting generates this key either.
         NSAppTransportSecurity:
@@ -147,15 +230,42 @@ targets:
         # says so in its answer), without the system's own sheet for choosing more put up at the
         # first read of each launch. No setting generates this key.
         PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
+        # The mind's Live Activities (`topo activity`, docs/widgets.md). Without the key
+        # `Activity.request` refuses every start; no setting generates it, and
+        # `scripts/check-built-plist.sh` reads it off the product.
+        NSSupportsLiveActivities: true
+        # `topo timer`'s alarms (docs/widgets.md, *Timers*). Without it AlarmKit schedules no alarm;
+        # no setting generates it (Xcode has no INFOPLIST_KEY_ for it), and
+        # `scripts/check-built-plist.sh` reads it off the product.
+        NSAlarmKitUsageDescription: Topo sounds a timer you ask it for when it reaches zero, even with the phone locked or on silent.
+        # The voice's model is an Apple-hosted Background Assets pack (`phonon-40m-en`, essential,
+        # docs/voice.md), fetched by TopoAssets into the app group these name. None is a key Xcode
+        # generates, and `scripts/check-built-plist.sh` reads all three off the product.
+        BAAppGroupID: group.$(TOPO_ID)
+        BAHasManagedAssetPacks: true
+        BAUsesAppleHosting: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID)
+        # The bundles' embed writes into the product's resources folder (postBuildScripts above).
+        ENABLE_USER_SCRIPT_SANDBOXING: false
+        # The main thread's stack an iPhone gives, on the simulator, which gives 8 MB unless told: a
+        # screen that runs it out crashes in every suite that opens the app and not first on a phone.
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "$(inherited) -Wl,-stack_size,0xfc000"
+        # A main executable alone takes that flag, so a debug build is one, with no dylib beside it.
+        # Xcode's canvas wants the dylib for its previews: take these two settings out of a local
+        # checkout to use it.
+        "ENABLE_DEBUG_DYLIB[sdk=iphonesimulator*]": false
         TOPO_SOURCE_COMMIT: ""
+        TOPO_CHANNEL: ""
+        # YES copies the voice's bundle (build/phonon, scripts/phonon-bundles.sh) and the ear's
+        # (build/ear, scripts/ear-bundle.sh) into the app.
+        TOPO_EMBED_VOICES: NO
         # The guest's TopoIsh.xcframework (scripts/build-ish.sh) has an arm64 simulator slice and
         # no x86_64 one, so a generic simulator build of this target is arm64 only.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: $(TOPO_ICON)
         CODE_SIGN_ENTITLEMENTS: Apps/TopoiOS.entitlements
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Topo listens when you press the microphone, so it can hear what you forgot.
         # The phone's own tools (`topo` in the guest): each asked for by the first call that needs it,
@@ -166,15 +276,17 @@ targets:
         INFOPLIST_KEY_NSContactsUsageDescription: Topo looks people up in your contacts when you ask about them.
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Topo checks where you are when you ask something that depends on it.
         INFOPLIST_KEY_NSHomeKitUsageDescription: Topo reads and controls your home's accessories when you ask it to.
+        INFOPLIST_KEY_NSCameraUsageDescription: Topo takes a photo with the camera when you choose Take a photo beside the microphone.
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Topo finds and looks at your photos when you ask it to, and saves a picture when you ask for one.
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Topo saves a picture to your photos when you ask it to.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Topo sends the requests your controls make to devices on your home network.
+        INFOPLIST_KEY_NSAppleMusicUsageDescription: Topo finds music, sees what is playing and plays it in the Music app when you ask it to.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Topo talks to your Mac on your home network, so its replies reach you as they are written, and sends the requests your controls make to devices there."
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
   # The mind's widgets on the home screen and the lock screen (docs/widgets.md): one kind that
-  # draws a slot's document out of the app group, and nothing else — no tool service, no guest,
-  # no network. Topo himself is drawn by the same engine the chat draws him with.
+  # draws a slot's document out of the app group, and fetches a polled slot's document — no tool
+  # service, no guest. Topo himself is drawn by the same engine the chat draws him with.
   TopoWidgets:
     type: app-extension
     platform: iOS
@@ -183,28 +295,71 @@ targets:
       - Apps/Shared/WidgetDocument.swift
       - Apps/Shared/ControlDocument.swift
       - Apps/Shared/WidgetNodeView.swift
+      # What a widget and an activity's regions are drawn inside, which the app compiles too.
+      - Apps/Shared/SurfacePresentation.swift
+      - Apps/Shared/ActivityPresentation.swift
+      # The Live Activity's document, its tracker and the views that draw them (docs/widgets.md).
+      - Apps/Shared/ActivityDocument.swift
+      - Apps/Shared/ProgressTracker.swift
+      - Apps/Shared/TrackerView.swift
+      # A timer's metadata, which the countdown is drawn from (docs/widgets.md, *Timers*).
+      - Apps/Shared/TopoAlarmMetadata.swift
       - Apps/Shared/SurfaceStore.swift
+      # A polled slot's fetch, made as WidgetKit asks for the slot's timeline (docs/widgets.md,
+      # *A slot that polls*).
+      - Apps/Shared/SlotPoll.swift
+      - Apps/Shared/URLFetch.swift
       - Apps/Shared/Theme.swift
       - Apps/Shared/OctopusMark.swift
       - path: Design/topo-mark.svg
         buildPhase: resources
     dependencies:
+      - package: TopoCore
+        product: TopoIdentity
       - package: TopoMascot
     info:
       path: Apps/Widgets/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: Apps/Widgets/TopoWidgets.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo]
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).widgets
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+  # The voice's downloader (docs/voice.md): Background Assets' own managed extension for the
+  # Apple-hosted pack, downloading what the pack's manifest says and nothing else. It holds the
+  # app group the app names in `BAAppGroupID`, and no code of Topo's.
+  TopoAssets:
+    type: extensionkit-extension
+    platform: iOS
+    sources:
+      - Apps/Assets
+    info:
+      path: Apps/Assets/Info.plist
+      properties:
+        CFBundleDisplayName: $(TOPO_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        EXAppExtensionAttributes:
+          EXExtensionPointIdentifier: com.apple.background-asset-downloader-extension
+    entitlements:
+      path: Apps/Assets/TopoAssets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).assets
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # Topo's screen share (docs/guest.md, `topo screen`): a ReplayKit broadcast upload extension the
@@ -218,12 +373,18 @@ targets:
       - Apps/Shared/ScreenStore.swift
       - Apps/Shared/ScreenSampler.swift
       - Apps/Shared/ScreenWatch.swift
+    dependencies:
+      - package: TopoCore
+        product: TopoIdentity
     info:
       path: Apps/Broadcast/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.broadcast-services-upload
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
@@ -231,10 +392,10 @@ targets:
     entitlements:
       path: Apps/Broadcast/TopoBroadcast.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo]
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.broadcast
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).broadcast
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # Topo in another app's share sheet (docs/harness.md, *The share sheet*): it keeps the one thing
@@ -248,12 +409,19 @@ targets:
       - Apps/Shared/ShareStore.swift
       - Apps/Shared/ShareIntake.swift
       - Apps/Shared/ShareSheetModel.swift
+      - Apps/Shared/ShareSheet.swift
+    dependencies:
+      - package: TopoCore
+        product: TopoIdentity
     info:
       path: Apps/Share/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -266,10 +434,46 @@ targets:
     entitlements:
       path: Apps/Share/TopoShare.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo]
+        com.apple.security.application-groups: [group.$(TOPO_ID)]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.share
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).share
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+  # A notice's buttons on the phone (docs/plans/notifications.md): a notification content
+  # extension for the one category, `topo.notice`, which sets each notification's buttons from its
+  # own payload and does nothing else. It implements no action handler, so a tap reaches the app;
+  # it holds no app group and reaches no network. The system shows the notification's own title
+  # and body below it, so its view is next to nothing.
+  TopoNotice:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Apps/Notice
+      - Apps/Shared/NoticeButtons.swift
+    # A content extension's context class is UserNotificationsUI's, and `import` alone does not
+    # link it: without it the extension is stopped as it starts (`scripts/check-built-plist.sh`).
+    dependencies:
+      - sdk: UserNotificationsUI.framework
+    info:
+      path: Apps/Notice/Info.plist
+      properties:
+        CFBundleDisplayName: $(TOPO_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.content-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NoticeViewController
+          NSExtensionAttributes:
+            UNNotificationExtensionCategory: topo.notice
+            UNNotificationExtensionInitialContentSizeRatio: 0.01
+            UNNotificationExtensionDefaultContentHidden: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).notice
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   TopoWatch:
@@ -292,32 +496,47 @@ targets:
       - path: Design/topo-mark.svg
         buildPhase: resources
     dependencies:
+      - package: TopoCore
+        product: TopoIdentity
       - package: TopoAuth
       - package: TopoCore
       # The complications and the Smart Stack's cards, embedded in the watch app.
       - target: TopoWatchWidgets
     # The rest is generated from the INFOPLIST_KEY settings below. The `Surface` push wakes the
-    # watch in the background to fetch the slots, which is a background mode no setting generates.
+    # watch with no background mode declared: `WKBackgroundModes` has no value for a push, and App
+    # Store Connect refuses an archive whose watch names `remote-notification` there (90362).
     info:
       path: Apps/TopoWatch/Info.plist
       properties:
-        WKBackgroundModes: [remote-notification]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         # `topo://open` and `topo://cue?…`, which a whole watch widget's `tap` opens; no setting
         # generates this key, and `scripts/check-built-plist.sh --watch` reads it.
         CFBundleURLTypes:
-          - CFBundleURLName: zone.hexagon.topo.watch
-            CFBundleURLSchemes: [topo]
+          - CFBundleURLName: $(TOPO_ID).watch
+            CFBundleURLSchemes: [$(TOPO_SCHEME)]
+        # The phone app this one is the companion of, which is what installs it from the phone;
+        # it still runs on its own, since it reads CloudKit itself and never asks the phone.
+        # Neither key is one Xcode generates from a setting, and `scripts/check-built-plist.sh`
+        # reads both off the phone's product.
+        WKCompanionAppBundleIdentifier: $(TOPO_ID)
+        WKRunsIndependentlyOfCompanionApp: true
+        # The name under the icon on the watch and in the Watch app, not the target's.
+        CFBundleDisplayName: $(TOPO_NAME)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.watch
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).watch
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: $(TOPO_ICON)
         # The container, the watch's own app group (app groups do not cross devices) and the push.
         CODE_SIGN_ENTITLEMENTS: Apps/TopoWatch.entitlements
-        INFOPLIST_KEY_WKWatchOnly: true
         INFOPLIST_KEY_WKApplication: true
+        # Embedded content: the archive carries it inside Topo.app, never beside it as a second
+        # product.
+        SKIP_INSTALL: YES
   # The watch's complications and Smart Stack cards (docs/widgets.md, The watch): the phone's
   # reader and view built for watchOS, drawing the watch's group and fetching nothing, with no
   # CloudKit entitlement at all. Topo is drawn as the mark, since the pixel engine is iOS only.
@@ -330,26 +549,33 @@ targets:
         excludes: [Info.plist, TopoWidgets.entitlements, TopoControls.swift]
       - Apps/Shared/WidgetDocument.swift
       - Apps/Shared/WidgetNodeView.swift
+      - Apps/Shared/SurfacePresentation.swift
       - Apps/Shared/SurfaceStore.swift
       - Apps/Shared/Theme.swift
       - Apps/Shared/OctopusMark.swift
       - path: Design/topo-mark.svg
         buildPhase: resources
+    dependencies:
+      - package: TopoCore
+        product: TopoIdentity
     info:
       path: Apps/TopoWatchWidgets/Info.plist
       properties:
-        CFBundleDisplayName: Topo
+        CFBundleDisplayName: $(TOPO_NAME)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TopoID: $(TOPO_ID)
+        TopoName: $(TOPO_NAME)
+        TopoScheme: $(TOPO_SCHEME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: Apps/TopoWatchWidgets/TopoWatchWidgets.entitlements
       properties:
-        com.apple.security.application-groups: [group.zone.hexagon.topo.watch]
+        com.apple.security.application-groups: [group.$(TOPO_ID).watch]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.watch.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPO_ID).watch.widgets
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: false
   # The watch's own logic — the slots' cache and fetch, the cue drain, the watch's default — and
   # the shared reader built for watchOS, against the in-memory database. Hosted by the watch app,
@@ -360,6 +586,7 @@ targets:
     sources:
       - Tests/Watch
       - Tests/Client/WidgetDocumentTests.swift
+      - Tests/Client/WidgetPrivacyDrawingTests.swift
     dependencies:
       - target: TopoWatch
       - package: TopoCore
@@ -400,6 +627,9 @@ targets:
       - Tests/Client
       - path: THIRD-PARTY
         buildPhase: resources
+      # The licence texts THIRD-PARTY's entries are compared with, copied from their sources.
+      - path: Tests/Fixtures/licences
+        buildPhase: resources
     # TopoCoreTesting comes from the host: the app links it, and a second link here makes it a
     # framework of its own carrying a second TopoCore, whose types the app's do not match.
     dependencies:
@@ -407,6 +637,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.tests
+        # Compiled against the host's module, which is arm64 only on a simulator (the Topo
+        # target's exclusion), so a generic simulator build of the bundle is arm64 only too.
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
   # The guest's suite: the rootfs pipeline, the kernel booted on Alpine's minirootfs
   # (TEST_RUNNER_TOPO_USERLAND_ROOTFS) with bash and its packages laid in
   # (TEST_RUNNER_TOPO_USERLAND_SHELL) and Claude Code mounted into it
@@ -429,8 +662,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.userlandtests
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-  # The memory brake on a stale sample, in a process of its own again: its feeds put the kernel in
-  # footprint mode for the life of the process, which a simulator's sampler cannot keep fresh.
+  # The memory brake on a stale sample, in a process of its own again: its feeds are
+  # stale or near the line, for every guest program in the process.
   TopoUserlandBrakeTests:
     type: bundle.unit-test
     platform: iOS
@@ -463,6 +696,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.uitests
+        # Made by XCTest before any test runs: the monitor that puts the simulator's account
+        # alert away (Tests/ClientUI/AccountAlert.swift).
+        INFOPLIST_KEY_NSPrincipalClass: TopoUITests.AccountAlert
   # The spoken turn end to end: a question looped into the microphone, heard by Parakeet, sent,
   # answered by Claude and read aloud. It needs a real setup token, an iCloud account on the
   # simulator and a loopback lane, which only buddybox has, so it is in its own scheme
@@ -481,6 +717,20 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.talktests
 
+  # Signs the simulator into its iCloud account, or signs it in again once the sign-in has
+  # lapsed, by driving Settings (`scripts/simulator-run.sh --sign-in`). It needs the account's
+  # password and a simulator nobody else is using, so it is in its own scheme and never in the
+  # Topo scheme's test action. It drives Settings and SpringBoard, and its leak check
+  # (`--leak-check`) Safari, and no app of Topo's, so it has no target app.
+  TopoSimulatorSignInTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests/SimulatorSignIn
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.simulatorsignin
+
   TopoHub:
     type: application
     platform: macOS
@@ -494,6 +744,15 @@ targets:
       # The mark itself, read at launch rather than copied into Swift.
       - path: Design/topo-mark.svg
         buildPhase: resources
+      # The launch agent SMAppService registers by name (HubKeeping), where it looks for it.
+      # The notices that travel with the binary, Sparkle's among them.
+      - path: THIRD-PARTY
+        buildPhase: resources
+      - path: Apps/TopoHubAgent/zone.hexagon.topo.hub.agent.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
     dependencies:
       - package: TopoAuth
       - package: TopoCore
@@ -501,6 +760,12 @@ targets:
       - package: TopoCore
         product: TopoCoreTesting
       - package: TopoLink
+      - package: TopoTurn
+      - package: TopoMind
+      # The tool service the mind's `topo` calls (HubTools).
+      - package: TopoProxy
+        product: TopoTools
+      - package: Sparkle
     # XcodeGen writes this file from these properties on every generate.
     entitlements:
       path: Apps/TopoHub/TopoHub.entitlements
@@ -508,16 +773,51 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.security.network.server: true
+        # EventKit's events, for the mind's `topo calendar` (HubTools): without it a hardened or
+        # sandboxed hub is refused at once, with no prompt. Reminders asks with no entitlement.
+        com.apple.security.personal-information.calendars: true
+        # Apple events, for the mind's `topo notes` (NotesTool): the Notes app is asked by a script
+        # `osascript` runs as the hub's child, and under the hardened runtime macOS refuses the
+        # event, with no prompt, to an app without this.
+        com.apple.security.automation.apple-events: true
         # The log's container and the board's: the hub reads both, and the
         # board is a container of its own because it is shared across the
         # household's Apple IDs and the log never is.
         com.apple.developer.icloud-container-identifiers: [iCloud.zone.hexagon.topo, iCloud.zone.hexagon.topo.board]
         com.apple.developer.icloud-services: [CloudKit]
+        # The hub's own group first, since the first is where an item naming none is kept; then
+        # the connections' group, which the phone's app names too, so a token connected on either
+        # syncs to the other through iCloud Keychain (KeychainConnectionStore.syncGroup).
+        keychain-access-groups: [$(AppIdentifierPrefix)zone.hexagon.topo.hub, $(AppIdentifierPrefix)zone.hexagon.topo.connections]
     info:
       path: Apps/TopoHub/Info.plist
       properties:
         LSUIElement: true
         CFBundleDisplayName: Topo Hub
+        # What macOS's prompt says at the mind's first `topo calendar` and `topo reminders`. A hub
+        # without them is ended at that call.
+        NSCalendarsFullAccessUsageDescription: Topo reads your calendar and adds events when you ask it to, and tells you what is new on it when you have it watch.
+        NSRemindersFullAccessUsageDescription: Topo reads and adds your reminders when you ask it to, and tells you what is new when you have it watch.
+        # What macOS's prompt says at the mind's first `topo notes`: without it the event to Notes
+        # is refused with no prompt.
+        NSAppleEventsUsageDescription: Topo reads your notes in the Notes app when you ask about them. It changes none.
+        # Never literals: Sparkle orders builds by CFBundleVersion, which scripts/hub-release.sh
+        # passes on the command line.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The hub's updates: the feed it asks and the key an update must be signed by, asked
+        # hourly and downloaded without asking. Both are empty but in a build scripts/hub-release.sh
+        # cuts, and a hub with no feed asks for no update (HubUpdates): a development-signed hub
+        # is never replaced by a release.
+        SUFeedURL: $(TOPO_UPDATE_FEED)
+        SUPublicEDKey: $(TOPO_UPDATE_KEY)
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: true
+        SUScheduledCheckInterval: 3600
+        # A polled Live Activity's source may be plain `http` on the home network, which the phone
+        # reads and the hub reads for it (Apps/Shared/ActivityWatcher.swift).
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         NSBonjourServices: [_topo._tcp]
         NSLocalNetworkUsageDescription: Topo Hub finds your other devices on this network and answers when they check it is here.
         ITSAppUsesNonExemptEncryption: false
@@ -525,6 +825,11 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.hub
         GENERATE_INFOPLIST_FILE: false
+        # The hub's alone, named by scripts/hub-release.sh: a profile set on the command line
+        # would be every target's, and a package's target takes none.
+        PROVISIONING_PROFILE_SPECIFIER: $(TOPO_HUB_PROFILE)
+        TOPO_UPDATE_FEED: ""
+        TOPO_UPDATE_KEY: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   Topo:
@@ -540,6 +845,15 @@ schemes:
     test:
       config: Debug
       targets: [TopoTalkTests]
+  TopoSimulatorSignIn:
+    build:
+      targets: { TopoSimulatorSignInTests: [test] }
+    test:
+      config: Debug
+      targets: [TopoSimulatorSignInTests]
+      # XCTest's own capture records the screen, on which a secure field shows each character
+      # it is given for a moment: the test keeps only the screenshots it takes itself, after.
+      captureScreenshotsAutomatically: false
   TopoWatch:
     build:
       targets: { TopoWatch: all, TopoWatchTests: [test] }

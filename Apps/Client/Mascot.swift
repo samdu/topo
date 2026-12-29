@@ -13,7 +13,7 @@ import TopoUserland
 /// him in is a thing a test can hold over recorded stream-json rather than a view reading a
 /// harness.
 struct MascotState: Equatable, Sendable {
-    /// The model as the setting's alias or the API's id names it (`sonnet`, `claude-haiku-4-5-20251001`):
+    /// The model as the setting's alias or the API's id names it (`sonnet`, `claude-haiku-5-5`):
     /// its family is the head, sonnet's and haiku's the smallest, then opus's, then fable's.
     var model: String
     /// The tokens of context the last message was written over: input and both cache counts.
@@ -111,7 +111,7 @@ enum MascotMapping {
             next.tokens = usage.context
         case .thinking:
             next.activity = .thinking
-        case .toolUse(let name, let path):
+        case .toolUse(let name, let path, _):
             if let activity = activity(tool: name, path: path) { next.activity = activity }
         case .toolResult:
             // The tool is done and the model has what it found: the wait is on the model again.
@@ -119,7 +119,8 @@ enum MascotMapping {
         case .compacted(let compacted):
             // What he carries is what is left after it.
             next.tokens = compacted.post
-        case .text, .writing, .writingBegan, .result, .compactFailed, .other, .malformed:
+        case .text, .writing, .writingBegan, .toolCallBegan, .received, .backgroundTasks, .result, .controlResponse, .compactFailed,
+             .requestBegan, .requestEnded, .retry, .other, .malformed, .toolInput, .thought:
             break
         }
         return next
@@ -248,6 +249,7 @@ final class Mascot {
     /// is at work for as long as a turn it sent is open, whatever screen is showing.
     func follow(_ harness: Harness) {
         harness.onGuest = { [self] activity in follow(activity) }
+        harness.onHub = { [self] activity in follow(activity) }
         watchTurn(of: harness)
     }
 

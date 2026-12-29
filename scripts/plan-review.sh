@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Plan review: Codex (Astra) answers "should it be built this way?" over a
-# plan the coordinator wrote, before any code exists. docs/process.md, step 2.
+# plan the engineer wrote, before any code exists: optional, the engineer's
+# call (docs/process.md, *The plan*).
 #
 #   scripts/plan-review.sh <plan.md> [context-dir]
 #
@@ -9,8 +10,8 @@
 # (the curated memory-wiki slice lives at ~/topo-plan-context on buddybox —
 # design pages, not people pages; grow it when a review asks for something it
 # did not have). Output is JSON on stdout: {red_lines, suggestions, summary}.
-# Red lines are "do not build it this way" and go to Sam if the coordinator
-# disagrees; suggestions the coordinator takes or leaves.
+# Red lines are "do not build it this way" and go to the PM if the engineer
+# disagrees; suggestions the engineer takes or leaves.
 set -euo pipefail
 
 plan="${1:?plan file}"
@@ -33,7 +34,9 @@ The question is whether it should be built this way — not whether the
 feature is wanted (that is decided) and not the code (there is none yet).
 
 Read CLAUDE.md and docs/design.md in the topo checkout first; they hold the
-invariants and the decisions already taken. The other directories under
+invariants and the decisions already taken. CLAUDE.md's table names a doc
+for each area: where the plan touches one, read the *Invariants* section
+that opens its doc. The other directories under
 your working directory are background: the design reasoning and the coding
 rules the project works to. Read what the plan touches.
 

@@ -1,17 +1,6 @@
 import Foundation
+import TopoTools
 import TopoUserland
-
-/// What `op` said: its status and its two streams.
-struct OnePasswordExit: Sendable, Equatable {
-    var status: Int32
-    var output: String
-    var errors: String
-}
-
-/// Runs 1Password's `op` with a service-account token, so a test can stand in for the guest.
-protocol OnePasswordRunning: Sendable {
-    func run(_ arguments: [String], token: String) async throws -> OnePasswordExit
-}
 
 /// `op` in the guest, started by the app: installed at its pin first, then run as
 /// `OnePasswordRun` runs it — the token in the environment of that call's processes, never an
@@ -20,38 +9,46 @@ protocol OnePasswordRunning: Sendable {
 struct GuestOnePassword: OnePasswordRunning {
     var install: @Sendable () async throws -> Void = { _ = try await Userland.shared.onePassword() }
     var runner: @Sendable ([String], String) async throws -> Guest.Exit = { try await OnePasswordRun.run($0, token: $1) }
+    /// How long a run waits for the install. Nil waits until it ends: a connect, which the person
+    /// watches and can cancel. `topo secret` has a bound (`toolBound`): the download waits, with no
+    /// failure, for a network the data settings allow, and the mind is told that rather than nothing.
+    var installBound: Duration?
+    /// Where the install stands, for the words of a wait given up on.
+    var standing: @MainActor @Sendable () -> String = { Userland.shared.onePasswordStanding }
 
-    /// A run cancelled while `op` is installing — the first connect downloads it — runs nothing.
+    /// Under the 90 s a tool's answer has (`ToolService.defaultBound`), with time left for `op`.
+    static let toolBound: Duration = .seconds(45)
+
+    /// A wait for `op` given up on while its install goes on.
+    struct NotReady: Error, CustomStringConvertible {
+        let standing: String
+        var description: String {
+            "it is not ready on this phone (\(standing)). It downloads in the background, over Wi-Fi that is not a personal hotspot, with Low Data Mode off; ask again once it is here."
+        }
+    }
+
+    /// A run cancelled while `op` is installing — a first connect or a new pin downloads it — runs
+    /// nothing.
     func run(_ arguments: [String], token: String) async throws -> OnePasswordExit {
-        try await install()
+        try await installed()
         try Task.checkCancellation()
         let exit = try await runner(arguments, token)
         return OnePasswordExit(status: exit.status, output: exit.output,
                                errors: exit.errors.replacingOccurrences(of: token, with: "[token]"))
     }
-}
 
-extension OnePasswordExit {
-    /// What `op` said went wrong: its `[ERROR]` lines when it wrote any, without the notes it
-    /// writes on every run in the guest (the daemon it may not start, the config directory the
-    /// call made), otherwise all of its standard error; empty when it said nothing.
-    var said: String {
-        let lines = errors.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-        let errorLines = lines.filter { $0.hasPrefix("[ERROR]") }
-        return (errorLines.isEmpty ? lines.filter { !$0.isEmpty } : errorLines).joined(separator: "\n")
-    }
-}
-
-/// The vaults `op vault list --format json` names, or nil when what it printed is not that list.
-enum OnePasswordVaults {
-    static let arguments = ["vault", "list", "--format", "json"]
-
-    struct Vault: Decodable, Equatable {
-        var id: String
-        var name: String
-    }
-
-    static func read(_ output: String) -> [Vault]? {
-        try? JSONDecoder().decode([Vault].self, from: Data(output.utf8))
+    /// The install, for `installBound` at most. The wait for it ends when it is cancelled
+    /// (`Userland.onePassword`), and the install itself goes on for the next run.
+    private func installed() async throws {
+        guard let installBound else { return try await install() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            defer { group.cancelAll() }
+            group.addTask { try await install() }
+            group.addTask {
+                try await Task.sleep(for: installBound)
+                throw NotReady(standing: await standing())
+            }
+            try await group.next()
+        }
     }
 }

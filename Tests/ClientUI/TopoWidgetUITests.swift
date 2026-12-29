@@ -14,6 +14,7 @@ final class TopoWidgetUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// An iPhone's families: the extra large, an iPad's, is wider than the screen this runs on.
     static let families = ["systemSmall", "systemMedium", "systemLarge",
                            "accessoryCircular", "accessoryRectangular", "accessoryInline"]
 
@@ -69,16 +70,11 @@ final class TopoWidgetUITests: XCTestCase {
             var argv = action["topo"] as! [String]
             if kind == "toggle" { argv.append(on ? "off" : "on") }
             return "run: " + argv.joined(separator: " ")
+        case "url" where kind == "link":
+            return "url: topo://open?slot=fixture&control=\(id)&revision=0"
         default:
             let say = action["say"] as? String
-            if kind == "link" {
-                var parts = URLComponents()
-                parts.scheme = "topo"
-                parts.host = "cue"
-                parts.queryItems = [URLQueryItem(name: "slot", value: "fixture"), URLQueryItem(name: "control", value: id),
-                                    URLQueryItem(name: "revision", value: "0")]
-                return "url: " + parts.url!.absoluteString
-            }
+            if kind == "link" { return "url: topo://cue?slot=fixture&control=\(id)&revision=0" }
             var words = say ?? "tapped \(id)"
             if kind == "toggle" { words += on ? " off" : " on" }
             return "cue: widget fixture: \(words)"

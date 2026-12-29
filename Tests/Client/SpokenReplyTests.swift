@@ -19,26 +19,17 @@ final class SpokenReplyTests: XCTestCase {
         super.tearDown()
     }
 
-    private func settle(_ what: String, file: StaticString = #filePath, line: UInt = #line,
-                        until condition: @escaping @MainActor () -> Bool) async {
-        for _ in 0..<6_000 {
-            if condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(condition(), "waited a minute for \(what)", file: file, line: line)
-    }
-
     /// A speaker over a resident voice, and the sentences that voice is asked for, in order.
     private func speaker() async -> (Speaker, Heard) {
         let heard = Heard()
         let seams = Seams()
         let center = NotificationCenter()
-        let audio = AudioSession(center: center, configure: seams.configure, isActive: { true })
+        let audio = AudioSession(center: center, configure: seams.configure, deactivate: seams.deactivate, isActive: { true })
         let voice = Voice(engine: ScriptedVoice(frames: { sentence in
             heard.append(sentence)
             return [toneFrame(0.5)]
         }))
-        voice.load(base: URL(fileURLWithPath: "/dev/null"))
+        voice.load(folder: URL(fileURLWithPath: "/dev/null"))
         await settle("the voice to load") { voice.state == .ready }
         let speaker = Speaker(audio: audio, voice: voice, center: center,
                               makeEngine: { seams.makePlayEngine(rate: Voice.rate) })

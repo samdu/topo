@@ -19,6 +19,8 @@ enum ChatBar {
     static let models = "chat-models"
     static func stop(_ alias: String) -> String { "chat-model-\(alias)" }
     static let mute = "chat-mute"
+    static let things = "chat-things"
+    static let thingsMark = "square.grid.2x2"
 
     /// Where the slider's stops are along it: what the slider is laid out by, what a finger on
     /// the line is judged by, and what Topo is put under (`MascotPerch.under`), so the three
@@ -95,13 +97,8 @@ enum ChatBar {
                    stop: { stop($0.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: -slider.padding, right: 0))) })
                 .padding(slider.padding)
                 .background {
-                    // The bar's own glass from iOS 26 on, which is a shape the system draws and
-                    // not a `Look` field, and a material before it.
-                    if #available(iOS 26, *) {
-                        Color.clear.glassEffect(.regular, in: Capsule())
-                    } else {
-                        Capsule().fill(.ultraThinMaterial)
-                    }
+                    // The bar's own glass, which is a shape the system draws and not a `Look` field.
+                    Color.clear.glassEffect(.regular, in: Capsule())
                 }
                 .padding(.top, slider.drop)
                 .padding(.horizontal, Self.margin)
@@ -152,6 +149,19 @@ enum ChatBar {
             .accessibilityIdentifier(ChatBar.mute)
             .accessibilityLabel(readsAloud ? "Mute replies" : "Read replies aloud")
             .barControl(look.bar)
+        }
+    }
+
+    /// Brings the Things forward, from the chat.
+    struct ThingsButton: View {
+        var open: () -> Void
+        @Environment(\.look) private var look
+
+        var body: some View {
+            Button(action: open) { Image(systemName: ChatBar.thingsMark) }
+                .accessibilityIdentifier(ChatBar.things)
+                .accessibilityLabel("Show Things")
+                .barControl(look.bar)
         }
     }
 

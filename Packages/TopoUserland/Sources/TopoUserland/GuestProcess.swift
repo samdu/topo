@@ -120,6 +120,9 @@ public final class GuestProcess: Sendable {
     /// Whether the process has been reaped (or its wait failed).
     public var hasExited: Bool { state.status != nil }
 
+    /// Whether stdout and stderr have both reached their end, so `errors` holds all of stderr.
+    public var pipesClosed: Bool { state.pipesClosed }
+
     /// Writes `line` and a newline to stdin, whole, on the process's own queue.
     public func write(_ line: String) async throws {
         let data = Array((line + "\n").utf8)
@@ -206,6 +209,58 @@ public final class GuestProcess: Sendable {
             if live <= capacity { return Array(pids.prefix(live)) }
             capacity = live + 64
             signal = 0
+        }
+    }
+
+    /// Stops every task in the guest but init (`SIGSTOP`) and answers once each is parked at the
+    /// stop — or at `bound`, false, with some still on their way to it. A stopped guest runs
+    /// nothing until `continueAll`, whatever iOS does with the app meanwhile. SIGKILL ends a
+    /// stopped task as it ends a running one, so a teardown needs no continue first. Blocking work
+    /// is on a queue of its own.
+    public static func stopAll(within bound: Duration) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let deadline = ContinuousClock.now + bound
+                while true {
+                    // Again each pass, so a task started since is stopped too.
+                    guard signalAll(TOPO_ISH_SIGSTOP) != nil else { return done.resume(returning: false) }
+                    if topo_ish_unstopped() == 0 { return done.resume(returning: true) }
+                    if ContinuousClock.now >= deadline { return done.resume(returning: false) }
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            }
+        }
+    }
+
+    /// Continues every task in the guest but init (`SIGCONT`, with any stop still pending on a task
+    /// discarded first) and answers once none is parked at the stop — or at `bound`, false, with
+    /// one still parked. Blocking work is on a queue of its own.
+    public static func continueAll(within bound: Duration = .seconds(1)) async -> Bool {
+        guard continueNow() else { return false }
+        return await confirmContinued(within: bound)
+    }
+
+    /// Sends the continue (`SIGCONT`, any pending stop discarded first) to every task but init and
+    /// returns at once: it takes `pids_lock`, and for each task its `sighand->lock` and its group's
+    /// `lock` — the locks a teardown's SIGKILL takes — which the guest holds over memory and
+    /// waits for no I/O under, so it runs on an actor that has to send it inside a judgement of
+    /// its own. False when it could not be sent.
+    public static func continueNow() -> Bool {
+        topo_ish_continue_all() >= 0
+    }
+
+    /// True once no task is parked at the stop, polled on a queue of its own; false at `bound`.
+    public static func confirmContinued(within bound: Duration = .seconds(1)) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                // Confirmed, not assumed: the continue has landed once no task is parked.
+                let deadline = ContinuousClock.now + bound
+                while true {
+                    if topo_ish_parked() == 0 { return done.resume(returning: true) }
+                    if ContinuousClock.now >= deadline { return done.resume(returning: false) }
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            }
         }
     }
 

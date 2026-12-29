@@ -15,6 +15,8 @@ struct ControlTool: Tool {
     /// A clear of the control secrets the keychain refused at a sign-out, which refuses a new one
     /// until the app has cleared them (it tries again at each launch).
     var leftBehind = ConnectionsLeftBehind()
+    /// Awaited once a set has its login's mark and before it writes: a test parks the call there.
+    var parked: @Sendable () async -> Void = {}
     /// A toggle's state set by the mind, told to the runs in flight (`WidgetActions.confirm`).
     var confirm: @MainActor @Sendable (_ on: Bool, _ slot: String, _ revision: Int) -> Void = { on, slot, revision in
         (WidgetIntents.handler as? WidgetTaps)?.actions.confirm(on, slot: ControlSlot.stored(slot), control: ControlSlot.control,
@@ -49,8 +51,10 @@ struct ControlTool: Tool {
         hint (\(ControlDocument.hintLimit), what the Action button says); a button's subtitle (\(ControlDocument.subtitleLimit)); a toggle's
         on, onText and offText (\(ControlDocument.stateTextLimit)), onSymbol and offSymbol. \(ControlDocument.byteLimit / 1024) KB a document.
         Actions: {"kind": "turn", "say": "…"} sends you "control SLOT: …" and opens Topo; {"kind": "open"};
-        {"kind": "run", "topo": [...]} runs one topo call with no turn and nothing opened, one of:
-        \(WidgetAction.allowed.map { "topo " + $0.joined(separator: " ") }.joined(separator: ", ")); a toggle's gets on or off appended;
+        {"kind": "url", "url": "…"} (a button's) opens a URL with Topo in front: a page, an app, or a Shortcut,
+        shortcuts://run-shortcut?name=Play%20Podcasts;
+        {"kind": "run", "topo": [...]} runs any one topo call with no turn and nothing opened, judged at set by its
+        tool's own reader; a toggle's gets on or off appended; a call that needs a permission never asked opens Topo to ask;
         {"kind": "request", "method": "POST", "url": "…", "headers": {…}, "body": "…"} makes one HTTP request to
         any URL, with no turn and nothing opened: GET without a body, POST with one; a toggle's is
         {"kind": "request", "on": {…}, "off": {…}}. A request is answered within \(Int(ControlRequest.deadline.components.seconds)) s, follows no redirect and
@@ -61,9 +65,10 @@ struct ControlTool: Tool {
         header or the body may name one among other text. A URL carries no user or password.
         A request to the home network needs local network access, asked for when Topo is in front.
         Limits: a control shows what the system last read of it, and the system decides when it reads again.
-        A press on the lock screen or the Action button needs no Face ID. On iOS 18 to 25 a turn or open
-        control cannot bring Topo forward; its turn is still sent, or when Topo is next opened if iCloud
-        cannot be read then.
+        "unlock": true asks for Face ID or the passcode before a press runs, by bringing Topo forward first; a run of
+        \(WidgetAction.unlockTools.sorted().joined(separator: ", ")),
+        or of a home set on a lock's or a door's target (or a scene that sets one) asks for it whatever the document
+        says. Anything else, a request included, runs as pressed on the lock screen or the Action button.
         """
     }
 
@@ -73,8 +78,8 @@ struct ControlTool: Tool {
         case ("example", 2):
             guard let kind = ControlSlot.Kind(rawValue: arguments[1]) else { return .usage("topo: example takes button or toggle\n") }
             return .ok(Self.example(kind) + "\n")
-        case ("secret", 4) where arguments[1] == "set": return setSecret(arguments[2], arguments[3])
-        case ("secret", 3) where arguments[1] == "clear": return clearSecret(arguments[2])
+        case ("secret", 4) where arguments[1] == "set": return await setSecret(arguments[2], arguments[3])
+        case ("secret", 3) where arguments[1] == "clear": return await clearSecret(arguments[2])
         default: break
         }
         guard let store = store() else {
@@ -113,7 +118,7 @@ struct ControlTool: Tool {
         if let words = leftBehind.controlSecrets {
             lines.append("secrets: not used: at an earlier sign-out \(words); the app tries again at each launch")
         } else {
-            let names = (try? secrets.names()).map { $0.isEmpty ? "none" : $0.joined(separator: ", ") } ?? "the keychain could not be read"
+            let names = (try? await secrets.offThePool { try $0.names() }).map { $0.isEmpty ? "none" : $0.joined(separator: ", ") } ?? "the keychain could not be read"
             lines.append("secrets: " + names)
         }
         lines.append("local network: " + (await MainActor.run { localState() }).rawValue)
@@ -129,22 +134,26 @@ struct ControlTool: Tool {
         case .run(let argv): "run topo " + argv.joined(separator: " ") + (kind == .toggle ? " on|off" : "")
         case .request(.one(let form)): "request " + describe(form)
         case .request(.toggle(let on, let off)): "request on: " + describe(on) + "; off: " + describe(off)
+        case .url(let text): "url " + where_(text)
         }
     }
 
+    /// A URL's scheme, host, port and path: never its query, which may carry what the listing
+    /// should not.
+    static func where_(_ text: String) -> String {
+        guard let url = URL(string: text), let scheme = url.scheme, let host = url.host() else { return text }
+        return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "") + url.path()
+    }
+
     static func describe(_ form: ControlRequest.Form) -> String {
-        var where_ = form.url
-        if let url = URL(string: form.url), let scheme = url.scheme, let host = url.host() {
-            where_ = "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "") + url.path()
-        }
-        var text = "\(form.method) \(where_)"
+        var text = "\(form.method) \(where_(form.url))"
         if !form.headers.isEmpty { text += " headers " + form.headers.map(\.name).joined(separator: ", ") }
         if form.body != nil { text += " with a body" }
         return text
     }
 
     private func taps(_ slot: String?, _ store: SurfaceStore) -> ToolReply {
-        if let slot, let refusal = Self.refusal(slot: slot) { return ToolReply(status: ToolReply.refused, text: "topo: \(refusal)\n") }
+        if let slot, let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
         let taps = store.taps().filter { tap in
             guard let control = ControlSlot.slot(stored: tap.slot) else { return false }
             return slot == nil || control == slot
@@ -159,27 +168,30 @@ struct ControlTool: Tool {
     // MARK: Writing
 
     private func set(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {
-        if let refusal = Self.refusal(slot: slot) { return ToolReply(status: ToolReply.refused, text: "topo: \(refusal)\n") }
+        if let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
         let reading = ControlDocument.read(text, slot: slot)
         if case .unreadable(let why) = reading.state { return .usage("topo: the document \(why); nothing was written\n") }
         var document = reading.document
         var notes = reading.notes
         var unchecked: [String] = []
+        var unlockWhy = document.action.unlockReason
         if case .run(let argv) = document.action {
             // A toggle's in both of the forms a tap can give it: a refusal of either refuses the run.
-            var verdict = WidgetRunJudge.Verdict.ok
-            for form in document.kind == .toggle ? [argv + ["on"], argv + ["off"]] : [argv] {
-                let next = await judge.judge(form)
-                if case .refused = next { verdict = next; break }
-                if verdict == .ok { verdict = next }
-            }
-            switch verdict {
-            case .ok: break
-            case .unchecked(let why): unchecked.append("unchecked: \(why)")
-            case .refused(let why):
+            let verdict = await judge.judge(forms: document.kind == .toggle ? [argv + ["on"], argv + ["off"]] : [argv])
+            if let why = verdict.refused {
                 notes.append("action.topo " + why + ControlReader.refused)
                 document.action = ControlDocument.standard(slot: slot).action
+            } else {
+                if let why = verdict.unchecked { unchecked.append("unchecked: \(why)") }
+                if let why = verdict.unlock {
+                    document.unlock = true
+                    unlockWhy = why
+                }
             }
+        }
+        if document.needsUnlock {
+            unchecked.append("unlock: " + (unlockWhy ?? "the document asks for it")
+                             + "; a press on a locked phone brings Topo forward, asking for Face ID or the passcode, before it runs")
         }
         let revision: Int
         do {
@@ -201,12 +213,13 @@ struct ControlTool: Tool {
         var lines = ["set: \(slot), revision \(revision)"]
         lines += notes.map { "refused: \($0)" }
         lines += unchecked
-        return ToolReply(status: notes.isEmpty ? ToolReply.ok : ToolReply.refused, text: lines.joined(separator: "\n") + "\n")
+        let said = lines.joined(separator: "\n") + "\n"
+        return notes.isEmpty ? .ok(said) : .refused(said)
     }
 
     private func state(_ slot: String, _ word: String, _ store: SurfaceStore) async -> ToolReply {
         guard ControlSlot.kind(of: slot) == .toggle else {
-            return ToolReply(status: ToolReply.refused, text: "topo: \(slot) is not a toggle slot: toggle-1 to toggle-6\n")
+            return .refused("topo: \(slot) is not a toggle slot: toggle-1 to toggle-6\n")
         }
         guard ["on", "off"].contains(word) else { return .usage("topo: state takes on or off\n") }
         guard let reading = store.readControl(slot: slot), reading.readable else {
@@ -229,7 +242,7 @@ struct ControlTool: Tool {
     }
 
     private func clear(_ slot: String?, _ store: SurfaceStore) async -> ToolReply {
-        if let slot, let refusal = Self.refusal(slot: slot) { return ToolReply(status: ToolReply.refused, text: "topo: \(refusal)\n") }
+        if let slot, let refusal = Self.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
         let slots = slot.map { [$0] } ?? ControlSlot.all
         do {
             for slot in slots { try ControlDefaults.write(slot: slot, store: store) }
@@ -243,28 +256,48 @@ struct ControlTool: Tool {
 
     // MARK: Secrets
 
-    private func setSecret(_ name: String, _ value: String) -> ToolReply {
+    private func setSecret(_ name: String, _ value: String) async -> ToolReply {
         guard ControlSecrets.isName(name) else {
-            return ToolReply(status: ToolReply.refused, text: "topo: \(name) is not a secret's name: [A-Za-z0-9_.-], at most 64\n")
+            return .refused("topo: \(name) is not a secret's name: [A-Za-z0-9_.-], at most 64\n")
         }
         guard !value.isEmpty else { return .usage("topo: a secret's value is not empty\n") }
         if let words = leftBehind.controlSecrets {
             return .failed("topo: no secret is kept: at an earlier sign-out \(words). The app tries again at each launch.\n")
         }
-        do {
-            try secrets.set(value, name: name)
-        } catch {
-            return .failed("topo: the keychain did not keep it\n")
+        // The login a secret is kept under is the one the call came from: the mark its launch was
+        // started under, which the tool service's listener hands every call it accepts
+        // (`LaunchPorts`, `ToolCall.context`). One taken here would be taken at the first hop to
+        // the main actor, which a sign-out and the next sign-in can both run ahead of.
+        guard let epoch = ToolCall.context as? LoginLife.Epoch else {
+            return .failed("topo: this call carries no login; no secret is kept\n")
         }
-        return .ok("secret set: \(name)\n")
+        await parked()
+        // The write and the login's end are one executor's: a sign-out clears the secrets on the
+        // main actor, so the check that the call's login still stands and the write are one
+        // main-actor section, and a set either lands before the clear takes it or keeps nothing.
+        // So this keychain call runs on the main actor, where the others take a queue of their
+        // own: a read or a delete across the clear leaves nothing behind, a write would.
+        let secrets = secrets
+        let kept = await MainActor.run { () -> ToolReply in
+            guard epoch.isCurrent else {
+                return .failed("topo: the login this call came from is not the one signed in now (a sign-out since the resident started); no secret is kept\n")
+            }
+            do {
+                try secrets.set(value, name: name)
+            } catch {
+                return .failed("topo: the keychain did not keep it\n")
+            }
+            return .ok("secret set: \(name)\n")
+        }
+        return kept
     }
 
-    private func clearSecret(_ name: String) -> ToolReply {
+    private func clearSecret(_ name: String) async -> ToolReply {
         guard ControlSecrets.isName(name) else {
-            return ToolReply(status: ToolReply.refused, text: "topo: \(name) is not a secret's name: [A-Za-z0-9_.-], at most 64\n")
+            return .refused("topo: \(name) is not a secret's name: [A-Za-z0-9_.-], at most 64\n")
         }
         do {
-            try secrets.clear(name)
+            try await secrets.offThePool { try $0.clear(name) }
         } catch {
             return .failed("topo: the keychain did not remove it\n")
         }

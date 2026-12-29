@@ -1,14 +1,15 @@
 import Foundation
-import ImageIO
+import TopoCore
 import TopoTools
-import UniformTypeIdentifiers
 import WidgetKit
 
 /// `topo widget`: the mind's hand on the person's widgets. It writes a slot's document into the
 /// app group, judged by `WidgetDocument.read` and, for each `run` action, by `WidgetRunJudge`;
 /// copies an image the mind made in its home into a slot; clears slots; and shows what was tapped.
 /// Every write asks `SurfaceReloader` for one reload of the widgets' timelines, and `SurfaceSync`
-/// for the slot's record, which is how the watch gets it.
+/// for the slot's record, which is how the watch and the hub get it. The slots are the person's,
+/// the group following every device's records (`PhoneSurfaces`), so the listing and the limit
+/// are the person's slots, whichever device wrote them.
 struct WidgetTool: Tool {
     let judge: WidgetRunJudge
     /// The app group's surfaces; nil where the process has no app group, which every call but
@@ -20,11 +21,30 @@ struct WidgetTool: Tool {
     var home: @Sendable () -> URL = { GuestResident.homeDirectory }
     /// The widgets placed on this phone: each one's family, and the slot it was set to show.
     var placed: @Sendable () async -> [(family: String, slot: String?)] = { await WidgetTool.currentConfigurations() }
+    /// Asks for local network access to a request's host (`LocalNetworkAccess.ask`).
+    var askLocal: @MainActor @Sendable (URL) -> Void = { LocalNetworkAccess.shared.ask(for: $0) }
+    var now: @Sendable () -> Date = { Date() }
+    /// The appearance a preview draws in when the call names none: the phone's own.
+    var appearance: @MainActor @Sendable () -> PreviewSheet.Appearance = { .current }
+    /// What a preview's pictures are drawn into: the chat's column on this phone, as the look the
+    /// chat wears lays it out (`PreviewSheet.Canvas.phone(look: .worn(memory))`). It has no
+    /// default, so a registration that leaves it out does not build, rather than drawing to the
+    /// compiled look.
+    var canvas: @MainActor @Sendable () -> PreviewSheet.Canvas
+    /// This phone's screen and text size, which a preview is drawn at and a document laid out at
+    /// (`WidgetPreview.Phone`).
+    var phone: @MainActor @Sendable () -> WidgetPreview.Phone = { .current }
+    /// Awaited by a preview once its pictures are drawn and encoded, before the login is judged
+    /// and the files written: a test ends the login there.
+    var rendered: @MainActor @Sendable () async -> Void = {}
 
     static let guestHome = "/home/topo"
-    static let imageBytes = 512 * 1024
-    static let imagePixels = 1024
-    static let imageTypes: Set<String> = [UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier]
+    static let imageBytes = WidgetSlotEdits.imageBytes
+    static let imagePixels = WidgetSlotEdits.imagePixels
+    static let example = WidgetSlotEdits.example
+    /// The preview's last line: a picture the mind only Reads is one the person never sees.
+    /// A hub's call answers the records' names instead of paths, and the hub puts its own last line.
+    static let showThem = "show: the person sees a picture only when your reply carries it as ![caption](path), one for each that matters; one you only Read is not shown"
 
     let name = "widget"
     let summary = "the person's home-screen and lock-screen widgets: design one, wire its controls, see what was tapped"
@@ -33,30 +53,38 @@ struct WidgetTool: Tool {
         topo widget                              every slot: its families, until, what the reader said of it, the controls
                                                  judged only at the tap, and which placed widgets show it
         topo widget set SLOT JSON                write a slot's document (status 6 with the notes when part of it was
-                                                 refused and the rest kept, 2 when none of it could be read)
+                                                 refused and the rest kept, 2 when none of it could be read);
+                                                 one whose tree draws nothing in any family that uses it is not
+                                                 written (6, "nothing was written"), unless it has a poll
+        topo widget set SLOT JSON --poll URL [--every MINUTES]
+                                                 the same, the slot drawing what URL answers, fetched by this phone
+        topo widget poll SLOT URL [--every MINUTES]
+                                                 the slot draws what URL answers, its document kept for tap and until
+        topo widget poll SLOT off                the slot draws its own document again
         topo widget image SLOT NAME PATH         copy a PNG, JPEG or HEIC from under \(Self.guestHome) into the slot, for an
                                                  image node named NAME: at most \(Self.imageBytes / 1024) KB, \(Self.imagePixels) px on its long side,
                                                  \(WidgetDocument.imageLimit) a slot
+        topo widget preview SLOT JSON [--appearance light|dark]
+                                                 draw the document as set would keep it, one PNG per family it fills, the watch's too,
+                                                 into \(PreviewFiles.guestHome)/\(PreviewFiles.folder), and print each path with its caption and
+                                                 what set would say; nothing is set, written to the slot or reloaded
+        topo widget check SLOT JSON              what of the document does not fit or draws nothing, as JSON; nothing is set.
+                                                 set and preview say the same in words; a Mac's set asks for this
         topo widget clear [SLOT]                 remove a slot, or every slot; a placed widget showing it draws the default
         topo widget taps [SLOT]                  the last \(SurfaceStore.tapsKept) controls tapped: time, slot, control, revision, kind, status
         topo widget example                      a document with every node kind: the quickest way to the shape
 
-        A SLOT is [a-z0-9-], at most 32 characters; at most \(WidgetDocument.slotLimit) slots. The person picks
-        which slot a placed widget shows; one with none picked shows the default.
-        Families: \(WidgetFamilyName.allCases.filter { $0 != .accessoryCorner }.map(\.rawValue).joined(separator: ", ")).
-        A family missing falls back to "default" in the same document. accessoryInline takes one text and one glyph.
-        Lock-screen families (the accessory ones) show on a locked phone: put nothing private in them.
-        Kinds: vstack, hstack, zstack, text, glyph, image, gauge, progress, topo, spacer, divider, button, toggle, link.
-        Budgets: \(WidgetDocument.byteLimit / 1024) KB a document, \(WidgetDocument.nodeLimit) nodes, depth \(WidgetDocument.depthLimit), \(WidgetDocument.controlLimit) controls a family,
-        text \(WidgetDocument.textLimit) characters (\(WidgetDocument.accessoryTextLimit) on a lock-screen family).
-        Actions: {"kind": "turn", "say": "…"} sends you "widget SLOT: …"; {"kind": "open"} opens Topo;
-        {"kind": "run", "topo": [...]} runs one topo call with no turn, one of:
-        \(WidgetAction.allowed.map { "topo " + $0.joined(separator: " ") }.joined(separator: ", ")).
-        A toggle's run gets on or off appended. A home set on a lock's or a door's target is refused.
-        When a slot matters: "relevant": up to \(WidgetDocument.relevantLimit) of {"from": ISO 8601, "to": ISO 8601},
-        {"place": "home"|"work"|"school"|"commute"}, {"near": {"lat": …, "lon": …, "radius": 50–50000 metres}},
-        {"sleep": "bedtime"|"wakeup"}, {"headphones": true}. The watch's Smart Stack decides, and may bring the
-        slot up on the watch face then, placed or not, for whoever is looking at the wrist.
+        \(WidgetSlotEdits.guide)
+
+        Previews: write the document, preview it, Read the PNGs to check the layout, and show the person the
+        ones that matter in your reply as ![caption](path); change the document and preview again, then set it
+        when they say so. Each picture is drawn at its true size where the chat's column allows, in the phone's
+        appearance unless --appearance names one, and its caption names the surface, its size, its appearance
+        and what is approximate (the system's corners, margins and lock-screen tint; times as at this moment).
+        The watch's circular, rectangular and inline are drawn as on a face, always dark, at 41 and 45 mm in one picture;
+        its corner is not, and shows only on the watch.
+        An image node draws the slot's image of that name, or the missing-picture glyph until topo widget image
+        puts one there. The pictures go after \(Int(PreviewFiles.lasts / 86400)) days and at sign-out; keep nothing of your own in that folder.
         """
     }
 
@@ -73,8 +101,21 @@ struct WidgetTool: Tool {
         switch (arguments.first, arguments.count) {
         case (nil, _):
             return .ok(await list(store))
-        case ("set", 3):
-            return await set(arguments[1], arguments[2], store)
+        case ("set", _), ("poll", _):
+            switch WidgetSlotEdits.Call(arguments) {
+            case .set(let slot, let text, let poll)?: return await set(slot, text, poll: poll, store)
+            case .poll(let slot, let poll)?: return await self.poll(slot, poll, store)
+            case nil: return .usage("topo: widget \(arguments[0]) takes \(arguments[0] == "set" ? "SLOT JSON [--poll URL [--every MINUTES]]" : "SLOT URL [--every MINUTES], or SLOT off")\n\n\(usage)\n")
+            }
+        case ("preview", 3):
+            return await preview(arguments[1], arguments[2], appearance: nil, store)
+        case ("preview", 5) where arguments[3] == "--appearance":
+            guard let named = PreviewSheet.Appearance(rawValue: arguments[4]) else {
+                return .usage("topo: --appearance takes light or dark\n")
+            }
+            return await preview(arguments[1], arguments[2], appearance: named, store)
+        case ("check", 3):
+            return await check(arguments[1], arguments[2], store)
         case ("image", 4):
             return await image(slot: arguments[1], name: arguments[2], path: arguments[3], store)
         case ("clear", 1), ("clear", 2):
@@ -82,7 +123,7 @@ struct WidgetTool: Tool {
         case ("taps", 1), ("taps", 2):
             return taps(arguments.count == 2 ? arguments[1] : nil, store)
         default:
-            return .usage("topo: widget takes nothing, set, image, clear, taps or example\n\n\(usage)\n")
+            return .usage("topo: widget takes nothing, set, poll, preview, check, image, clear, taps or example\n\n\(usage)\n")
         }
     }
 
@@ -91,23 +132,16 @@ struct WidgetTool: Tool {
     private func list(_ store: SurfaceStore) async -> String {
         let slots = store.slots()
         let behind = await MainActor.run { sync().pending }
-        // A slot cleared whose record has not gone yet: the watch still draws it.
-        let clearing = behind.subtracting(slots).sorted().map { "slot: \($0), cleared; record behind: the watch still has it" }
+        // A slot cleared whose record has not gone yet: the other devices still draw it.
+        let clearing = behind.subtracting(slots).sorted().map { "slot: \($0), cleared; record behind: the other devices still have it" }
         guard !slots.isEmpty else {
             return (["no slots; placed widgets draw the default"] + clearing).joined(separator: "\n") + "\n"
         }
         let placed = await placed()
         var lines: [String] = []
         for slot in slots {
-            let document = store.read(slot: slot)?.document ?? WidgetDocument()
-            let families = WidgetFamilyName.allCases.filter { document.families[$0] != nil }.map(\.rawValue)
-            var head = ["slot: \(slot)", "revision \(document.revision)", "families: " + families.joined(separator: ", ")]
-            if let until = document.until { head.append("until \(ToolDates.write(until))") }
-            let images = store.imageNames(slot: slot)
-            if !images.isEmpty { head.append("images: " + images.joined(separator: ", ")) }
-            if behind.contains(slot) { head.append("record behind: the watch has not got this yet") }
-            lines.append(PhoneTool.line(head))
-            for note in store.notes(slot: slot) { lines.append("  " + note) }
+            lines += WidgetSlotEdits.lines(slot: slot, store: store, behind: behind.contains(slot) ? "the other devices have not got this yet" : nil,
+                                           fetches: true)
             let shown = placed.filter { $0.slot == slot }.map(\.family)
             lines.append("  placed: " + (shown.isEmpty ? "on no widget" : shown.joined(separator: ", ")))
         }
@@ -118,132 +152,157 @@ struct WidgetTool: Tool {
     }
 
     private func taps(_ slot: String?, _ store: SurfaceStore) -> ToolReply {
-        // The controls' taps are `topo control taps`'s.
-        let taps = store.taps().filter { ControlSlot.slot(stored: $0.slot) == nil && (slot == nil || $0.slot == slot) }
+        // The controls' taps are `topo control taps`'s, and an activity's `topo activity taps`'s.
+        let taps = store.taps().filter { ControlSlot.slot(stored: $0.slot) == nil && ActivitySlot.slot(stored: $0.slot) == nil && (slot == nil || $0.slot == slot) }
         let lines = taps.map { PhoneTool.line([ToolDates.write($0.time), $0.slot, $0.id, "revision \($0.revision)", $0.kind, $0.status]) }
         return .ok(PhoneTool.lines(lines, none: "no taps"))
     }
 
     // MARK: Writing
 
-    private func set(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {
-        if let refusal = Self.refusal(slot: slot) { return ToolReply(status: ToolReply.refused, text: "topo: \(refusal)\n") }
-        if !store.slots().contains(slot), store.slots().count >= WidgetDocument.slotLimit {
-            return ToolReply(status: ToolReply.refused,
-                             text: "topo: there are \(WidgetDocument.slotLimit) slots already; clear one first\n")
-        }
+    /// This phone with the sizes WidgetKit draws its widgets at.
+    private func drawing(_ store: SurfaceStore) async -> WidgetPreview.Phone {
+        let families = Set(await placed().compactMap { WidgetFamilyName(rawValue: $0.family) })
+        let own = store.drawnSizes(now: now(), placed: families)
+        return await MainActor.run { phone().drawing(own) }
+    }
+
+    /// `document`'s layout check as slot `slot`, on this phone; nil where it could not be drawn.
+    @MainActor private func laidOut(_ document: WidgetDocument, slot: String, _ store: SurfaceStore) async -> WidgetSlotEdits.LaidOut? {
+        let phone = await drawing(store)
+        return await WidgetFit.check(document, slot: slot, at: now(), on: phone, images: { store.imageData(slot: slot, name: $0) })
+    }
+
+    /// The layout check alone, as JSON (`WidgetSlotEdits.Asked.answered` reads it), for a hub's
+    /// `set`, which judges the rest of the document itself. It writes nothing.
+    private func check(_ slot: String, _ text: String, _ store: SurfaceStore) async -> ToolReply {
+        if let refusal = WidgetSlotEdits.refusal(slot: slot) { return .refused("topo: \(refusal)\n") }
         let reading = WidgetDocument.read(text, from: .mind)
-        guard case .read = reading.state else {
-            if case .unreadable(let why) = reading.state { return .usage("topo: the document \(why); nothing was written\n") }
-            return .usage("topo: the document could not be read; nothing was written\n")
+        guard case .read = reading.state else { return .refused("topo: the document could not be read\n") }
+        guard let found = await laidOut(reading.document, slot: slot, store), let json = try? JSONEncoder().encode(found) else {
+            return .failed("topo: \(WidgetSlotEdits.unlaid)\n")
         }
-        var document = reading.document
-        var notes = reading.notes
-        var unchecked: [String] = []
-        for control in document.controls.values.sorted(by: { $0.id < $1.id }) {
-            switch await judge.judge(control) {
-            case .ok:
-                break
-            case .unchecked(let why):
-                unchecked.append("unchecked: \(control.id): \(why)")
-            case .refused(let why):
-                notes.append("\(control.id): its run \(why); it opens Topo instead")
-                document.setAction(.open, ofControl: control.id)
+        return .ok(String(decoding: json, as: UTF8.self) + "\n")
+    }
+
+    private func edits(_ store: SurfaceStore) -> WidgetSlotEdits {
+        WidgetSlotEdits(store: store, expect: { try await expect($0, $1) }, changed: { await changed($0, $1) },
+                        layout: .check { await laidOut($0, slot: $1, store) },
+                        unexpect: { slots in await MainActor.run { for slot in slots { sync().unexpect(slot: slot) } } })
+    }
+
+    private func set(_ slot: String, _ text: String, poll: WidgetSlotEdits.Poll?, _ store: SurfaceStore) async -> ToolReply {
+        let reply = await edits(store).set(slot, text, poll: poll) { await judge.judge($0) }
+        // A request to the home network asks for local network access now, as a control's does,
+        // and so does a poll there: the extension shares the app's access, and is never asked.
+        let document = store.read(slot: slot)?.document
+        let urls = (document?.controls.values).map { controls in
+            controls.flatMap { control -> [URL] in
+                guard case .request(let request) = control.action else { return [] }
+                return request.forms.compactMap { URL(string: $0.url) }
             }
+        } ?? []
+        let polled = document?.poll.flatMap { URL(string: $0.url) }
+        await MainActor.run { (urls + [polled].compactMap { $0 }).filter(LocalNetworkAccess.mayBeLocal).forEach(askLocal) }
+        return reply
+    }
+
+    private func poll(_ slot: String, _ poll: WidgetSlotEdits.Poll?, _ store: SurfaceStore) async -> ToolReply {
+        let reply = await edits(store).poll(slot, poll)
+        if let url = store.read(slot: slot)?.document.poll.flatMap({ URL(string: $0.url) }), LocalNetworkAccess.mayBeLocal(url) {
+            await MainActor.run { askLocal(url) }
         }
-        await expect([slot])
-        let revision: Int
-        do {
-            revision = try store.write(document, slot: slot)
-        } catch {
-            return .failed("topo: the slot could not be written: \(error.localizedDescription)\n")
+        return reply
+    }
+
+    // MARK: Previewing
+
+    /// Draws `text` as `set` would keep it for `slot`, one picture a family it fills on the phone
+    /// and on the watch, into the guest's home, and answers each picture's path with its caption
+    /// and what `set` would say.
+    /// It writes no slot, record or file of the app group's, owes nothing, reloads nothing and
+    /// asks for no local network access: its only writes are the pictures, made under the login
+    /// its call carries (`ToolCall.context`), judged after the last await, before the first is
+    /// written.
+    private func preview(_ slot: String, _ text: String, appearance named: PreviewSheet.Appearance?, _ store: SurfaceStore) async -> ToolReply {
+        guard let login = ToolCall.context as? LoginLife.Epoch else {
+            return .failed("topo: this call carries no login; nothing was drawn\n")
         }
-        // The document is written, so its record is owed a save whatever happens to the notes.
-        await changed([slot])
-        do {
-            try store.writeNotes(notes + unchecked, slot: slot)
-        } catch {
-            return .failed("topo: the slot was written, its notes could not be: \(error.localizedDescription)\n")
+        let judged: WidgetSlotEdits.Judged
+        switch await edits(store).judge(slot, text, judge: { await judge.judge($0) }) {
+        case .answered(let reply): return reply
+        case .judged(let done): judged = done
         }
-        var lines = ["set: \(slot), revision \(revision)"]
-        lines += notes.map { "refused: \($0)" }
-        lines += unchecked
-        return ToolReply(status: notes.isEmpty ? ToolReply.ok : ToolReply.refused, text: lines.joined(separator: "\n") + "\n")
+        let document = judged.document, now = now()
+        let judging = judged.notes.map { "refused: \($0)" } + judged.unchecked + judged.unlocks
+        if let until = document.until, until <= now {
+            let lines = ["topo: until has passed, so the slot would draw the default; nothing was drawn"] + judging
+            return .refused(lines.joined(separator: "\n") + "\n")
+        }
+        let images: @Sendable (String) -> Data? = { store.imageData(slot: slot, name: $0) }
+        let phone = await drawing(store)
+        let missing = WidgetPreview.missingImages(document, at: now, on: phone, images: images)
+        let (drawn, unfilled, watched) = await MainActor.run { () -> (PreviewPictures, [WidgetFamilyName], Bool) in
+            let appearance = named ?? appearance()
+            let (tiles, unfilled) = WidgetPreview.tiles(document, slot: slot, at: now, on: phone, appearance: appearance,
+                                                        images: images)
+            let watch = WatchPreview.tiles(document, slot: slot, at: now, images: images)
+            return (PreviewPictures.draw(tiles + watch, on: canvas()), unfilled, !watch.isEmpty)
+        }
+        await rendered()
+        let paths: [String]
+        switch await drawn.keep(slot: slot, at: now, under: home(), login: login) {
+        case .kept(let made): paths = made
+        case .answered(let reply): return reply
+        }
+        var lines = ["preview: \(slot): nothing was set; topo widget set \(slot) with the same document puts it live"]
+        lines += drawn.lines(paths)
+        if !unfilled.isEmpty {
+            lines.append("not filled: " + unfilled.map(\.rawValue).joined(separator: ", ") + " (no tree of their own and no default)")
+        }
+        if watched { lines.append(WatchPreview.unchecked) }
+        if document.tree(for: .accessoryCorner, at: now) != nil { lines.append(WatchPreview.noCorner) }
+        lines += drawn.missing
+        lines += missing.map { "image: \($0): slot \(slot) has none; drawn as the missing picture until topo widget image \(slot) \($0) PATH" }
+        // A family said to be blank at this moment is said why, or from when it is not, beside it.
+        lines += judged.layout + judged.blank.map(\.line)
+        if let refusal = judged.refusal { lines.append("refused: the phone's topo widget set would refuse it: \(refusal)") }
+        lines += judging
+        lines += PreviewPictures.closing
+        let said = lines.joined(separator: "\n") + "\n"
+        return judged.notes.isEmpty && judged.refusal == nil && drawn.undrawn.isEmpty ? .ok(said) : .refused(said)
     }
 
     private func clear(_ slot: String?, _ store: SurfaceStore) async -> ToolReply {
-        let slots = slot.map { [$0] } ?? store.slots()
-        if let slot {
-            if let refusal = Self.refusal(slot: slot) { return ToolReply(status: ToolReply.refused, text: "topo: \(refusal)\n") }
-            guard store.slots().contains(slot) else { return .failed("topo: there is no slot \(slot)\n") }
-        }
-        await expect(slots)
-        var failure: Error?
-        for slot in slots {
-            do {
-                try store.remove(slot: slot)
-            } catch {
-                failure = error
-                break
-            }
-        }
-        // Every slot whose document is gone owes its record a delete, the ones removed before a
-        // removal failed included, and one whose removal failed after its document went.
-        let gone = slots.filter { !FileManager.default.fileExists(atPath: store.url(slot: $0).path) }
-        await changed(gone, cleared: true)
-        if let failure {
-            return .failed("topo: \(failure.localizedDescription)\n" + (gone.isEmpty ? "" : "cleared: " + gone.joined(separator: ", ") + "\n"))
-        }
-        return .ok(slots.isEmpty ? "no slots to clear\n" : "cleared: " + slots.joined(separator: ", ") + "\n")
+        await edits(store).clear(slot)
     }
 
-    /// Each slot's record owed a save before its files are written (`SurfaceSync.expect`).
-    private func expect(_ slots: [String]) async {
-        await MainActor.run { for slot in slots { sync().expect(slot: slot) } }
+    /// Each slot's record owed what the write will owe, before its files are written
+    /// (`SurfaceSync.expect`).
+    private func expect(_ slots: [String], _ owed: SurfaceOwed) async throws {
+        try await MainActor.run { for slot in slots { try sync().expect(slot: slot, owed) } }
     }
 
-    /// One reload of the timelines, and each slot's record owed: a save, or a delete for a clear.
-    private func changed(_ slots: [String], cleared: Bool = false) async {
+    /// One reload of the timelines, and each slot's record owed what the write changed: the whole
+    /// slot, an image, or a clear.
+    private func changed(_ slots: [String], _ owed: SurfaceOwed) async {
         await MainActor.run {
             reloader().reload()
-            for slot in slots { cleared ? sync().cleared(slot: slot) : sync().changed(slot: slot) }
+            for slot in slots { owed == .clear ? sync().cleared(slot: slot) : sync().changed(slot: slot, owed) }
         }
     }
 
     /// Why the mind may not write `slot`: `_default` is the app's, and no other name outside the
     /// pattern is one.
-    static func refusal(slot: String) -> String? {
-        WidgetDocument.isSlot(slot) ? nil : "\(slot) is not a slot: [a-z0-9-], at most 32 characters"
-    }
+    static func refusal(slot: String) -> String? { WidgetSlotEdits.refusal(slot: slot) }
 
     // MARK: Images
 
-    struct ImageRefusal: Error { let text: String; init(_ text: String) { self.text = text } }
+    typealias ImageRefusal = WidgetSlotEdits.ImageRefusal
 
     private func image(slot: String, name: String, path: String, _ store: SurfaceStore) async -> ToolReply {
-        func refused(_ why: String) -> ToolReply { ToolReply(status: ToolReply.refused, text: "topo: \(why); nothing was copied\n") }
-        if let refusal = Self.refusal(slot: slot) { return refused(refusal) }
-        guard WidgetDocument.isName(name) else { return refused("\(name) is not an image name: [a-z0-9-], at most 32 characters") }
-        let existing = store.imageNames(slot: slot)
-        guard existing.contains(name) || existing.count < WidgetDocument.imageLimit else {
-            return refused("\(slot) holds \(WidgetDocument.imageLimit) images already")
-        }
-        let png: Data
-        do {
-            png = try Self.png(at: path, under: home())
-        } catch let refusal as ImageRefusal {
-            return refused(refusal.text)
-        } catch {
-            return refused(error.localizedDescription)
-        }
-        await expect([slot])
-        do {
-            try store.writeImage(png, slot: slot, name: name)
-        } catch {
-            return .failed("topo: the image could not be written: \(error.localizedDescription)\n")
-        }
-        await changed([slot])
-        return .ok("image: \(slot)/\(name)\n")
+        let home = home()
+        return await edits(store).image(slot: slot, name: name) { try Self.png(at: path, under: home) }
     }
 
     /// The image at the guest's `path`, re-encoded as PNG: read through a descriptor opened
@@ -263,42 +322,7 @@ struct WidgetTool: Tool {
         guard file >= 0 else {
             throw ImageRefusal(errno == ELOOP ? "\(path) goes through a link" : "\(path) cannot be opened: \(String(cString: strerror(errno)))")
         }
-        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
-        var status = stat()
-        guard fstat(file, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { throw ImageRefusal("\(path) is not a file") }
-        guard status.st_size <= imageBytes else {
-            throw ImageRefusal("\(path) is \(status.st_size / 1024) KB, over the \(imageBytes / 1024) KB an image may be")
-        }
-        let data = try handle.read(upToCount: imageBytes + 1) ?? Data()
-        guard data.count <= imageBytes else { throw ImageRefusal("\(path) is over the \(imageBytes / 1024) KB an image may be") }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let type = CGImageSourceGetType(source) as String?, imageTypes.contains(type) else {
-            throw ImageRefusal("\(path) is not a PNG, JPEG or HEIC")
-        }
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
-        let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
-        guard width > 0, height > 0 else { throw ImageRefusal("\(path) holds no picture") }
-        guard max(width, height) <= imagePixels else {
-            throw ImageRefusal("\(path) is \(width)×\(height), over the \(imagePixels) px an image may be on its long side")
-        }
-        // Drawn upright: a camera's JPEG or HEIC stores its pixels as the sensor saw them and says
-        // how to turn them (EXIF orientation), which a PNG has no field for, so the turn is made
-        // here, at the image's own size.
-        let upright: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                        kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-                                        kCGImageSourceShouldCacheImmediately: true]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, upright as CFDictionary) else {
-            throw ImageRefusal("\(path) holds no picture")
-        }
-        let out = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
-            throw ImageRefusal("\(path) could not be re-encoded")
-        }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw ImageRefusal("\(path) could not be re-encoded") }
-        return out as Data
+        return try WidgetSlotEdits.png(file: file, path: path)
     }
 
     // MARK: Placed widgets
@@ -311,139 +335,81 @@ struct WidgetTool: Tool {
             (WidgetFamilyName(info.family).rawValue, info.widgetConfigurationIntent(of: SurfaceConfiguration.self)?.slot)
         }
     }
-
-    // MARK: Example
-
-    static let example = #"""
-    {
-      "version": 1,
-      "tint": "surface",
-      "families": {
-        "systemMedium": {
-          "kind": "vstack", "spacing": 6, "alignment": "leading",
-          "children": [
-            {"kind": "hstack", "spacing": 8, "children": [
-              {"kind": "topo", "pose": "writing"},
-              {"kind": "vstack", "alignment": "leading", "children": [
-                {"kind": "text", "text": "Good morning", "style": "headline", "colour": "primary"},
-                {"kind": "text", "text": "Updated", "date": "2030-06-15T12:00:00Z", "dateStyle": "relative", "style": "caption", "colour": "textMuted"}
-              ]},
-              {"kind": "spacer"},
-              {"kind": "image", "name": "photo", "fit": "fill", "corner": 8}
-            ]},
-            {"kind": "divider"},
-            {"kind": "hstack", "spacing": 8, "children": [
-              {"kind": "zstack", "children": [
-                {"kind": "glyph", "symbol": "circle.fill", "colour": "surface", "size": 24},
-                {"kind": "glyph", "symbol": "sun.max.fill", "colour": "highlight", "size": 18}
-              ]},
-              {"kind": "gauge", "value": 18, "min": 0, "max": 30, "label": "°C", "style": "circularCapacity"},
-              {"kind": "progress", "value": 0.4, "colour": "signal"}
-            ]},
-            {"kind": "hstack", "spacing": 8, "children": [
-              {"kind": "button", "id": "hi", "label": [{"kind": "text", "text": "Say hi"}],
-               "action": {"kind": "turn", "say": "hi from the widget"}},
-              {"kind": "toggle", "id": "lamp", "on": false,
-               "label": [{"kind": "glyph", "symbol": "lightbulb"}, {"kind": "text", "text": "Lamp"}],
-               "action": {"kind": "run", "topo": ["home", "set", "ACCESSORY-ID", "power"]}},
-              {"kind": "link", "id": "open", "label": [{"kind": "text", "text": "Open"}], "action": {"kind": "open"}}
-            ]}
-          ]
-        },
-        "accessoryRectangular": {
-          "kind": "vstack", "alignment": "leading", "children": [
-            {"kind": "text", "text": "Topo", "style": "headline"},
-            {"kind": "text", "text": "Nothing private here", "style": "caption"}
-          ]
-        },
-        "accessoryInline": {"kind": "hstack", "children": [
-          {"kind": "glyph", "symbol": "sparkles"}, {"kind": "text", "text": "Topo"}
-        ]}
-      }
-    }
-    """#
 }
 
-extension WidgetDocument {
-    /// Sets the action of the control `id` wherever it is drawn.
-    mutating func setAction(_ action: WidgetAction, ofControl id: String) {
-        for (family, node) in families { families[family] = node.settingAction(action, ofControl: id) }
-    }
-}
-
-extension WidgetNode {
-    func settingAction(_ action: WidgetAction, ofControl id: String) -> WidgetNode {
-        switch self {
-        case .stack(var stack):
-            stack.children = stack.children.map { $0.settingAction(action, ofControl: id) }
-            return .stack(stack)
-        case .control(var control) where control.id == id:
-            control.action = action
-            return .control(control)
-        default:
-            return self
-        }
-    }
-}
-
-/// What a `run` action's call is judged against when it is set, the tap judging it again in full:
-/// the allowlist, then the call's own tool's argument reader, and for `home` the homes HomeKit has
-/// already loaded — never asking the person and never waiting. What cannot be judged without
-/// asking is kept and marked unchecked.
+/// What a `run` action's call is judged by when it is set, the tap judging it again in full: any
+/// `topo` call, read by its own tool's argument reader (`ArgumentReading`), and for `home` against
+/// the homes HomeKit has already loaded — never asking the person and never waiting. Nothing is
+/// refused for what it does: a call is refused only when it is malformed, a note saying why. One
+/// that sets a lock's or a door's target, or runs a scene that does, asks for unlock at the tap.
+/// What cannot be judged without asking, or has no reader, is kept and marked unchecked.
 struct WidgetRunJudge: Sendable {
     var home: HomeTool?
-    var notify: NotifyTool?
-    var reminders: RemindersTool?
+    /// The tools a call may name: the guest's table, read as the call is judged, since the
+    /// judge is made before the table it is a row of.
+    var tools: @Sendable () async -> [any Tool] = { [] }
 
-    enum Verdict: Equatable, Sendable {
-        case ok
-        case unchecked(String)
-        case refused(String)
-    }
+    typealias Verdict = WidgetRunVerdict
 
     /// A control's run, a toggle's in both of the forms a tap can give it; anything else is ok.
+    /// A refusal of either form refuses it; else unchecked in either is said, and unlock in either
+    /// asks for unlock.
     func judge(_ control: WidgetControl) async -> Verdict {
         guard case .run = control.action else { return .ok }
         let forms = control.kind == .toggle ? [control.argv(turningOn: true), control.argv(turningOn: false)] : [control.argv()]
+        return await judge(forms: forms.compactMap { $0 })
+    }
+
+    func judge(forms: [[String]]) async -> Verdict {
         var verdict = Verdict.ok
-        for argv in forms.compactMap({ $0 }) {
-            switch await judge(argv) {
-            case .ok: break
-            case .unchecked(let why): if verdict == .ok { verdict = .unchecked(why) }
-            case .refused(let why): return .refused(why)
-            }
+        for argv in forms {
+            verdict = verdict.and(await judge(argv))
+            if verdict.refused != nil { return verdict }
         }
         return verdict
     }
 
     func judge(_ argv: [String]) async -> Verdict {
         if let refusal = WidgetAction.refusal(argv) { return .refused(refusal) }
+        let name = argv[0]
         let rest = Array(argv.dropFirst())
+        let tools = await tools()
+        if name == "help" { return .ok }
+        let unlock = WidgetAction.run(argv).unlockReason
+        guard !tools.isEmpty else { return .unchecked("topo \(name) is judged at the tap", unlock: unlock) }
+        guard let tool = tools.first(where: { $0.name == name }) else {
+            return .refused("names topo \(name), and there is no such tool: " + tools.map(\.name).joined(separator: ", "))
+        }
         do {
-            switch argv[0] {
+            switch name {
             case "home":
-                guard let home else { return .unchecked("home is judged at the tap") }
+                let home = self.home ?? (tool as? HomeTool)
+                guard let home else { return .unchecked("home is judged at the tap", unlock: unlock) }
                 let call = try home.parse(rest)
                 guard let homes = await MainActor.run(body: { home.home.loadedHomes }) else {
-                    return .unchecked("HomeKit has not loaded a home on this launch, so it is judged in full at the tap")
+                    return .unchecked("HomeKit has not loaded a home on this launch, so it is judged in full at the tap; a lock's or a door's target named by id runs only unlocked",
+                                      unlock: unlock)
                 }
                 guard !homes.isEmpty else { return .refused("names a home, and no home is set up on this phone") }
-                try HomeTool.judge(call, in: homes, refusing: HomeTool.widgetRefused)
-            case "notify":
-                guard let notify else { return .unchecked("notify is judged at the tap") }
-                _ = try notify.parse(rest)
-            case "reminders":
-                guard let reminders else { return .unchecked("reminders is judged at the tap") }
-                _ = try reminders.parse(rest)
+                try HomeTool.judge(call, in: homes, refusing: [])
+                do {
+                    try HomeTool.judge(call, in: homes, refusing: HomeTool.widgetRefused)
+                } catch {
+                    return .unlock("sets a lock's or a door's target, or runs a scene that does or that cannot be read")
+                }
             case "look":
                 if let refusal = LookTool.refusal(rest) { return .refused(refusal) }
             default:
-                break
+                guard let reading = tool as? any ArgumentReading else {
+                    return .unchecked("topo \(name) has no reader to judge a call by before it runs, so it is judged at the tap",
+                                      unlock: unlock)
+                }
+                try reading.read(rest)
             }
         } catch {
             return .refused(Self.describe(error))
         }
-        return .ok
+        return unlock.map(Verdict.unlock) ?? .ok
     }
 
     static func describe(_ error: any Error) -> String {
@@ -453,5 +419,59 @@ struct WidgetRunJudge: Sendable {
         case let refusal as Arguments.Refusal: refusal.description
         default: error.localizedDescription
         }
+    }
+}
+
+/// A tool whose calls can be read without being run: the reader its own run starts with, which
+/// is what a widget's `run` is judged by at `set`. A call it does not take is thrown.
+protocol ArgumentReading: Tool {
+    func read(_ arguments: [String]) throws
+}
+
+extension HomeTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension NotifyTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension RemindersTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension CalendarTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension TimerTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension MapsTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension PerfTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension ContactsTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension ScreenTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension FilesTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension LogTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension PhotosTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+extension MusicTool: ArgumentReading { func read(_ arguments: [String]) throws { _ = try parse(arguments) } }
+
+/// What became of a preview's pictures.
+enum PreviewWritten { case paths([String]), ended, givenUp, failed(String) }
+
+/// Where a preview a hub's call asked for keeps its pictures: in `Attachment` records named for
+/// the call (`PreviewImages`), which the hub fetches and places in its own mind's home. Set only by
+/// `RemoteCallRunner` around the call's run, in-process: the tool service never sets it, so no
+/// argument of the guest's own `topo` can ask for a record to be written.
+struct RemotePreview: Sendable {
+    @TaskLocal static var current: RemotePreview?
+
+    let call: String
+    let save: @Sendable (_ n: Int, _ png: Data) async throws -> Void
+
+    /// Saves each picture in turn, the login and the bound judged before each save, so a call
+    /// whose login ended or that was given up on saves nothing more. Answers the records' names.
+    func keep(_ pictures: [Data], login: LoginLife.Epoch) async -> PreviewWritten {
+        guard pictures.count <= PreviewImages.most else {
+            return .failed("more pictures than a call carries (\(PreviewImages.most))")
+        }
+        var names: [String] = []
+        for (index, png) in pictures.enumerated() {
+            guard await login.isCurrent else { return .ended }
+            guard !Task.isCancelled else { return .givenUp }
+            do {
+                try await save(index + 1, png)
+            } catch {
+                return .failed("picture \(index + 1) could not be saved to iCloud")
+            }
+            names.append(PreviewImages.recordID(call: call, n: index + 1).name)
+        }
+        return .paths(names)
     }
 }

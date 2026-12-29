@@ -44,6 +44,7 @@ final class TopoMomentTests: XCTestCase {
         XCTAssertEqual(context.slot, "night")
         XCTAssertEqual(context.revision, 7)
         XCTAssertEqual(context.family, .accessoryRectangular)
+        XCTAssertTrue(context.standsAlone, "a card of one entry would draw minutes that never count")
         XCTAssertEqual(node, store.read(slot: "night")?.document.tree(for: .accessoryRectangular))
         guard case .text(let text) = node else { return XCTFail("\(node)") }
         XCTAssertEqual(text.text, "lights out")

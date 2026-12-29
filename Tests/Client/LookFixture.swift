@@ -12,7 +12,7 @@ enum LookFixture {
     /// three fields of the look and not one, since the badge's slab and the composer's open one
     /// are stones of their own. It is the count the reader answers with, so a compound — a
     /// shadow, a size, a font — is one.
-    static let fields = 250
+    static let fields = 296
 
     static let full = """
     {
@@ -109,6 +109,15 @@ enum LookFixture {
           "verticalPadding": 23,
           "surface": "material"
         },
+        "failed": {
+          "accent": ["#FF7700", "#0077FF"],
+          "fillOpacity": 0.45,
+          "strokeWidth": 7,
+          "cornerRadius": 6,
+          "horizontalPadding": 31,
+          "verticalPadding": 24,
+          "surface": "material"
+        },
         "minimumWidth": 90,
         "spacing": 17,
         "slot": 48,
@@ -116,7 +125,12 @@ enum LookFixture {
         "sendSymbol": "arrow.up",
         "sendFont": { "style": "footnote", "weight": "thin" },
         "sendInk": ["#AA00AA", "#00AAAA"],
-        "sendRestingOpacity": 0.8
+        "sendRestingOpacity": 0.8,
+        "resendSymbol": "arrow.counterclockwise",
+        "resendInk": ["#CC0011", "#11CC00"],
+        "cancelSymbol": "xmark",
+        "cancelInk": ["#0011CC", "#CC1100"],
+        "marginFont": { "style": "caption", "weight": "bold" }
       },
       "jewel": \(jewel),
       "press": {
@@ -133,8 +147,8 @@ enum LookFixture {
       },
       "settings": { "tint": ["#336699", "#99CCFF"], "codeFont": { "style": "largeTitle", "weight": "black" }, "broadcastButton": 60,
                     "signScale": 2, "signSpacing": 10, "signFont": { "style": "caption", "weight": "medium" },
-                    "signInk": ["#404850", "#B0B8C0"], "copiedInk": ["#205080", "#80C0F0"], "copiedBump": 1.15,
-                    "copiedPause": 1.5 },
+                    "signInk": ["#404850", "#B0B8C0"], "copiedBump": 1.15,
+                    "copiedPause": 1.5, "signOverPageScale": 1.25, "signOverPageTop": 90, "signOverPageSpeed": 300 },
       "composer": {
         "widthFraction": 0.55,
         "typingWidthFraction": 0.7,
@@ -155,6 +169,7 @@ enum LookFixture {
         "compactShare": 0.8,
         "dimmedSaturation": 2.5,
         "dimmedOpacity": 0.15,
+        "jumpScreens": 2.5,
         "flank": {
           "font": { "style": "caption2", "weight": "bold" },
           "ink": ["#0A0B0C", "#F5F4F3"],
@@ -165,7 +180,12 @@ enum LookFixture {
           "heldOpacity": 0.85,
           "slot": 31,
           "more": "plus.circle",
+          "file": "doc.text",
+          "photo": "photo.on.rectangle",
+          "camera": "camera.fill",
+          "screen": "record.circle",
           "keyboard": "pencil",
+          "jump": "arrow.down.to.line",
           "speaking": "bell",
           "muted": "bell.slash",
           "models": "gearshape",
@@ -191,11 +211,14 @@ enum LookFixture {
       "mascot": {
         "scale": 2,
         "clearance": 12,
-        "roamSpeed": 60,
-        "swimSpeed": 310,
+        "stride": 60,
         "roamSettle": 1.5,
-        "hurry": 4,
+        "hurry": 2.5,
+        "swimInterval": 0.02,
+        "workInterval": 0.04,
         "frameInterval": 0.05,
+        "restInterval": 0.1,
+        "restAfter": 6,
         "placement": "glass",
         "pin": {"x": 0.3, "y": 0.4},
         "debug": {
@@ -220,7 +243,15 @@ enum LookFixture {
       "bar": { "font": { "style": "caption", "weight": "heavy" }, "ink": ["#102030", "#D0E0F0"],
                "slider": { "width": 150, "height": 30, "padding": 9, "drop": 4, "inset": 20, "track": 2, "stop": 5, "knob": 12,
                            "restOpacity": 0.5, "restLabelOpacity": 0.6,
-                           "labelFont": { "style": "caption", "weight": "bold" }, "labelSpacing": 4 } }
+                           "labelFont": { "style": "caption", "weight": "bold" }, "labelSpacing": 4 } },
+      "work": { "shown": false, "font": { "style": "footnote", "weight": "bold" }, "glyphFont": { "style": "body", "weight": "regular" },
+                "chevronFont": { "style": "caption2", "weight": "heavy" }, "detailFont": { "style": "callout", "weight": "light" },
+                "headingFont": { "style": "caption", "weight": "black" },
+                "ink": ["#304050", "#D0C0B0"], "failed": ["#C02010", "#FF8070"], "accent": ["#106070", "#80D0E0"],
+                "detailBackground": ["#F0F0E8", "#202018"],
+                "ruleWidth": 3, "detailPadding": 10, "spacing": 7, "indent": 18, "glyphsShown": 12,
+                "inlineCharacters": 900, "inlineLines": 12, "glyphSpacing": 6, "lineSpacing": 8, "headingSpacing": 5, "inlineSpacing": 11,
+                "failedMark": 6, "opening": 0.3 }
     }
     """
 

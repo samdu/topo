@@ -14,55 +14,89 @@ import SwiftUI
 /// look of the screen it is compiled for, and `Look(.watch)`, `Look(.tv)` and `Look(.phone)` are
 /// reachable from any of them — which is how one screen's transcript is drawn under another's
 /// look, in a preview or in a render.
-struct Look: Equatable, Sendable {
-    var transcript: Transcript
-    /// What Topo's words are drawn as when they are more than a paragraph: headings, lists,
-    /// quotes, rules and code.
-    var markdown: Markdown
-    /// The person's own turn, which is enclosed.
-    var bubble: Enclosure
-    /// Topo's turn, which is not: the same fields set to nothing, so the words sit in the column
-    /// as plain text. It is a field rather than a branch in the view, so a look that wants Topo's
-    /// side drawn differently says so here and no view changes.
-    var plain: Enclosure
-    /// The glass a cabochon is cut from. One value, so the mark in the navigation bar and the
-    /// microphone are poured from the same slab.
-    var jewel: Jewel
-    /// How a mark is pressed into a cabochon. One value, so the octopus in the bar and the
-    /// microphone in the well are cut to the same depth.
-    var press: Press
-    /// The mark at the trailing edge of the navigation bar.
-    var badge: Badge
-    /// The sheet the badge opens.
-    var settings: Settings
-    /// The lozenge under the transcript, and the microphone set into it.
-    var composer: Composer
-    /// The person's next turn: the field it is written in, in the glass, and the row it is drawn
-    /// in at the end of the transcript.
-    var draft: Draft
-    /// The controls at the leading edge of the navigation bar.
-    var bar = Bar()
-    /// Topo himself, over the chat.
-    var mascot: Mascot
-    /// What the models the chat offers are called.
-    var mind = Mind()
-    /// What stands in the transcript's place until the log has been read.
-    var reading = Reading()
-    /// The bars that show what a new install is still fetching and preparing.
-    var setup = Setup()
+///
+/// The values are held behind one pointer, copied when a copy is changed. A view that reads the
+/// look keeps it in itself, every modifier around that view keeps the view, and SwiftUI builds
+/// them all on the main thread's stack, which an iPhone gives 1008 KB: held inline, the look's
+/// kilobytes are there once for each of them, and the chat alone runs the stack out.
+@dynamicMemberLookup
+struct Look: Equatable, Sendable, CustomReflectable {
+    private var held: Held
 
-    init(_ screen: Screen = .current) {
-        transcript = Transcript(screen)
-        markdown = Markdown(screen)
-        bubble = .bubble(screen)
-        plain = .plain
-        jewel = Jewel()
-        press = Press()
-        badge = Badge()
-        settings = Settings()
-        composer = Composer()
-        draft = Draft(screen)
-        mascot = Mascot()
+    init(_ screen: Screen = .current) { held = Held(Values(screen)) }
+
+    subscript<Value>(dynamicMember value: WritableKeyPath<Values, Value>) -> Value {
+        get { held.values[keyPath: value] }
+        set {
+            if !isKnownUniquelyReferenced(&held) { held = Held(held.values) }
+            held.values[keyPath: value] = newValue
+        }
+    }
+
+    /// The values and not the pointer: what a look is walked by, field by field.
+    var customMirror: Mirror { Mirror(reflecting: held.values) }
+
+    static func == (a: Look, b: Look) -> Bool { a.held === b.held || a.held.values == b.held.values }
+
+    /// Changed only by the one look that holds it, so no two threads ever change one.
+    private final class Held: @unchecked Sendable {
+        var values: Values
+        init(_ values: Values) { self.values = values }
+    }
+
+    /// What a look holds: `look.composer` is this one's.
+    struct Values: Equatable, Sendable {
+        var transcript: Transcript
+        /// What Topo's words are drawn as when they are more than a paragraph: headings, lists,
+        /// quotes, rules and code.
+        var markdown: Markdown
+        /// The person's own turn, which is enclosed.
+        var bubble: Enclosure
+        /// Topo's turn, which is not: the same fields set to nothing, so the words sit in the column
+        /// as plain text. It is a field rather than a branch in the view, so a look that wants Topo's
+        /// side drawn differently says so here and no view changes.
+        var plain: Enclosure
+        /// The glass a cabochon is cut from. One value, so the mark in the navigation bar and the
+        /// microphone are poured from the same slab.
+        var jewel: Jewel
+        /// How a mark is pressed into a cabochon. One value, so the octopus in the bar and the
+        /// microphone in the well are cut to the same depth.
+        var press: Press
+        /// The mark at the trailing edge of the navigation bar.
+        var badge: Badge
+        /// The sheet the badge opens.
+        var settings: Settings
+        /// The lozenge under the transcript, and the microphone set into it.
+        var composer: Composer
+        /// The person's next turn: the field it is written in, in the glass, and the row it is drawn
+        /// in at the end of the transcript.
+        var draft: Draft
+        /// The controls at the leading edge of the navigation bar.
+        var bar = Bar()
+        /// Topo himself, over the chat.
+        var mascot: Mascot
+        /// What the models the chat offers are called.
+        var mind = Mind()
+        /// What stands in the transcript's place until the log has been read.
+        var reading = Reading()
+        /// The bars that show what a new install is still fetching and preparing.
+        var setup = Setup()
+        /// The row under a person's turn saying what the guest did before it answered.
+        var work = Work()
+
+        init(_ screen: Screen = .current) {
+            transcript = Transcript(screen)
+            markdown = Markdown(screen)
+            bubble = .bubble(screen)
+            plain = .plain
+            jewel = Jewel()
+            press = Press()
+            badge = Badge()
+            settings = Settings()
+            composer = Composer()
+            draft = Draft(screen)
+            mascot = Mascot()
+        }
     }
 
     /// The three screens the client is drawn on.
@@ -504,8 +538,7 @@ struct Look: Equatable, Sendable {
         /// pixel, and the space between him and the line under him.
         var signScale: CGFloat = 1.5
         var signSpacing: CGFloat = 4
-        /// The line under him: what a tap on the sign does, then that the code is copied, which
-        /// is a confirmation and wears `highlight`.
+        /// The line under him while he holds the sign: what a tap on it does.
         var signFont = Font.footnote
         /// The largest a look document sets the line in, in points, and the most the line is
         /// drawn in at any text size: two lines of it, a style past that shrunk to fit, to a
@@ -514,12 +547,20 @@ struct Look: Equatable, Sendable {
         static let signLineMost: CGFloat = 84
         static let signLineShrink: CGFloat = 0.25
         var signInk = Theme.textMuted
-        var copiedInk = Theme.highlight
-        /// How far the sign jumps at the tap, and how long the confirmation stands before
-        /// GitHub's page opens over it.
+        /// How far the sign jumps at the tap, and how long the board says Copied after a copy,
+        /// which at the foot of the page is also how long before GitHub's page opens over it.
         var copiedBump: CGFloat = 1.08
         var copiedPause: CGFloat = 0.9
         static let copiedPauseRange: ClosedRange<Double> = 0...3
+        /// Topo over GitHub's page while it is up: points an art pixel, and how far under the top of
+        /// the screen's safe area the top of his sign's board stands once he has swum there, which
+        /// is below the browser's own bar, so its close button and the page's address stay in sight.
+        var signOverPageScale: CGFloat = 1
+        var signOverPageTop: CGFloat = 84
+        static let signOverPageTopRange: ClosedRange<Double> = 80...400
+        /// How fast he comes up from the foot of the screen to that place, in points a second.
+        var signOverPageSpeed: CGFloat = 240
+        static let signOverPageSpeedRange: ClosedRange<Double> = 60...2000
     }
     /// The lozenge under the transcript, a floating pane of glass in one of two forms. At rest it
     /// carries two flanks and, set into the middle of it, the microphone in its well. With the
@@ -552,7 +593,7 @@ struct Look: Equatable, Sendable {
         /// From the pane's leading edge to the axis of Topo's body where the look places him on
         /// the glass, as far as keeps his reach inside the transcript's width (`MascotPerch`).
         var perchInset: CGFloat = 44
-        /// What the pane is made of: the system's glass where there is any, a material below it.
+        /// What the pane is made of.
         var surface: Surface = .glass
         /// The colour the pane takes while the microphone is open, and the alpha it takes it at.
         /// Clear otherwise: the same value at nothing, so the change is an animation and not a
@@ -583,6 +624,10 @@ struct Look: Equatable, Sendable {
         var flank = Flank()
         var well = Well()
         var glyph = Glyph()
+
+        /// How far above the transcript's end the way back to it is offered (`JumpToLatest`), in
+        /// screens of the transcript's own visible height.
+        var jumpScreens: CGFloat = 1
 
         /// The jewel while the microphone is open: the same stone under a milky veil, with less
         /// shade cut into it, so it reads pale under the thumb.
@@ -621,7 +666,18 @@ struct Look: Equatable, Sendable {
             /// The marks: everything else, and the way to the keyboard, on the glass; and in the
             /// navigation bar, replies read aloud and muted, and the model. SF Symbol names.
             var more = "plus"
+            /// The marks of what the control for everything else offers: a file from the
+            /// phone's file picker, a photo from the library and one taken with the camera. Drawn
+            /// in the system's own menu, and the file's and the photo's beside the thing in the
+            /// sheet (a capture is an image there), so only the names are the look's.
+            var file = "doc"
+            var photo = "photo"
+            var camera = "camera"
+            /// The way to share the screen, in the same menu.
+            var screen = "rectangle.dashed.badge.record"
             var keyboard = "keyboard"
+            /// The way back to the newest turn, beside the way to the keyboard at rest.
+            var jump = "chevron.down"
             var speaking = "speaker.wave.2.fill"
             var muted = "speaker.slash.fill"
             /// The model's control, and the same control while the slider it opens is open.
@@ -699,23 +755,38 @@ struct Look: Equatable, Sendable {
         /// picture; not from the transcript's own edges, where what he keeps is his reach
         /// (`MascotSprite.reach`), so the margin beside a reply holds him. A new roost within this of where he stands is not a move.
         var clearance: CGFloat = 8
-        /// How fast he goes from one roost to the next, in points a second on average, eased at
-        /// both ends: a stroll, so as not to call attention to himself.
-        var roamSpeed: CGFloat = 40
-        /// How fast he goes to the model slider when it opens, along it as the model changes and,
-        /// where the look places him, home when it shuts, in points a second: a swim, since he
-        /// was called and is not strolling.
-        var swimSpeed: CGFloat = 240
-        /// How many times `roamSpeed` he goes while anything is over him — a turn, a line under
-        /// the transcript, the keyboard — dropping back to the stroll the frame he is clear.
-        var hurry: CGFloat = 10
+        /// How far one stroke of his swim carries him at the cruise, in points (`MascotSwim`): a
+        /// stroke takes 1.07 s, so a swim of a screen's height is a handful of snaps, and a short
+        /// one a single one.
+        var stride: CGFloat = 93
+        /// How many times the cruise his strokes come in a hurry, covering the same ground: when
+        /// anything is over him as a swim begins, for the shot he takes before the words stop,
+        /// and for every swim the look places him by.
+        var hurry: CGFloat = 1.7
         /// How long the chat's geometry has to hold still before he picks a new roost, in
         /// seconds: the transcript reports its geometry on every frame of a scroll, and he goes
         /// once it settles, not on every frame of it.
         var roamSettle = 0.6
-        /// How long a frame of him is on the screen, in seconds: a thirtieth, which is what his
-        /// motion was judged at and half the work of the display's rate.
-        var frameInterval = 1.0 / 30
+        /// How long a frame of him is on the screen while he swims, in seconds: a sixtieth, the
+        /// picture and where it is moved together, since a jet read at 24 is a jump.
+        var swimInterval = 1.0 / 60
+        /// How long a frame lasts while he wears a pose of a turn's (thinking, searching, building,
+        /// writing, calendar), in seconds: a thirtieth.
+        var workInterval = 1.0 / 30
+        /// How long a frame of him is on the screen, in seconds, while he idles: a twenty-fourth,
+        /// which is the slowest his motion reads as motion. The display gives the nearest rate it
+        /// has in reach of it: a ProMotion screen draws him at 24 exactly, a 60 Hz one, which has
+        /// no 24, at 20.
+        var frameInterval = 1.0 / 24
+        /// How long a frame lasts once he has rested, in seconds: a twelfth, half the frames of
+        /// `frameInterval`, for the idle cycle of a Topo with nothing to do, his breathing, his
+        /// blinking, his yoga and the corner. Never shorter than `frameInterval`: a rest is not
+        /// faster than work.
+        var restInterval = 1.0 / 12
+        /// How long he has to have been at rest — idle, standing still, no finger on him —
+        /// before his frames come at `restInterval`, in seconds. Anything he does brings its own
+        /// rate back on the frame it is seen.
+        var restAfter = 4.0
         /// Where he sits, as a policy: roaming the gaps the words leave, on the composer's glass,
         /// or pinned at `pin`. A drag on him writes `pinned` and the pin to this device's override
         /// (`Tuning`).
@@ -766,9 +837,10 @@ struct Look: Equatable, Sendable {
     /// drawn at the size the landed turn will be, because it is that turn before it is said: what
     /// is here is only what the field and the row have of their own.
     ///
-    /// It is not a turn yet, and its two enclosures say so. A turn a process puts into the
+    /// It is not a turn yet, and its three enclosures say so. A turn a process puts into the
     /// transcript is `secondary`, and so is the person's own turn while it is still being
-    /// written; a turn on its way is `signal`, which is the palette's measured liveness. The
+    /// written; a turn on its way is `signal`, which is the palette's measured liveness, and one
+    /// the line stopped on with something failed is red. The
     /// draft becomes a turn of the person's, in `bubble`'s primary, by landing in the log.
     struct Draft: Equatable, Sendable {
         /// What the words are drawn on while they are being written, and while the turn is on
@@ -777,6 +849,9 @@ struct Look: Equatable, Sendable {
         /// draft leaves the bubble — and the row keeps its shape as the turn lands.
         var written: Enclosure
         var sending: Enclosure
+        /// What the words of a turn the line stopped on are drawn on: something failed for the
+        /// person, and nothing goes until the line goes again. The same shape again, in red.
+        var failed: Enclosure
         /// The least width the field keeps in the glass, so the caret has somewhere to sit: the
         /// pane's own spacing yields before the field goes under it (`ComposerPlan.Columns`).
         var minimumWidth: CGFloat = 160
@@ -798,10 +873,25 @@ struct Look: Equatable, Sendable {
         /// What the send fades to with nothing to send, so an empty field's control says it is
         /// not to be pressed rather than being pressed and doing nothing.
         var sendRestingOpacity = 0.35
+        /// The margin beside a turn on its way, in the slot: the resend that stands in for the
+        /// spinner once the line stopped on the turn, and the cancel beside a turn that waits and
+        /// can be taken back. Each an SF Symbol's name and its ink; one type for both.
+        var resendSymbol = "arrow.clockwise.circle.fill"
+        var resendInk = Color.red
+        var cancelSymbol = "xmark.circle"
+        var cancelInk = Theme.textMuted
+        var marginFont: Font = .title2
 
         init(_ screen: Screen = .current) {
             written = .draft(screen, accent: Theme.secondary)
             sending = .draft(screen, accent: Theme.signal)
+            failed = .draft(screen, accent: .red)
+        }
+
+        /// What a turn on its way is drawn on: `failed` once the line stopped on it with
+        /// something failed, `sending` otherwise.
+        func onItsWay(stopped: Bool) -> Enclosure {
+            stopped ? failed : sending
         }
     }
 }
@@ -817,6 +907,53 @@ extension Look {
         var font: Font = .body
         static let largestFont: Double = 34
         var ink = Theme.textMuted
+    }
+
+    /// The work row (`WorkRow`): closed, one line of a glyph per step and the count of calls;
+    /// open, a line per step; a line opened, that step in full.
+    struct Work: Equatable, Sendable {
+        /// Whether the row is drawn at all: off, no turn's work is drawn, scrolled to or kept
+        /// in view, on this device or wherever the look says so (`work.shown`).
+        var shown = true
+        /// The closed line, and each step's line.
+        var font: Font = .system(size: 11, weight: .medium, design: .monospaced)
+        /// A glyph on the closed line.
+        var glyphFont: Font = .system(size: 12)
+        /// The chevron at the closed line's leading end.
+        var chevronFont: Font = .system(size: 9, weight: .semibold)
+        /// A step opened: its input, its result, a thought's text.
+        var detailFont: Font = .system(size: 11, design: .monospaced)
+        /// The heading over each part of a step opened.
+        var headingFont: Font = .system(size: 9, weight: .semibold, design: .monospaced)
+        var ink = Theme.textMuted
+        /// A call that failed: its mark on the closed line, its heading and its cross.
+        var failed = Color.red
+        /// The rule down the leading edge of a step opened, and its "show all".
+        var accent = Theme.textMuted
+        /// Behind a step opened.
+        var detailBackground = Theme.textMuted.opacity(0.08)
+        var ruleWidth: CGFloat = 2
+        var detailPadding: CGFloat = 8
+        /// From the closed line to the lines under it, and between those lines.
+        var spacing: CGFloat = 5
+        /// How far the lines are set in from the closed line.
+        var indent: CGFloat = 14
+        /// Glyphs on the closed line before the rest are counted as "+n".
+        var glyphsShown = 24
+        /// How much of a step's part is drawn inline before "show all" opens it on a sheet.
+        var inlineCharacters = 1_200
+        var inlineLines = 18
+        /// Between the closed line's glyphs; between a step line's glyph, words and outcome;
+        /// between a part's heading and its text.
+        var glyphSpacing: CGFloat = 4
+        var lineSpacing: CGFloat = 6
+        var headingSpacing: CGFloat = 3
+        /// Between a reply's words and a row of the steps drawn between them (`TurnRow.Between`).
+        var inlineSpacing: CGFloat = 8
+        /// The side of the mark on a failed call's glyph.
+        var failedMark: CGFloat = 4
+        /// How long a depth takes to open or close, in seconds.
+        var opening: Double = 0.18
     }
 
     /// The setup's meter: a thin bar for each part of an install still to come, one over the

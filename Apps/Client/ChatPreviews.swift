@@ -119,6 +119,14 @@ enum PreviewTurns {
         """),
     ])
 
+    /// A reply written in two messages with a search between them: its first paragraph is
+    /// `betweenFirst`, which `TOPO_DEBUG_WORK=between`'s search is drawn after.
+    static let betweenFirst = "The warnings doubled overnight: 38 today against 19 a week ago."
+    static let between: [Turn] = make([
+        (.person, "Why did the log double?"),
+        (.assistant, betweenFirst + "\n\nThey are the scheduled certificate rotation, so nothing to worry about."),
+    ])
+
     /// Replies with a link in them: one whose first words are not the link, and one whose linked
     /// words run past the end of a line on any phone, so the link is on two lines. What a UI
     /// suite taps to hold that the linked words are the tap target and the words round them are
@@ -133,7 +141,8 @@ enum PreviewTurns {
 
     /// One reply holding each kind of block a reply can: words before and after a break as a
     /// turn with a tool call in the middle of it lands, a link, a table, and an image.
-    static let blocks: [Turn] = make([
+    /// This device writes it, so its image is read through the guest as its own reply's is.
+    static let blocks: [Turn] = make(writer: DeviceIdentity.current, [
         (.person, "How big are the look files?"),
         (.assistant, """
         Let me look at the folder.
@@ -152,11 +161,11 @@ enum PreviewTurns {
         """),
     ])
 
-    private static func make(_ lines: [(TurnRole, String)]) -> [Turn] {
+    private static func make(writer: DeviceID = hub, _ lines: [(TurnRole, String)]) -> [Turn] {
         var turns: [Turn] = []
         var previous: TurnRef?
         for (index, (role, text)) in lines.enumerated() {
-            let ref = TurnRef(device: role == .person ? phone : hub, sequence: Int64(index + 1))
+            let ref = TurnRef(device: role == .person ? phone : writer, sequence: Int64(index + 1))
             let at = Date(timeIntervalSinceNow: Double(index - lines.count) * 90)
             turns.append(Turn(ref: ref, parents: previous.map { [$0] } ?? [], role: role, text: text, at: at))
             previous = ref
@@ -205,20 +214,14 @@ struct ChatCanvas: View {
                 .toolbar {
                     if !models.isEmpty {
                         ToolbarItem(placement: .topBarLeading) { ChatBar.Mute(readsAloud: readsAloud) }
-                        if #available(iOS 26, *) {
-                            ToolbarSpacer(.fixed, placement: .topBarLeading)
-                        }
+                        ToolbarSpacer(.fixed, placement: .topBarLeading)
                         ToolbarItem(placement: .topBarLeading) {
                             ChatBar.ModelButton(chosen: models.first { $0.id == chosen }?.name ?? "", open: modelsOpen)
                         }
                     }
-                    // The same bar the chat puts the badge in: from iOS 26 on it puts none of
-                    // its own glass behind the jewel, which is the whole of the control.
-                    if #available(iOS 26, *) {
-                        badgeItem.sharedBackgroundVisibility(.hidden)
-                    } else {
-                        badgeItem
-                    }
+                    // The same bar the chat puts the badge in: it puts none of its own glass
+                    // behind the jewel, which is the whole of the control.
+                    badgeItem.sharedBackgroundVisibility(.hidden)
                 }
                 .safeAreaInset(edge: .bottom) {
                     Composer(draft: draft, mic: mic)

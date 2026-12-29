@@ -1,3 +1,4 @@
+import TopoIdentity
 import XCTest
 
 @testable import Topo
@@ -88,7 +89,15 @@ final class VaultHomeTests: XCTestCase {
     func testARootPickMakesTheVaultUnderObsidian() {
         let picked = folder("\(mobileDocuments)/com~apple~CloudDocs")
         XCTAssertEqual(VaultHome.folder(for: .iCloudDriveRoot, picked: picked).path,
-                       "\(mobileDocuments)/com~apple~CloudDocs/Obsidian/\(VaultHome.vaultName)")
+                       "\(mobileDocuments)/com~apple~CloudDocs/Obsidian/Topo")
+    }
+
+    /// Two apps that mirrored one folder would each take the other's notes for the person's edits.
+    func testTopoTestsVaultIsAFolderOfItsOwn() {
+        let picked = folder("\(mobileDocuments)/com~apple~CloudDocs")
+        let test = TopoIdentity(info: ["TopoID": "zone.hexagon.topo.test", "TopoName": "Topo Test"])
+        XCTAssertEqual(VaultHome.folder(for: .iCloudDriveRoot, picked: picked, identity: test).path,
+                       "\(mobileDocuments)/com~apple~CloudDocs/Obsidian/Topo Test")
     }
 
     // MARK: The root, and the picker's hint

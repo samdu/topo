@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Testing
 import TopoProxy
+import TopoProxyTestSupport
 @testable import TopoTools
 
 @Suite struct ToolServiceTests {
@@ -256,7 +257,7 @@ import TopoProxy
     /// port other than the old one.
     @Test func relistenStartsANewListenerWhateverBecameOfTheOldPort() async throws {
         let tool = ScriptedTool()
-        let (service, first, _) = try await startedService([tool])
+        let (service, first, _) = try await startedServiceOnTestPort([tool])
         defer { Task { await service.stop() } }
         let token = await service.token
         await service.set(hearsLoss: false)
@@ -273,6 +274,31 @@ import TopoProxy
         let (head, body) = call(port: second, token: token, ["echo", "x"])
         #expect(try await exchange(port: second, head, body: body).status == 200)
         #expect(tool.calls == [["x"]], "the call reached a listener other than the service's")
+    }
+
+    /// `relisten(on:)` takes the same port back, with the same token, and refuses one another
+    /// listener holds.
+    @Test func relistenOnTakesTheSamePortBackAndNeverAnotherListeners() async throws {
+        let tool = ScriptedTool()
+        let (service, first, _) = try await startedServiceOnTestPort([tool])
+        defer { Task { await service.stop() } }
+        let token = await service.token
+        await service.set(hearsLoss: false)
+        await service.listener?.cancel()
+        #expect(try await service.relisten(on: first) == first)
+        #expect(await service.token == token)
+        let (head, body) = call(port: first, token: token, ["echo", "x"])
+        #expect(try await exchange(port: first, head, body: body).status == 200)
+        #expect(tool.calls == [["x"]])
+
+        await service.listener?.cancel()
+        for _ in 0..<500 where await LoopbackProbe.answers(port: first, within: .milliseconds(200)) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let squatter = try await squat(first)
+        defer { squatter.cancel() }
+        await #expect(throws: (any Error).self) { _ = try await service.relisten(on: first) }
+        #expect(await service.port == nil)
     }
 
     /// A port that cannot be bound fails the start rather than leaving it waiting.
@@ -366,5 +392,112 @@ private final class HeldAnswer: @unchecked Sendable {
         lock.withLock { let held = waiting; waiting = []; return held }.forEach { $0.resume() }
         for _ in 0..<200 where lock.withLock({ answers.isEmpty }) { try? await Task.sleep(for: .milliseconds(10)) }
         return lock.withLock { answers }
+    }
+}
+
+@Suite struct BuildFactsTests {
+    @Test func theEnvironmentNamesTheBuildFromItsInfoPlist() {
+        let info: [String: Any] = ["CFBundleVersion": "1234567", "CFBundleShortVersionString": "0.1",
+                                   "TopoSourceCommit": "873f6faf0000", "TopoChannel": "dev", "CFBundleName": "Topo"]
+        #expect(BuildFacts.environment(info: info) == ["TOPO_BUILD": "1234567", "TOPO_VERSION": "0.1",
+                                                       "TOPO_COMMIT": "873f6faf0000", "TOPO_CHANNEL": "dev"])
+    }
+
+    @Test func aBlankOrMissingKeyLeavesItsVariableOut() {
+        let xcode: [String: Any] = ["CFBundleVersion": "1", "CFBundleShortVersionString": "0.1",
+                                    "TopoSourceCommit": "", "TopoChannel": " "]
+        #expect(BuildFacts.environment(info: xcode) == ["TOPO_BUILD": "1", "TOPO_VERSION": "0.1"])
+        #expect(BuildFacts.environment(info: nil).isEmpty)
+        #expect(BuildFacts.environment(info: ["CFBundleVersion": 7]).isEmpty)
+    }
+}
+
+/// What a call carries from the listener that accepted it (`ToolCall.context`).
+@Suite struct ToolCallContextTests {
+    /// A tool that answers with the context its call carries.
+    struct Says: Tool {
+        let name = "says"
+        let summary = "the call's context"
+        let usage = "topo says"
+        func run(_ arguments: [String]) async -> ToolReply {
+            .ok("\(ToolCall.context.map { "\($0)" } ?? "none")\n")
+        }
+    }
+
+    /// Each listener's calls carry the context it was started with, and one started since carries
+    /// its own; a listener started with none hands none on.
+    @Test func aCallCarriesItsListenersContext() async throws {
+        let (service, plain, _) = try await startedService([Says()])
+        defer { Task { await service.stop() } }
+        let token = await service.token
+        func said(_ port: UInt16) async throws -> String? {
+            let (head, body) = call(port: port, token: token, ["says"])
+            return try await exchange(port: port, head, body: body).body
+        }
+        #expect(try await said(plain)?.hasSuffix("none\n") == true)
+        let first = try await service.relisten(context: "launch 1")
+        #expect(try await said(first)?.hasSuffix("launch 1\n") == true)
+        let second = try await service.relisten(context: "launch 2")
+        #expect(try await said(second)?.hasSuffix("launch 2\n") == true)
+    }
+
+    /// A tool that waits at its start until let go, then keeps the context it reads.
+    final class Parked: Tool, @unchecked Sendable {
+        let name = "parked"
+        let summary = "the call's context, read once let go"
+        let usage = "topo parked"
+        private let lock = NSLock()
+        private var _arrived = false
+        private var _read: String?
+        private var gate: CheckedContinuation<Void, Never>?
+        private var released = false
+        var arrived: Bool { lock.withLock { _arrived } }
+        var read: String? { lock.withLock { _read } }
+
+        func letGo() {
+            let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                released = true
+                defer { gate = nil }
+                return gate
+            }
+            waiting?.resume()
+        }
+
+        func run(_ arguments: [String]) async -> ToolReply {
+            await withCheckedContinuation { continuation in
+                let now = lock.withLock { () -> Bool in
+                    _arrived = true
+                    if released { return true }
+                    gate = continuation
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+            let context = ToolCall.context.map { "\($0)" } ?? "none"
+            lock.withLock { _read = context }
+            return .ok(context + "\n")
+        }
+    }
+
+    /// A call accepted under one launch carries that launch for its whole run: a listener started
+    /// for the next while it waits is not where its context comes from.
+    @Test func aCallParkedAcrossARelistenKeepsTheContextItWasAcceptedUnder() async throws {
+        let parked = Parked()
+        let (service, _, _) = try await startedService([parked, Says()])
+        defer { Task { await service.stop() } }
+        defer { parked.letGo() }
+        let token = await service.token
+        let first = try await service.relisten(context: "launch 1")
+        let (parkedHead, parkedBody) = call(port: first, token: token, ["parked"])
+        let parkedCall = Task { try? await exchange(port: first, parkedHead, body: parkedBody) }
+        defer { parkedCall.cancel() }
+        for _ in 0..<500 where !parked.arrived { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(parked.arrived, "the call never reached the tool")
+        let second = try await service.relisten(context: "launch 2")
+        parked.letGo()
+        for _ in 0..<500 where parked.read == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(parked.read == "launch 1")
+        let (head, body) = call(port: second, token: token, ["says"])
+        #expect(try await exchange(port: second, head, body: body).body.hasSuffix("launch 2\n"))
     }
 }

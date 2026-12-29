@@ -1,13 +1,12 @@
 import SwiftUI
-import TopoAuth
 import TopoCore
+import UserNotifications
 import WatchKit
 
 @main
 struct TopoWatchApp: App {
     @WKApplicationDelegateAdaptor(TopoWatchDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
-    @State private var signIn = SignIn(store: InMemoryTokenStore())
     @State private var transcript: TranscriptStore
     @State private var cues: WatchCues
 
@@ -23,12 +22,14 @@ struct TopoWatchApp: App {
 
     var body: some Scene {
         WindowGroup {
-            WatchRootView(store: transcript).environment(signIn)
+            WatchRootView(store: transcript)
                 .onOpenURL { url in Task { await cues.open(url) } }
         }
         .onChange(of: phase) { _, phase in
             if phase == .active { Task { await cues.drain() } }
         }
+        // A notice's long look, its buttons set from its own payload (`NoticeController`).
+        WKNotificationScene(controller: NoticeController.self, category: NoticeButtons.category)
     }
 }
 
@@ -37,6 +38,8 @@ struct TopoWatchApp: App {
 final class TopoWatchDelegate: NSObject, WKApplicationDelegate {
     func applicationDidFinishLaunching() {
         WKApplication.shared().registerForRemoteNotifications()
+        // The notices' one category, which asks for nothing: the buttons are each notification's.
+        UNUserNotificationCenter.current().setNotificationCategories([NoticeButtons.registeredCategory()])
         Task { @MainActor in
             WatchSurfaceSync.shared.scheduleRefresh()
             try? await SurfacePush.ensureSubscription()

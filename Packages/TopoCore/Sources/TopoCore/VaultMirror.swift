@@ -106,11 +106,20 @@ public actor VaultMirror {
     private let disk = FileManager.default
     private var writer: NoteWriter?
     private var synced: State?
+    /// Told of every coordinated access this mirror asks for, on the coordination queue and
+    /// before the coordinator is asked: the URL and whether it is a read. Nothing but a test
+    /// sets it, to know that a sync is parked behind another accessor rather than guess.
+    private let asking: (@Sendable (URL, Bool) -> Void)?
 
     public init(directory: URL, store: MemoryStore, device: DeviceID) {
+        self.init(directory: directory, store: store, device: device, asking: nil)
+    }
+
+    init(directory: URL, store: MemoryStore, device: DeviceID, asking: (@Sendable (URL, Bool) -> Void)?) {
         self.directory = directory
         self.store = store
         self.device = device
+        self.asking = asking
     }
 
     /// Pushes what changed on disk, then writes back what the store holds.
@@ -208,7 +217,7 @@ public actor VaultMirror {
         // next pass is made by that pass.
         guard !FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) else { return }
         _ = try await Self.coordinated(directory, reading: false,
-                                       options: NSFileCoordinator.WritingOptions.forMerging.rawValue) { url, cancellation -> Bool in
+                                       options: NSFileCoordinator.WritingOptions.forMerging.rawValue, asking: asking) { url, cancellation -> Bool in
             try cancellation.check()
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             return true
@@ -222,7 +231,7 @@ public actor VaultMirror {
     /// else would ever take these away.
     private func sweepScratch() async throws {
         _ = try await Self.coordinated(directory, reading: false,
-                                       options: NSFileCoordinator.WritingOptions.forMerging.rawValue) { url, cancellation -> Bool in
+                                       options: NSFileCoordinator.WritingOptions.forMerging.rawValue, asking: asking) { url, cancellation -> Bool in
             guard let walk = FileManager.default.enumerator(at: url,
                                                             includingPropertiesForKeys: [.isDirectoryKey],
                                                             options: []) else { return true }
@@ -346,14 +355,18 @@ public actor VaultMirror {
     /// in, opened with no link resolved anywhere under the vault, so the comparison, the
     /// write and the file it lands as are all the same folder — the one that stood there
     /// when the block opened it, not whatever a path lookup would find each time.
-    private func coordinatedReplace(_ url: URL, expecting: String?, with text: String) async throws -> DiskOutcome {
+    private func coordinatedReplace(_ url: URL, expecting: String?, with text: String, making: Bool = true) async throws -> DiskOutcome {
         try await Self.coordinated(url, reading: false,
-                                   options: NSFileCoordinator.WritingOptions.forReplacing.rawValue) { url, cancellation in
+                                   options: NSFileCoordinator.WritingOptions.forReplacing.rawValue, asking: asking) { url, cancellation in
             // Before the way down is made, which is a change to the person's folder like any
             // other: the coordinator's wait is unbounded and the sign-out may have happened
             // in it.
-            guard let folder = try self.openFolder(of: url, creating: true, check: cancellation.check)
-            else { return DiskOutcome.blocked("the way down to it is not the vault's") }
+            guard let folder = try self.openFolder(of: url, creating: making, check: cancellation.check)
+            else {
+                guard !making, !FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path(percentEncoded: false))
+                else { return DiskOutcome.blocked("the way down to it is not the vault's") }
+                return DiskOutcome.gone
+            }
             defer { close(folder) }
             let name = url.lastPathComponent
             switch self.reading(name, in: folder) {
@@ -395,7 +408,7 @@ public actor VaultMirror {
     /// and the name is taken out of the folder this block opened rather than off a path.
     private func coordinatedRemove(_ url: URL, expecting: String?) async throws -> DiskOutcome {
         try await Self.coordinated(url, reading: false,
-                                   options: NSFileCoordinator.WritingOptions.forDeleting.rawValue) { url, cancellation in
+                                   options: NSFileCoordinator.WritingOptions.forDeleting.rawValue, asking: asking) { url, cancellation in
             guard let folder = try self.openFolder(of: url) else {
                 return DiskOutcome.blocked("the way down to it is not the vault's")
             }
@@ -713,13 +726,47 @@ public actor VaultMirror {
         case blocked(String)
     }
 
+    /// Every text file under one folder of the vault, by its path, read as `contents(at:)` reads
+    /// one: inside a coordination, with no link followed, and beside them the names that hold
+    /// something this could not read, which are not absences. Hidden names are left out, and a
+    /// folder that is not there holds nothing.
+    public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>) {
+        try await coordinatedRead(url(of: folder)) { _ in
+            let scan = try self.walkTree(under: folder)
+            return (scan.files, scan.unreadable)
+        }
+    }
+
+    /// What became of a `replace`.
+    public enum Replaced: Sendable, Equatable {
+        case written
+        /// The folder no longer held what the caller had read, and holds this now (nil: nothing, or
+        /// not even the folder the file goes in). Nothing was written.
+        case changed(String?)
+        case blocked(String)
+    }
+
+    /// Writes one file into a folder the vault has, as an editor saving it would, only while it
+    /// still holds `expecting` (nil: only while nothing is there), so an edit that landed meanwhile
+    /// is never written over. A sync carries it to the store. Like an editor's, it may land while a
+    /// sync runs: each access is coordinated on its own, a sync holds none while it waits on the
+    /// store, and it compares every file again before it changes it.
+    public func replace(_ path: VaultPath, expecting: String?, with text: String) async throws -> Replaced {
+        switch try await coordinatedReplace(url(of: path), expecting: expecting, with: text, making: false) {
+        case .done: return .written
+        case .gone: return .changed(nil)
+        case .different(let current): return .changed(current)
+        case .blocked(let why): return .blocked(why)
+        }
+    }
+
     /// The folder is shared with every other app that can reach a document
     /// folder, so nothing here reads or writes it uncoordinated: a read waits
     /// out a save in progress rather than seeing half of one, and a write is
     /// announced to whoever has the file open.
     private nonisolated func coordinatedRead<T: Sendable>(_ url: URL,
                                                           _ body: @escaping @Sendable (URL) throws -> T) async throws -> T {
-        try await Self.coordinated(url, reading: true, options: 0) { url, _ in try body(url) }
+        try await Self.coordinated(url, reading: true, options: 0, asking: asking) { url, _ in try body(url) }
     }
 
     /// What a write lands through before it is renamed into place. Hidden, so no editor
@@ -776,13 +823,14 @@ public actor VaultMirror {
     }
 
     private nonisolated static func coordinated<T: Sendable>(
-        _ url: URL, reading: Bool, options: UInt,
+        _ url: URL, reading: Bool, options: UInt, asking: (@Sendable (URL, Bool) -> Void)? = nil,
         body: @escaping @Sendable (URL, Cancellation) throws -> T
     ) async throws -> T {
         let cancellation = Cancellation(Task.isCancelled)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
                 Self.coordinating.async {
+                    asking?(url, reading)
                     continuation.resume(with: Result {
                         try Self.coordinate(url, reading: reading, options: options) { url in
                             try body(url, cancellation)
@@ -863,10 +911,11 @@ public actor VaultMirror {
         var reasons: [String: String] = [:]
     }
 
-    private nonisolated func walkTree() throws -> Scan {
+    /// The whole vault, or what is under one folder of it; every path is the vault's own.
+    private nonisolated func walkTree(under folder: VaultPath? = nil) throws -> Scan {
         var scan = Scan()
         let root = directory.standardizedFileURL.path
-        guard let walk = FileManager.default.enumerator(at: directory,
+        guard let walk = FileManager.default.enumerator(at: folder.map { directory.appending(path: $0.string) } ?? directory,
                                                         includingPropertiesForKeys: [.isDirectoryKey],
                                                         options: []) else {
             return scan
@@ -955,7 +1004,7 @@ public actor VaultMirror {
         // it is waited out and told of the replacement, and a name swapped for a link there
         // would otherwise put this state wherever it points.
         _ = try await Self.coordinated(stateURL, reading: false,
-                                       options: NSFileCoordinator.WritingOptions.forReplacing.rawValue) { url, cancellation -> Bool in
+                                       options: NSFileCoordinator.WritingOptions.forReplacing.rawValue, asking: asking) { url, cancellation -> Bool in
             // Inside the coordination, like every other mutation: the wait for whoever holds
             // this file is as long as they like, and a baseline written after a sign-out says
             // this folder was shown things nobody will now put in it.

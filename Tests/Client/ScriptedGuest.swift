@@ -87,11 +87,13 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
     private var _ids: [String] = []
     private var _models: [String?] = []
     private var _thresholds: [Int?] = []
+    private var _threads: [String?] = []
     private var refusal: String?
     /// Turns the guest still has: `settle` waits for them, as the resident session does.
     private var hanging: [(continuation: AsyncStream<GuestSession.TurnUpdate>.Continuation, id: String, text: String,
                            session: String, written: Bool, said: String?)] = []
     private var confirmed = true
+    private var pid: Int32 = 7
     private var messages = 0
     private var holdingReady = false
     private var readyGate: CheckedContinuation<Void, Never>?
@@ -110,6 +112,7 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
     var models: [String?] { lock.withLock { _models } }
     /// Each threshold `use(compactAt:)` was told.
     var thresholds: [Int?] { lock.withLock { _thresholds } }
+    var threads: [String?] { lock.withLock { _threads } }
 
     /// Refuses every turn as not ready, with `why`, until it is nil again.
     func refuse(_ why: String?) { lock.withLock { refusal = why } }
@@ -133,6 +136,12 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
                                                            session: turn.session, duration: .milliseconds(10)))))
             turn.continuation.finish()
         }
+    }
+
+    /// More words of the message each hanging turn is writing, as the guest goes on writing.
+    func writeMore(_ words: String) {
+        let turns = lock.withLock { hanging }
+        for turn in turns { turn.continuation.yield(.event(.writing(words))) }
     }
 
     /// Adds answers to the script.
@@ -176,9 +185,14 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
 
     func use(compactAt: Int?) async { lock.withLock { _thresholds.append(compactAt) } }
 
+    func use(threads: String?) async { lock.withLock { _threads.append(threads) } }
+
     func sessionID() async -> String? { lock.withLock { session } }
 
-    func residentPID() async -> Int32? { 7 }
+    func residentPID() async -> Int32? { lock.withLock { pid } }
+
+    /// The process the guest says is resident from now on.
+    func resident(_ pid: Int32) { lock.withLock { self.pid = pid } }
 
     func send(_ text: String, id: String) async throws -> AsyncStream<GuestSession.TurnUpdate> {
         if let why = lock.withLock({ refusal }) { throw GuestBridgeError.notReady(why) }
@@ -251,6 +265,7 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
                     continuation.yield(.event(.text(words, message: messageID)))
                 }
                 if message.tool {
+                    continuation.yield(.event(.toolCallBegan))
                     continuation.yield(.event(.toolUse(name: "Bash")))
                     continuation.yield(.event(.toolResult(isError: false, text: "ok")))
                 }

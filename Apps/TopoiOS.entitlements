@@ -15,9 +15,14 @@
 	<array>
 		<string>CloudKit</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(TOPO_ID)</string>
+		<string>$(AppIdentifierPrefix)$(TOPO_ID).connections</string>
+	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.zone.hexagon.topo</string>
+		<string>group.$(TOPO_ID)</string>
 	</array>
 </dict>
 </plist>

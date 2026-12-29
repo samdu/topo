@@ -22,6 +22,9 @@ protocol GuestConversation: Sendable {
     /// The share of its window the resident process compacts at, nil for Claude Code's own; a
     /// change replaces it once idle.
     func use(compactAt: Int?) async
+    /// The variable the resident process is started with to send its turns on a message thread,
+    /// nil for none; a change replaces it once idle.
+    func use(threads: String?) async
     /// The session id the resident process resumes, nil for a fresh one.
     func sessionID() async -> String?
     func residentPID() async -> Int32?
@@ -60,9 +63,11 @@ enum GuestBridgeError: Error, Equatable, CustomStringConvertible {
 /// updates, and the turn gone.
 enum GuestActivity: Sendable {
     /// `answering` is the person's turns the input answers, so each line of a turn names it.
-    case began(pid: Int32?, answering: [TurnRef])
+    /// Words given ahead of their save (`GuestBridge.hear`) answer a turn no ref names yet:
+    /// `answering` is empty and `heard` is the person's nonce, which their turn is saved under.
+    case began(pid: Int32?, answering: [TurnRef], heard: String? = nil)
     case update(GuestSession.TurnUpdate)
-    case gone(answering: [TurnRef])
+    case gone(answering: [TurnRef], heard: String? = nil)
 }
 
 /// What became of words the guest was given ahead of their turn (`GuestBridge.hear`), by the
@@ -297,6 +302,18 @@ actor GuestBridge: Brain {
     private var asking = false
     /// Nonces whose words, still on their way to the guest, are to stop there (`stopHearing`).
     private var stopping: Set<String> = []
+    /// Words withdrawn (`withdrawn`): never given, by any hear after. Not cleared by a hear's
+    /// end, as `stopping` is, nor by a claim's hand-back.
+    private var takenBack: Set<String> = []
+
+    /// Whether words under `nonce` are not to be given now: stopped for this hear, withdrawn, or
+    /// claimed by a cancel.
+    /// Words a cancel has claimed and not yet withdrawn or handed back (`claim`, `unclaim`).
+    /// Kept apart from `takenBack`, so a hand-back never frees words a withdrawal took.
+    private var claimed: Set<String> = []
+    private func halted(_ nonce: String) -> Bool {
+        stopping.contains(nonce) || takenBack.contains(nonce) || claimed.contains(nonce)
+    }
     private var queue: [CheckedContinuation<Void, Never>] = []
     private var warming = false
     /// Which session and process wrote each reply this bridge returned, by its nonce.
@@ -313,8 +330,9 @@ actor GuestBridge: Brain {
     /// task of the bridge's own, so the caller that gave the words can fail or go without the
     /// turn being lost, and holds the requests' one slot until it ends.
     private var flights: [String: Task<Void, Never>] = [:]
-    /// What such a turn reported of its model and usage, for the reply made of it.
-    private var flown: [String: (model: String?, usage: StreamEvent.Usage?)] = [:]
+    /// What such a turn reported of its model and usage, and the resident process read as its
+    /// input was sent, for the reply made of it.
+    private var flown: [String: (model: String?, usage: StreamEvent.Usage?, pid: Int32?)] = [:]
     /// The nonces `hear` is at work on, each with the calls for the same nonce waiting on it.
     private var hearing: [String: [CheckedContinuation<Bool, Never>]] = [:]
     private let heardObserver: @Sendable (GuestHeard) async -> Void
@@ -393,7 +411,7 @@ actor GuestBridge: Brain {
                 }
                 if let now = ledger.pending, now.input == heard.input, now.nonce == request.nonce,
                    now.state == .answered, let text = now.text {
-                    provenance[request.nonce] = provenance[request.nonce] ?? (now.session, nil)
+                    noteProvenance(of: now)
                     return reply(text, to: request, usage: flown[now.input]?.usage, model: flown[now.input]?.model)
                 }
                 // Anything else — cut off, never received, not known yet — is the record's to
@@ -439,7 +457,7 @@ actor GuestBridge: Brain {
                     try record(nil)
                 case .answered(let text):
                     // The ledger keeps the input until the reply is in the log (`landed`).
-                    provenance[request.nonce] = (pending.session, nil)
+                    noteProvenance(of: pending)
                     ledger.pending?.state = .answered
                     ledger.pending?.text = text
                     // What a record moved past earlier in this request carried goes with it.
@@ -454,7 +472,7 @@ actor GuestBridge: Brain {
                         ledger.pending?.covers.formUnion(received)
                         try? save()
                     }
-                    throw failing(.failed("a reply the guest finished is still to be written"), at: "reconciling: a reply owed")
+                    throw failing(.failed(Self.owedFirst), at: "reconciling: a reply owed")
                 case .unresolved:
                     ledger.pending?.state = .unresolved
                     try save()
@@ -629,6 +647,9 @@ actor GuestBridge: Brain {
     static let unknown = "whether the guest received the turn is not known yet (its transcript could not be read, or may still be being written); nothing is sent until it is"
 
     /// Why a turn waits when the bridge's own ledger could not be read.
+    /// A pass refused because a reply the guest finished is owed the log first: the next pass
+    /// writes it and then answers, so no reply has stopped.
+    static let owedFirst = "a reply the guest finished is still to be written"
     static let ledgerUnreadable = "the record of what the guest was sent could not be read, so whether it received the turn is not known; nothing is sent until it can be"
 
     func landed(_ reply: Turn, nonce: String) async {
@@ -674,6 +695,7 @@ actor GuestBridge: Brain {
         // and so no wait for the slot: a later input given ahead may be holding it, and the
         // reply owed is written before that one's turn all the same.
         if pending.state == .answered, let text = pending.text {
+            noteProvenance(of: pending)
             return OwedReply(parents: pending.parents, nonce: pending.nonce, text: text)
         }
         guard !asking else { return nil }
@@ -693,6 +715,7 @@ actor GuestBridge: Brain {
             ledger.pending?.state = .answered
             ledger.pending?.text = owed.text
             try? save()
+            noteProvenance(of: pending)
             return owed
         case .hold where pending.state != .unresolved:
             ledger.pending?.state = .unresolved
@@ -709,6 +732,10 @@ actor GuestBridge: Brain {
 
     func use(compaction: Compaction.Setting) async {
         await conversation.use(compactAt: compaction.percent)
+    }
+
+    func use(threads: MessageThreads.Setting) async {
+        await conversation.use(threads: threads.launched)
     }
 
     // MARK: - Compaction
@@ -767,7 +794,10 @@ actor GuestBridge: Brain {
             return await withCheckedContinuation { hearing[nonce]?.append($0) }
         }
         hearing[nonce] = []
-        let heard = await begin(words, nonce: nonce, context: context, model: model)
+        // The words are as the log will hold them (`Harness`'s `logged`), the spoken mark
+        // included, and are given as `answer` would give their turn.
+        let login = self.login
+        let heard = await begin(SpokenTurn.input(words), nonce: nonce, context: context, model: model, login: login)
         stopping.remove(nonce)
         (hearing.removeValue(forKey: nonce) ?? []).forEach { $0.resume(returning: heard) }
         return heard
@@ -777,8 +807,8 @@ actor GuestBridge: Brain {
     /// with nothing sent, whenever the ledger cannot say the guest is free to be given them: a
     /// read that failed, an input outstanding whose end is not known or that was cut off. The
     /// turn is then asked by `answer` once it is saved, which reconciles as it always has.
-    private func begin(_ words: String, nonce: String, context known: [Turn]?, model: ClaudeModel) async -> Bool {
-        let login = self.login
+    private func begin(_ words: String, nonce: String, context known: [Turn]?, model: ClaudeModel, login: Int) async -> Bool {
+        guard self.login == login else { return false }
         let context = known ?? []
         guard readLedger() else { return false }
         if holds(nonce), !adrift(nonce) { return true }
@@ -791,10 +821,10 @@ actor GuestBridge: Brain {
         asking = true
         var flying = false
         defer { if !flying { release() } }
-        guard self.login == login, !stopping.contains(nonce), readLedger() else { return false }
+        guard self.login == login, !halted(nonce), readLedger() else { return false }
         // An input a killed launch left with its end unknown is read off the transcript first:
         // one the guest never received is sent now, and not held as heard.
-        guard await settleEarly(), self.login == login, !stopping.contains(nonce) else { return false }
+        guard await settleEarly(), self.login == login, !halted(nonce) else { return false }
         if holds(nonce) { return true }
         guard ledger.settled?.contains(nonce) != true else { return false }
         promote()
@@ -821,7 +851,7 @@ actor GuestBridge: Brain {
         guard (try? await conversation.ready()) != nil else { return false }
         Perf.mark("turn.bridge.guestReady")
         let session = await conversation.sessionID()
-        guard self.login == login, !stopping.contains(nonce) else { return false }
+        guard self.login == login, !halted(nonce) else { return false }
         let fresh = session == nil || session != ledger.session
         // A session with nothing of the conversation in it, and no read of the log to tell it:
         // the words wait for the read rather than be answered by a guest that knows none of it.
@@ -852,7 +882,7 @@ actor GuestBridge: Brain {
             return false
         }
         let pid = await conversation.residentPID()
-        guard self.login == login, !stopping.contains(nonce) else {
+        guard self.login == login, !halted(nonce) else {
             if self.login == login { drop(id) }
             return false
         }
@@ -875,7 +905,7 @@ actor GuestBridge: Brain {
     private func fly(_ id: String, person nonce: String, updates: AsyncStream<GuestSession.TurnUpdate>,
                      pid: Int32?, login: Int) async {
         await heardObserver(.began(nonce))
-        await observe(.began(pid: pid, answering: []))
+        await observe(.began(pid: pid, answering: [], heard: nonce))
         var model: String?, usage: StreamEvent.Usage?, end: GuestSession.TurnEnd?
         // Every message's words, as `answer` gathers them.
         var words = ReplyWords()
@@ -904,11 +934,11 @@ actor GuestBridge: Brain {
                 break
             }
         }
-        await observe(.gone(answering: []))
+        await observe(.gone(answering: [], heard: nonce))
         var reply: String?
         // A sign-out meanwhile makes whatever the turn came to a login's that has gone.
         if self.login == login {
-            flown[id] = (model, usage)
+            flown[id] = (model, usage, pid)
             switch end {
             case .answered(let result):
                 reply = words.text.isEmpty ? result.text ?? "" : words.text
@@ -972,11 +1002,61 @@ actor GuestBridge: Brain {
     }
 
     func withdrawn(nonce: String) async {
-        await stopHearing(nonce: nonce)
+        // Whether or not a hear is under way: one that reaches the bridge after this, from a
+        // giving of the line that read the line before the words came off it, sends nothing.
+        takenBack.insert(nonce)
         // A bound input's turn is in the log, and what is in the log is said.
         guard readLedger(), ledger.early?.contains(where: { $0.person == nonce && $0.bound == nil }) == true else { return }
         ledger.early?.removeAll { $0.person == nonce && $0.bound == nil }
         try? save()
+    }
+
+    /// Takes the words said under `nonce` back before the guest is given them, or refuses: an
+    /// input recorded for them — written before it goes, and kept until its turn is bound or
+    /// taken back — may already be with the guest. Nothing awaits between the look and the mark,
+    /// and `begin` asks the mark after every wait up to the record, so no input for the words is
+    /// recorded once this has said true. Words already taken back, by a withdrawal or a claim
+    /// still outstanding, are refused too: a second claim's hand-back would take the first's
+    /// mark away.
+    func claim(nonce: String) async -> Bool {
+        guard !takenBack.contains(nonce), !claimed.contains(nonce), readLedger(), !holdsAhead(nonce) else { return false }
+        claimed.insert(nonce)
+        return true
+    }
+
+    /// The ledger records an input for the words, given ahead or being asked: what a relaunch
+    /// finds as much as this launch. A ledger that cannot be read says nothing.
+    func began(nonce: String) async -> Bool {
+        readLedger() && holdsAhead(nonce)
+    }
+
+    func unclaim(nonce: String) async {
+        claimed.remove(nonce)
+    }
+
+    /// The words the guest has been given, or may have, and whose turn the log does not hold:
+    /// an input recorded for them ahead of their turn, or the one being asked. What a cancel is
+    /// not offered for, a relaunch included.
+    /// Nil when the ledger cannot be read: nothing is known of what the guest has.
+    func givenAhead() -> Set<String>? {
+        guard readLedger() else { return nil }
+        var given = Set((ledger.early ?? []).map(\.person))
+        if let person = ledger.pending?.person { given.insert(person) }
+        return given
+    }
+
+    /// Whether the ledger, as read, records an input for the words under `nonce`: what `claim`
+    /// refuses and `givenAhead` names.
+    private func holdsAhead(_ nonce: String) -> Bool {
+        ledger.early?.contains(where: { $0.person == nonce }) == true || ledger.pending?.person == nonce
+    }
+
+    /// The words given ahead, and not bound, whose guest turn was cut off with no answer: the
+    /// guest holds them and is not given them again unless the person asks, so nothing is coming
+    /// for them. What the chat draws as failed.
+    func cutOffAhead() -> Set<String> {
+        guard readLedger() else { return [] }
+        return Set((ledger.early ?? []).filter { $0.state == .unresolved && $0.bound == nil }.map(\.person))
     }
 
     /// The nonces among `unsaved()` whose turns are saved and whose replies this device owes
@@ -1102,6 +1182,8 @@ actor GuestBridge: Brain {
 
     func forget() async {
         login += 1
+        takenBack = []
+        claimed = []
         flown = [:]
         ledger = GuestLedger()
         loaded = true
@@ -1157,6 +1239,14 @@ actor GuestBridge: Brain {
 
     /// The session and the resident process that wrote the reply under `nonce`, if this bridge
     /// asked for it in this launch.
+    /// Records who made the reply a record hands out, unless its nonce already names them: the
+    /// record's session, and the resident process read as its input was sent when this launch
+    /// gave the guest those words ahead of their turn. A record an earlier launch left names no
+    /// process; a request's own input named its process as its turn started.
+    private func noteProvenance(of pending: GuestLedger.Pending) {
+        provenance[pending.nonce] = provenance[pending.nonce] ?? (pending.session, flown[pending.input]?.pid)
+    }
+
     func provenance(of nonce: String) -> (session: String?, pid: Int32?)? {
         provenance[nonce]
     }
@@ -1224,7 +1314,7 @@ actor GuestBridge: Brain {
     /// kind of end the turn came to, never what was said: an error result's text and a process's
     /// last words can hold the person's words or the reply's.
     static let notice: @Sendable (String) -> Void = { line in
-        Logger(subsystem: "zone.hexagon.topo", category: "bridge").notice("\(line, privacy: .public)")
+        TopoLog(.bridge).notice(line)
     }
 
     static func kind(of error: GuestBridgeError) -> String {
@@ -1272,9 +1362,12 @@ actor GuestBridge: Brain {
 
     /// The input for the guest: the turns of the log it has not seen, oldest first, then the
     /// person's words. A session that has seen nothing is told the turns are the conversation so
-    /// far; one that has seen the log is told they happened meanwhile, elsewhere.
+    /// far; one that has seen the log is told they happened meanwhile, elsewhere. A turn answered
+    /// that carries the spoken mark is given as its words then `SpokenTurn.line`; a turn told as
+    /// context is given its words alone, the mark taken off (`SpokenMark.words(in:)`).
     static func render(unseen: [Turn], answering: [Turn], fresh: Bool) -> String {
-        render(unseen: unseen, words: answering.map(\.text).joined(separator: "\n\n"), fresh: fresh)
+        let words = answering.map { SpokenTurn.input($0.text) }
+        return render(unseen: unseen, words: words.joined(separator: "\n\n"), fresh: fresh)
     }
 
     static func render(unseen: [Turn], words: String, fresh: Bool) -> String {
@@ -1283,7 +1376,7 @@ actor GuestBridge: Brain {
             ? "[The conversation so far, from the log on their devices — the last \(unseen.count) turns, oldest first:]"
             : "[Meanwhile, on their other devices — turns of this conversation you have not seen, oldest first:]"
         let lines = unseen.map { turn in
-            (turn.role == .person ? "Them: " : "You, answering on another device: ") + turn.text
+            turn.role == .person ? "Them: " + SpokenMark.words(in: turn.text) : "You, answering on another device: " + turn.text
         }
         return ([header] + lines + ["[They now say:]", words]).joined(separator: "\n\n")
     }

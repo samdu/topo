@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Holds .github/workflows/pr-validate.yaml's gate against the job list this test pins by name
 # rather than one discovered from the file: the workflow has exactly `select`, `test` and the
-# review jobs, every one on vm-linux as is every job of automerge.yaml, and is started by a pull_request alone. `test` needs
+# review jobs, every one on vm-linux, and is started by a pull_request alone. `test` needs
 # `select`, may read commit statuses and nothing else, and reads the PR's head commit, select's
 # result, its three suite outputs and its lane; `codex` needs `select`, `test` and `review_cap`
 # and spells out `needs.<job>.result == 'success'` for the first two, so a suite that did not
@@ -12,7 +12,8 @@
 #
 # Then it runs `test`'s step against a fake `gh` that answers the head's combined status: green
 # only when every suite select said `true` for has a `success` status under `local/<suite>`, and
-# `local/real_ear` beside `topo_ui` on any lane but `fast`; red at once on a `failure` or
+# `local/real_ear` beside `topo_ui` on any lane but `fast`, and `local/mic` beside it on any `mic`
+# but `false`; red at once on a `failure` or
 # `error`; red after its wait on a status that is missing or `pending`, or a read that fails; a
 # suite select said `false` for needs none; an output that is neither, a select that did not
 # pass and a head that is not a commit are red without a read; and the status is asked of the
@@ -22,29 +23,25 @@
 # `test` holds a red suite and review_gate the cap, fails on a draft first, and fails naming
 # review_cap when the count itself failed. That is the snippets' reading of a result string, not
 # a cancelled run: a run that is cancelled skips `test` (`!cancelled()`) and concludes cancelled,
-# and automerge merges only on the latest pull_request run concluding `completed success`
-# (.github/workflows/automerge.yaml).
+# and the janitor merges only on the latest pull_request run concluding `success`
+# (scripts/janitor.py, step 1).
 #
 #   scripts/tests/suite-gate-test.sh
 #   WORKFLOW=/path/to/other/pr-validate.yaml scripts/tests/suite-gate-test.sh
-#   AUTOMERGE=/path/to/other/automerge.yaml scripts/tests/suite-gate-test.sh
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workflow="${WORKFLOW:-$here/../../.github/workflows/pr-validate.yaml}"
 [ -f "$workflow" ] || { echo "no workflow at $workflow" >&2; exit 2; }
-automerge="${AUTOMERGE:-$here/../../.github/workflows/automerge.yaml}"
-[ -f "$automerge" ] || { echo "no workflow at $automerge" >&2; exit 2; }
 
 work="$(mktemp -d -t suite-gate-test)"
 trap 'rm -rf "$work"' EXIT
 
-failures=0
-fail() { echo "FAIL $*"; failures=$((failures + 1)); }
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 # The structural checks, and the snippets written out for the runs below.
-ruby -ryaml - "$workflow" "$work" "$automerge" <<'RUBY' || failures=$((failures + 1))
-path, work, automerge = ARGV
+ruby -ryaml - "$workflow" "$work" <<'RUBY' || failures=$((failures + 1))
+path, work = ARGV
 workflow = YAML.load_file(path)
 jobs = workflow.fetch("jobs")
 # The jobs by name, written out here rather than discovered, so a job deleted from the workflow
@@ -75,10 +72,6 @@ check.(jobs.keys.sort == (suite + review).sort, "the workflow's jobs are exactly
 # that joins the tailnet as tag:ci reaches what that tag grants), and nothing but a pull_request starts a run.
 hosts = jobs.map { |name, j| [name, j["runs-on"]] }.reject { |_, on| on == "vm-linux" }
 check.(hosts.empty?, "every job runs on vm-linux#{hosts.empty? ? '' : " (not: #{hosts.map { |n, on| "#{n} on #{on}" }.join(', ')})"}")
-# automerge.yaml's jobs run on a pull_request too, so they are on the same pool.
-merge_jobs = YAML.load_file(automerge).fetch("jobs")
-merge_hosts = merge_jobs.map { |name, j| [name, j["runs-on"]] }.reject { |_, on| on == "vm-linux" }
-check.(!merge_jobs.empty? && merge_hosts.empty?, "every job of automerge.yaml runs on vm-linux#{merge_hosts.empty? ? '' : " (not: #{merge_hosts.map { |n, on| "#{n} on #{on}" }.join(', ')})"}")
 triggers = workflow.fetch(true) { workflow.fetch("on") }
 check.(triggers.keys == %w[pull_request], "only a pull_request starts a run (#{triggers.keys.join(', ')})")
 conc = workflow.fetch("concurrency")
@@ -92,9 +85,11 @@ genv = gate.fetch("env")
 check.(genv["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}", "test reads the PR's head commit, never the merge commit (#{genv['HEAD_SHA']})")
 check.(genv["SELECT_RESULT"] == "${{ needs.select.result }}", "test reads select's result")
 check.(genv["LANE"] == "${{ needs.select.outputs.lane }}", "test reads select's lane")
+check.(genv["MIC"] == "${{ needs.select.outputs.mic }}", "test reads select's mic")
 check.(genv.fetch("SELECTED", "").split.join(" ") == selectable.map { |j| "#{j}=${{ needs.select.outputs.#{j} }}" }.join(" "), "test's SELECTED reads select's output for exactly #{selectable.join(', ')}")
 check.(jobs.fetch("select").fetch("outputs").values_at(*selectable) == selectable.map { |j| "${{ steps.suites.outputs.#{j} }}" }, "select outputs each suite from its suites step")
 check.(jobs.fetch("select").fetch("outputs")["lane"] == "${{ steps.lane.outputs.lane }}", "select outputs the lane from its lane step")
+check.(jobs.fetch("select").fetch("outputs")["mic"] == "${{ steps.lane.outputs.mic }}", "select outputs mic from its lane step")
 
 check.(needs.("codex").sort == (suite + %w[review_cap]).sort, "codex needs exactly #{suite.join(', ')} and review_cap (#{needs.('codex').join(', ')})")
 # One codex at a time across the repository, and the ones waiting kept, not cancelled: each
@@ -111,7 +106,8 @@ cap = jobs.fetch("review_cap")
 check.(cap.fetch("outputs")["draft"] == "${{ steps.draft.outputs.draft }}", "review_cap hands on the draft state its own step read")
 check.(!cap.fetch("if").include?("draft"), "review_cap runs on a draft too, to read that it is one")
 check.(cap.fetch("steps").first["id"] == "draft" && cap.fetch("steps").first.fetch("run").include?('gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .draft'), "review_cap's first step reads draft from the API")
-check.(cap.fetch("steps").drop(1).all? { |s| s["if"] == "steps.draft.outputs.draft == 'false'" }, "review_cap counts nothing on a draft")
+check.(cap.fetch("steps").drop(1).all? { |s| s["if"] == "steps.draft.outputs.draft == 'false'" || s["if"].to_s.start_with?("steps.draft.outputs.draft == 'false' && ") }, "review_cap counts nothing on a draft")
+check.(cap.fetch("steps").find { |s| s["id"] == "count" }&.fetch("if") == "steps.draft.outputs.draft == 'false' && steps.carry.outputs.carried != 'true'", "review_cap counts nothing on a carry")
 check.(jobs.fetch("codex").fetch("if").include?("needs.review_cap.outputs.draft == 'false' &&"), "codex runs only on review_cap's draft false")
 check.(jobs.fetch("post_feedback").fetch("if").start_with?("${{ !cancelled() && ") && jobs.fetch("post_feedback").fetch("if").include?("needs.codex.outputs.has_verdict == 'true'"), "post_feedback posts whenever codex gave a verdict")
 payload = jobs.select { |_, j| [j["if"], *Array(j["steps"]).flat_map { |s| [s["if"], *(s["env"] || {}).values] }].compact.any? { |v| v.to_s.include?("pull_request.draft") } }.keys
@@ -160,16 +156,6 @@ results() {
   echo "${out# }"
 }
 
-# expect <want: pass|fail> <case> <match> <script> — runs a snippet with the environment given.
-expect() {
-  local want="$1" name="$2" match="$3" script="$4" out status
-  out="$(bash -eo pipefail "$script" 2>&1)" && status=0 || status=$?
-  if [ "$want" = pass ] && [ "$status" != 0 ]; then fail "$name: exited $status: $out"; return; fi
-  if [ "$want" = fail ] && [ "$status" = 0 ]; then fail "$name: exited 0: $out"; return; fi
-  if [ -n "$match" ] && ! grep -q -- "$match" <<<"$out"; then fail "$name: no '$match' in: $out"; return; fi
-  echo "ok   $name"
-}
-
 # `test`'s step. The fake gh answers one call, the combined status of the head it is given, with
 # FAKE_STATUSES as `context state` lines, and logs every call; anything else is exit 64.
 mkdir -p "$work/gh"
@@ -188,8 +174,8 @@ gate() {
   : > "$work/gh.calls"
   PATH="$work/gh:$PATH" GH_CALLS="$work/gh.calls" GITHUB_REPOSITORY=samdu/topo GH_TOKEN=x \
     FAKE_HEAD="${FAKE_HEAD:-$head_sha}" HEAD_SHA="${HEAD_SHA-$head_sha}" SELECT_RESULT="${SELECT_RESULT-success}" \
-    SELECTED="${SELECTED-topo_unit=true topo_ui=true others=true scripts=true}" LANE="${LANE-fast}" SUITES_REASON="the reason" \
-    STATUS_WAIT="${STATUS_WAIT:-0}" expect "$1" "test: $2" "$3" "$work/gate.sh"
+    SELECTED="${SELECTED-topo_unit=true topo_ui=true others=true scripts=true}" LANE="${LANE-fast}" MIC="${MIC-false}" SUITES_REASON="the reason" \
+    STATUS_WAIT="${STATUS_WAIT:-0}" expect_snippet "$1" "test: $2" "$3" "$work/gate.sh"
 }
 unread() {  # the case before it made no call at all
   [ ! -s "$work/gh.calls" ] && echo "ok   test: $1 reads no status" || fail "test: $1 read a status: $(cat "$work/gh.calls")"
@@ -220,6 +206,16 @@ for lane in full "" Fast; do
 done
 LANE=full SELECTED="topo_unit=false topo_ui=false others=true scripts=false" FAKE_STATUSES=$'local/others success\n' \
   gate pass "the full lane with topo_ui left out needs no real ear" ""
+# The microphone part: local/mic beside topo_ui unless select said false in so many words, so a
+# topo_ui that ran its quiet part alone does not pass for a PR that needed the press tests.
+for mic in true "" False; do
+  MIC="$mic" FAKE_STATUSES="$all" gate fail "mic '${mic:-empty}' without the microphone part's status" "local/mic (no status)"
+  MIC="$mic" FAKE_STATUSES="${all}local/mic success"$'\n' gate pass "mic '${mic:-empty}' with the microphone part's status" "local/mic: success"
+done
+MIC=true FAKE_STATUSES="${all}local/mic failure"$'\n' gate fail "a failed microphone part is red" "local/mic (failure)"
+MIC=true SELECTED="topo_unit=true topo_ui=false others=true scripts=false" FAKE_STATUSES=$'local/topo_unit success\nlocal/others success\n' \
+  gate pass "mic with topo_ui left out needs no microphone part" ""
+LANE=full MIC=true FAKE_STATUSES="${all}local/real_ear success"$'\n' gate fail "the full lane wants local/mic beside the real ear" "local/mic (no status)"
 # A change to the harness alone: the scripts' tests and nothing a simulator ran, on either lane.
 for lane in fast full; do
   LANE="$lane" SELECTED="topo_unit=false topo_ui=false others=false scripts=true" FAKE_STATUSES=$'local/scripts success\n' \
@@ -261,35 +257,35 @@ FAKE_STATUSES="$all" STATUS_WAIT=60 gate pass "a status posted while it waits" "
 [ "$(wc -l < "$work/gh.calls")" -eq 2 ] && echo "ok   test: it read twice" || fail "test: it read $(wc -l < "$work/gh.calls") times"
 
 export IS_DRAFT=false CAP_RESULT=success CAPPED=false CODEX_RESULT=success FEEDBACK_RESULT=success
-SUITE_RESULTS="$(results none success)" expect pass "reviewer_ran: select and test succeeded" "The reviewer ran" "$work/ran.sh"
+SUITE_RESULTS="$(results none success)" expect_snippet pass "reviewer_ran: select and test succeeded" "The reviewer ran" "$work/ran.sh"
 for job in "${suite[@]}"; do
   for result in failure cancelled skipped; do
     SUITE_RESULTS="$(results "$job" "$result")" CODEX_RESULT=skipped FEEDBACK_RESULT=skipped \
-      expect fail "reviewer_ran: $job result=$result" "the suite did not pass.* $job ($result)" "$work/ran.sh"
+      expect_snippet fail "reviewer_ran: $job result=$result" "the suite did not pass.* $job ($result)" "$work/ran.sh"
   done
 done
 
 # The review cap: reviewer_ran passes, beside a red suite too, since `test` holds that; a draft is
 # still a draft; a count that failed is no verdict, named as review_cap's.
 CAPPED=true SUITE_RESULTS="$(results none success)" \
-  expect pass "reviewer_ran: review cap reached" "review cap is reached" "$work/ran.sh"
+  expect_snippet pass "reviewer_ran: review cap reached" "review cap is reached" "$work/ran.sh"
 CAPPED=true CODEX_RESULT=skipped FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results test failure)" \
-  expect pass "reviewer_ran: review cap reached beside a red suite" "review cap is reached" "$work/ran.sh"
+  expect_snippet pass "reviewer_ran: review cap reached beside a red suite" "review cap is reached" "$work/ran.sh"
 IS_DRAFT=true CAPPED=true SUITE_RESULTS="$(results none success)" \
-  expect fail "reviewer_ran: a capped draft is a draft" "this PR is a draft" "$work/ran.sh"
+  expect_snippet fail "reviewer_ran: a capped draft is a draft" "this PR is a draft" "$work/ran.sh"
 for cap in failure cancelled; do
   CAP_RESULT="$cap" CAPPED="" CODEX_RESULT=skipped FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results none success)" \
-    expect fail "reviewer_ran: review_cap $cap" "(review_cap: $cap)" "$work/ran.sh"
+    expect_snippet fail "reviewer_ran: review_cap $cap" "(review_cap: $cap)" "$work/ran.sh"
   # A review_cap that failed did not read the draft state: whatever IS_DRAFT holds, it is said as
   # the failed read it is, never as a draft.
   for draft in true ""; do
     IS_DRAFT="$draft" CAP_RESULT="$cap" CAPPED="" CODEX_RESULT=skipped FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results none success)" \
-      expect fail "reviewer_ran: review_cap $cap beside IS_DRAFT=${draft:-empty} is the failed read" "could not be read.*(review_cap: $cap)" "$work/ran.sh"
+      expect_snippet fail "reviewer_ran: review_cap $cap beside IS_DRAFT=${draft:-empty} is the failed read" "could not be read.*(review_cap: $cap)" "$work/ran.sh"
   done
 done
 for codex in failure cancelled skipped; do
   CODEX_RESULT="$codex" FEEDBACK_RESULT=skipped SUITE_RESULTS="$(results none success)" \
-    expect fail "reviewer_ran: codex $codex beside a green suite" "the reviewer job did not complete (result: $codex)" "$work/ran.sh"
+    expect_snippet fail "reviewer_ran: codex $codex beside a green suite" "the reviewer job did not complete (result: $codex)" "$work/ran.sh"
 done
 
 # review_cap's draft step writes what the API said, the event having said `true`, and fails on

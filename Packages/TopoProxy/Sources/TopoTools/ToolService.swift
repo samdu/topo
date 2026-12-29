@@ -1,12 +1,13 @@
 import Foundation
+import TopoCore
 import Network
 import os
 import Security
 import TopoProxy
 
-/// The phone's tool service: the guest's third hole, beside its mounts and the API proxy. An
-/// `NWListener` bound to `127.0.0.1` at a port picked at start, plain HTTP/1.1 through the proxy's
-/// own reader, and one route, `POST /run`, whose body is a call's arguments (`ToolRequest`) and
+/// The phone's tool service: the guest's hole beside its mounts and the DNS forwarder. An
+/// `NWListener` bound to `127.0.0.1` at a port picked at start, plain HTTP/1.1 through `Wire`'s
+/// reader, and one route, `POST /run`, whose body is a call's arguments (`ToolRequest`) and
 /// whose answer is `200 text/plain`: a first line `exit: <status>`, then what the tool said.
 ///
 /// Loopback is not private — any process on the device, and a web page open beside the app, can
@@ -39,13 +40,16 @@ public actor ToolService {
     public static let defaultBound: Duration = .seconds(90)
 
     public static let defaultLog: Log = { line in
-        Logger(subsystem: "zone.hexagon.topo", category: "tools").info("\(line, privacy: .public)")
+        TopoLog(.tools).info(line)
     }
 
     public let token: String
     private let table: ToolTable
     private let bound: Duration
     private let log: Log
+    /// What the app hands each call the next listener accepts (`ToolCall.context`), fixed for that
+    /// listener when it is made: the login a launch's listener was started under, say.
+    private var context: (any Sendable)?
     /// The listener of the running generation; nil while down.
     private(set) var listener: NWListener?
     /// Bumped by every start and every stop or loss, so a late state from a listener that is no
@@ -75,18 +79,44 @@ public actor ToolService {
 
     /// Starts listening and returns the port, once bound; the port it has when already up. A
     /// start while another is waiting for its listener waits for the same one.
-    public func start() async throws -> UInt16 {
+    public func start() async throws -> UInt16 { try await listen(requesting: requestedPort) }
+
+    /// Lets the listener go and starts a new one on `port` itself, whatever the old one's state:
+    /// what a frozen resident was launched with, which it can be continued toward only once this
+    /// app holds that port again. A port another process has bound meanwhile is not shared — the
+    /// bind fails, and so does this — so a resident is never continued toward a listener that is
+    /// not the app's.
+    public func relisten(on port: UInt16) async throws -> UInt16 {
+        guard let wanted = NWEndpoint.Port(rawValue: port), port != 0 else { throw POSIXError(.EINVAL) }
+        down()
+        settle(.failure(CancellationError()))
+        // A listener of this one's own let go a moment ago may still hold the port while its
+        // cancel lands, so a bind refused as in use is tried again, for half a second at most.
+        for attempt in 1...25 {
+            do {
+                let bound = try await listen(requesting: wanted)
+                guard bound == port else { throw POSIXError(.EADDRINUSE) }
+                return bound
+            } catch NWError.posix(.EADDRINUSE) where attempt < 25 {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        throw POSIXError(.EADDRINUSE)
+    }
+
+    private func listen(requesting requested: NWEndpoint.Port) async throws -> UInt16 {
         if let port { return port }
         if listener == nil {
             let parameters = NWParameters.tcp
             // Loopback only: no other interface, and no LAN peer, reaches it.
-            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: requestedPort)
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: requested)
             let listener = try NWListener(using: parameters)
             generation += 1
             let current = generation
+            let context = self.context
             listener.newConnectionHandler = { [weak self] connection in
                 guard let self else { connection.cancel(); return }
-                Task { await self.accept(connection, generation: current) }
+                Task { await self.accept(connection, generation: current, context: context) }
             }
             listener.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
@@ -109,6 +139,18 @@ public actor ToolService {
         down()
         settle(.failure(CancellationError()))
         return try await start()
+    }
+
+    /// `relisten()`, with every call the new listener accepts carrying `context`.
+    public func relisten(context: (any Sendable)?) async throws -> UInt16 {
+        self.context = context
+        return try await relisten()
+    }
+
+    /// `relisten(on:)`, with every call the new listener accepts carrying `context`.
+    public func relisten(on port: UInt16, context: (any Sendable)?) async throws -> UInt16 {
+        self.context = context
+        return try await relisten(on: port)
     }
 
     /// Stops listening and closes every connection.
@@ -139,6 +181,10 @@ public actor ToolService {
             }
             port = bound
             settle(.success(bound))
+        case .failed(let error) where port == nil:
+            // A start that never came up fails, whether or not a loss is heard.
+            down()
+            settle(.failure(error))
         case .failed(let error) where hearsLoss:
             lost("it failed", error)
         case .cancelled where hearsLoss:
@@ -188,7 +234,7 @@ public actor ToolService {
         for start in starts { start.resume(with: result) }
     }
 
-    private func accept(_ connection: NWConnection, generation current: Int) {
+    private func accept(_ connection: NWConnection, generation current: Int, context: (any Sendable)?) {
         guard current == generation, let port else { connection.cancel(); return }
         let id = ObjectIdentifier(connection)
         connections[id] = connection
@@ -198,7 +244,9 @@ public actor ToolService {
         let table = table, bound = bound, log = log
         let deadline = ContinuousClock.now + bound
         Task.detached {
-            await Self.serve(inbound, gate: gate, table: table, deadline: deadline, bound: bound, log: log)
+            await ToolCall.$context.withValue(context) {
+                await Self.serve(inbound, gate: gate, table: table, deadline: deadline, bound: bound, log: log)
+            }
             connection.cancel()
             await self.forget(id)
         }

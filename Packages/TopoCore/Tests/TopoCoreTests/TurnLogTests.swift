@@ -298,6 +298,36 @@ import TopoCoreTesting
         let t = Transcript(turns: [root, child])
         #expect(t.exclusive(to: t.heads[0]).map(\.text) == ["root", "child"])
     }
+
+    /// Nothing writes a cycle, but a damaged record can name one, and its turns are still turns
+    /// somebody wrote: each is drawn once, after every turn that places, oldest first.
+    @Test func turnsInAParentCycleAreOrderedOnceAfterTheRest() async throws {
+        let root = Turn(ref: .ref("phone", 1), parents: [], role: .person, text: "root", at: tA)
+        let a = Turn(ref: .ref("phone", 2), parents: [.ref("phone", 3)], role: .assistant, text: "a", at: tA + 1)
+        let b = Turn(ref: .ref("phone", 3), parents: [.ref("phone", 2)], role: .person, text: "b", at: tA + 2)
+        let t = Transcript(turns: [b, root, a])
+        #expect(t.ordered.map(\.text) == ["root", "a", "b"])
+    }
+
+    /// The cycle goes after the rest even when the rest is younger: the end is the cycle's place,
+    /// not a slot in one sort by time.
+    @Test func aParentCycleOlderThanTheRestStillGoesAfterIt() async throws {
+        let root = Turn(ref: .ref("phone", 1), parents: [], role: .person, text: "root", at: tA + 3)
+        let a = Turn(ref: .ref("phone", 2), parents: [.ref("phone", 3)], role: .assistant, text: "a", at: tA + 1)
+        let b = Turn(ref: .ref("phone", 3), parents: [.ref("phone", 2)], role: .person, text: "b", at: tA + 2)
+        let t = Transcript(turns: [b, root, a])
+        #expect(t.ordered.map(\.text) == ["root", "a", "b"])
+    }
+
+    /// Two turns of a cycle written at the same moment are ordered by their refs.
+    @Test func turnsOfACycleWrittenAtOneMomentAreOrderedByRef() async throws {
+        let root = Turn(ref: .ref("phone", 1), parents: [], role: .person, text: "root", at: tA)
+        let a = Turn(ref: .ref("phone", 2), parents: [.ref("phone", 3)], role: .assistant, text: "a", at: tA + 1)
+        let b = Turn(ref: .ref("phone", 3), parents: [.ref("phone", 2)], role: .person, text: "b", at: tA + 1)
+        for turns in [[b, root, a], [a, root, b], [root, b, a]] {
+            #expect(Transcript(turns: turns).ordered.map(\.ref) == [root.ref, a.ref, b.ref])
+        }
+    }
 }
 
 @Suite struct TurnWriterRecoveryTests {
@@ -597,5 +627,127 @@ import TopoCoreTesting
             #expect(writes.filter { $0.type == Turn.recordType }.count == wrote)
             #expect(wrote == 12)
         }
+    }
+}
+
+/// The log read in its two halves, for a reader that wants records beside it in one request.
+@Suite struct TurnLogProbeTests {
+    @Test func theFeedFetchesNothingByID() async throws {
+        let db = CountingFetchDatabase(inner: InMemoryRecordDatabase())
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: phone).append(.person, "one", parents: [], at: tA)
+        let before = db.fetches
+        let seen = try await log.feed()
+        #expect(seen.ordered.map(\.text) == ["one"])
+        // Mutant: `feed()` as the whole `read()`, probe included.
+        #expect(db.fetches == before)
+    }
+
+    @Test func recordsAskedBesideTheProbeComeInItsOneRequest() async throws {
+        let inner = InMemoryRecordDatabase()
+        let db = CountingFetchDatabase(inner: inner)
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: phone).append(.person, "one", parents: [], at: tA, nonce: "n1")
+        let wanted = RecordID("choice/model")
+        _ = try await inner.save(Record(type: "ModelChoice", id: wanted, fields: ["model": .string("opus")]))
+        let marker = TurnLog.markerID(appendedUnder: "n1")
+        let absent = RecordID("nothing/here")
+        let seen = try await log.feed()
+        let before = db.fetches
+        let (read, fetched) = try await log.probed(seen, also: [wanted, marker, absent])
+        // Mutant: what is asked beside the probe fetched in a request of its own.
+        #expect(db.fetches == before + 1)
+        #expect(read.free == [.ref("phone", 2)])
+        #expect(fetched[wanted]?.string("model") == "opus")
+        // Only what was asked beside the log comes back, never the probe's own records.
+        #expect(Set(fetched.keys) == [wanted, marker])
+        #expect(try await log.turn(marker: fetched[marker], nonce: "n1")?.text == "one")
+        #expect(try await log.turn(marker: nil, nonce: "n1") == nil)
+    }
+
+    @Test func aProbeThatFindsAHiddenTurnStillAnswersWhatWasAskedBesideIt() async throws {
+        let inner = InMemoryRecordDatabase()
+        let log = TurnLog(database: StaleTailDatabase(inner: inner))
+        let w = try await TurnLog(database: inner).writer(for: phone)
+        let one = try await w.append(.person, "one", parents: [], at: tA)
+        _ = try await w.append(.assistant, "two", parents: [one.ref], at: tA + 1, nonce: "n2")
+        let marker = TurnLog.markerID(appendedUnder: "n2")
+        let (read, fetched) = try await log.probed(try await log.feed(), also: [marker])
+        #expect(!read.isComplete)
+        #expect(read.missing == [.ref("phone", 2)])
+        #expect(fetched[marker] != nil)
+    }
+
+    /// A phone's word that its turn is saved: the turn the feed is behind on, fetched by ID in the
+    /// probe's one request, is read into the transcript, and the read is complete.
+    @Test func aTurnToldSavedIsReadInByIDWithTheProbe() async throws {
+        let inner = InMemoryRecordDatabase()
+        let db = CountingFetchDatabase(inner: StaleTailDatabase(inner: inner))
+        let log = TurnLog(database: db)
+        let w = try await TurnLog(database: inner).writer(for: phone)
+        let one = try await w.append(.person, "one", parents: [], at: tA)
+        let two = try await w.append(.assistant, "two", parents: [one.ref], at: tA + 1)
+        let three = try await w.append(.person, "three", parents: [two.ref], at: tA + 2, nonce: "n3")
+        let seen = try await log.feed()
+        #expect(seen[three.ref] == nil)
+        let marker = TurnLog.markerID(appendedUnder: "n3")
+        let before = db.fetches
+        let (read, fetched) = try await log.probed(seen, also: [marker], through: three.ref)
+        #expect(db.fetches == before + 1)
+        // Mutant: the turn told saved reported missing as any hidden turn is.
+        #expect(read.isComplete)
+        #expect(read.heads == [three.ref])
+        #expect(read[three.ref]?.text == "three")
+        #expect(read.free == [.ref("phone", 4)])
+        #expect(fetched[marker] != nil)
+    }
+
+    /// Word of a save never makes a read complete that is not: the device's turn after the one
+    /// told, a turn told that is not there or not a turn, or another device's hidden turn.
+    @Test func aTurnToldSavedLeavesTheReadIncompleteWhereItIs() async throws {
+        let inner = InMemoryRecordDatabase()
+        let log = TurnLog(database: StaleTailDatabase(inner: inner))
+        let w = try await TurnLog(database: inner).writer(for: phone)
+        let one = try await w.append(.person, "one", parents: [], at: tA)
+        // The feed is behind on the phone's newest, which is not the turn told.
+        let two = try await w.append(.person, "two", parents: [one.ref], at: tA + 1)
+        let seen = try await log.feed()
+        let (behind, _) = try await log.probed(seen, through: one.ref)
+        #expect(!behind.isComplete)
+        // The feed behind on the turn told and one after it: the one told is read in, and the
+        // one after leaves the read incomplete.
+        let three = try await w.append(.person, "three", parents: [two.ref], at: tA + 2)
+        let behindBoth = TurnLog(database: Hiding(inner, [two.ref, three.ref]))
+        let (after, _) = try await behindBoth.probed(try await behindBoth.feed(), through: two.ref)
+        #expect(after[two.ref]?.text == "two")
+        // Mutant: the turn after the one told not probed.
+        #expect(!after.isComplete)
+        #expect(after.missing.contains(three.ref))
+        // A turn told that is not in the log.
+        let (absent, _) = try await log.probed(try await log.feed(), through: .ref("phone", 9))
+        #expect(!absent.isComplete)
+        #expect(absent.missing.contains(.ref("phone", 9)))
+        #expect(absent[.ref("phone", 9)] == nil)
+        // A record under a turn's name that does not parse is no turn.
+        _ = try await inner.save(Record(type: Turn.recordType, id: Turn.recordID(for: .ref("tablet", 1)), fields: [:]))
+        let (broken, _) = try await log.probed(try await log.feed(), through: .ref("tablet", 1))
+        #expect(!broken.isComplete)
+        #expect(broken[.ref("tablet", 1)] == nil)
+    }
+}
+
+/// A store whose feed and queries leave out the turns named, which a fetch by ID still finds.
+private struct Hiding: ForwardingDatabase {
+    let base: any RecordDatabase
+    let hidden: Set<RecordID>
+    init(_ base: any RecordDatabase, _ refs: [TurnRef]) {
+        self.base = base
+        hidden = Set(refs.map(Turn.recordID(for:)))
+    }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        try await base.records(ofType: type).filter { !hidden.contains($0.id) }
+    }
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] {
+        try await base.query(query).filter { !hidden.contains($0.id) }
     }
 }

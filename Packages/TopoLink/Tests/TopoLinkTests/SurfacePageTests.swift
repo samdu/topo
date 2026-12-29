@@ -57,6 +57,16 @@ import TopoCore
         #expect(document.transcript.complete)
         #expect(document.board.cards.isEmpty)
 
+        // A spoken turn is shown as its words, without its mark (`SpokenMark`); Topo's turns as
+        // written, whatever they say.
+        let spoken = Turn(ref: TurnRef(device: phone, sequence: 3), parents: [second.ref], role: .person,
+                          text: SpokenMark.marked("And the recycling?"), at: at.addingTimeInterval(4))
+        let echo = Turn(ref: TurnRef(device: phone, sequence: 4), parents: [spoken.ref], role: .assistant,
+                        text: SpokenMark.marked("Also tonight."), at: at.addingTimeInterval(6))
+        let said = SurfaceDocument(house: nil, transcript: Transcript(turns: [first, second, spoken, echo]), notice: nil,
+                                   board: TopoCore.Board(revisions: []))
+        #expect(said.transcript.turns.map(\.text) == ["Bins?", "Tonight.", "And the recycling?", SpokenMark.marked("Also tonight.")])
+
         let holed = Transcript(turns: [second])
         #expect(!SurfaceDocument(house: nil, transcript: holed, notice: "gone", board: TopoCore.Board(revisions: [])).transcript.complete)
     }
@@ -178,9 +188,8 @@ import TopoCore
         let port = try await server.start()
         defer { Task { await server.stop() } }
         let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-        connection.start(queue: .global())
         defer { connection.cancel() }
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: .global())
         try await connection.send(Data("GET /s/\(token)/surface.json HTTP/1.1\r\nHost: mac.local\r\n\r\n".utf8))
         let status = try await connection.readLine(maximum: 128)
         #expect(status.trimmingCharacters(in: .whitespacesAndNewlines) == "HTTP/1.1 200 OK")

@@ -1,14 +1,15 @@
 # The merge gate. No hosted runner runs the suites: they run on buddybox, at
 # the commit being pushed, and scripts/validate-and-push.sh posts each one's
 # result to that commit as a status (`local/topo_unit`, `local/topo_ui`,
-# `local/others`, `local/scripts`, and `local/real_ear` on the full lane). Here `select` says
+# `local/others`, `local/scripts`, `local/real_ear` on the full lane, and
+# `local/mic` when topo_ui's microphone part was called for). Here `select` says
 # which of them the PR's paths need, `test` reads those statuses off the PR
 # head and is red on one that is missing or failed, and Codex reviews every
 # non-draft PR whose `test` is green; its verdict is what gates. `review_gate`
-# and `test` are the required status checks on main, and automerge.yaml merges
-# on this workflow's latest pull_request run concluding green — so a suite
-# that did not pass on the Mac holds the merge by both routes, and spends no
-# reviewer round. Every job here runs on `vm-linux`, the pool of ephemeral
+# and `test` are the required status checks on main, and the janitor merges
+# on this workflow's latest pull_request run concluding green
+# (scripts/janitor.py, step 1) — so a suite that did not pass on the Mac holds
+# the merge by both routes, and spends no reviewer round. Every job here runs on `vm-linux`, the pool of ephemeral
 # arm64 Ubuntu VMs on the Macs (dotfiles tools/vm-runner): a fresh guest per
 # job, so nothing one job leaves is seen by the next.
 #
@@ -51,6 +52,15 @@
 # decided, and an answer that is not a valid verdict passes through untouched
 # so review_gate's no-verdict handling still sees it.
 #
+# The reviewer works in the whole repository: the codex job checks out the
+# merge ref with its full history, and every prompt lists each file the PR
+# changes against its merge base with the base branch, a first review's
+# carrying the diff too, whole files up to 200 KB (scripts/review-prompt.sh),
+# and so does a re-review whose change since is over that.
+# What one of its commands prints reaches it cut at 10k tokens unless it asks
+# for more, up to `tool_output_token_limit`, so the prompt tells it to ask,
+# and to read anything larger in parts.
+#
 # The reviewer reads a PR two ways. The first review is exhaustive: the
 # prompt asks for every finding that meets the evidence rule, most serious
 # first, since a defect left for a later round costs a full run. Every
@@ -67,18 +77,38 @@
 # into the branch is not shown as the fix. The re-review verifies
 # each earlier finding as closed, still open or moot in `summary`, then
 # reviews the change since; a finding in code the change since does not touch
-# is reported and does not block. Four verdicts is the cap, and `review_cap`
-# holds the reviewer from a fifth. No earlier verdict, one
+# is reported and does not block. When those patches come to over 200 KB it
+# is given the PR's whole diff instead, as a first review is, verifies the
+# earlier findings and reviews the whole, where any finding can block.
+# Three verdicts is the cap (five once the PR
+# carries `second-chance`), and `review_cap` holds the reviewer from one past
+# it. A head that adds only clean merges of the base to the head of a verdict
+# that passed review_gate carries that verdict (scripts/review-carry.sh, in
+# `review_cap`): codex is skipped, nothing is counted, and reviewer_ran and
+# review_gate pass on it, so bringing a PR up to date spends no round. No earlier verdict, one
 # with no SHA marker, or a SHA that is not an ancestor is a first review,
 # said in the prompt step's log; a `gh` that still fails after its retries
 # fails the step, since the review round rests on what it reads.
+#
+# A review Codex could not finish is not a verdict. It answers `complete:
+# false`, and post_feedback posts it under its own marker, `<!-- agent-review:
+# codex-incomplete -->`, with the head on its second line and what it found
+# before it stopped, as information and with no Blocking banner. Nothing that
+# reads the codex marker counts it: it is no round, no baseline for the next
+# review, nothing review-carry.sh carries, and redraft.yaml leaves the PR
+# ready. review_gate holds the merge on it, blocking or not, and the engineer
+# asks for a full review by marking the PR ready again. Two incomplete
+# reviews of one head and review_cap holds the reviewer from that head
+# (scripts/review-cap.sh), so a head Codex cannot read goes to the PM rather
+# than round the quota.
 #
 # The verdict then travels as an artifact rather than a job output. GitHub
 # drops a job output wholesale when its text contains the value of any
 # registered secret, so a review that happened to quote one was discarded after
 # it had been paid for. The codex job sanitises the scoped verdict instead —
-# every registered secret's value replaced with `***` in `summary`, `findings`
-# and `demoted`, the structural fields untouched — uploads that one file as the
+# its credentials, each token of the login among them, replaced with `***`
+# wherever a string holds one (scripts/review-redact.py), booleans untouched —
+# and uploads that one file as the
 # `codex-verdict` artifact, and its only job output is the boolean
 # `has_verdict`, which no secret's value can match. Anyone who can read the
 # repository can download an artifact, so nothing unsanitised is uploaded.
@@ -142,18 +172,28 @@ jobs:
   # suite, `topo_ui`, and in one thing: the full lane fetches Parakeet's
   # models and runs the UI test in which the real ear hears the fixture
   # through the microphone; the fast lane deselects that test by name.
-  # Everything else — the audio loopback, the press tests over the stub and
-  # loading ears, every other suite — runs in both.
+  #
+  # `mic` says whether `topo_ui` takes its microphone part (the press tests,
+  # behind the audio lane on buddybox alone): `true` on the full lane, or when
+  # a changed path is on the press path below (scripts/ci-select-lane.sh again,
+  # over that list), `false` otherwise, and then `topo_ui` is its quiet part
+  # alone, which runs on any Mac. The two lists stand apart: the voice path
+  # picks the lane and the real ear, the press path the press tests, and an
+  # entry on both is on both so that narrowing one leaves the other whole.
   #
   # The suites are the ones the changed paths need
   # (scripts/ci-select-suites.sh against SUITE_RULES below, whose test reads
   # the rules and runs that step): documentation and tooling no suite covers
-  # need none, a change only the hub, watch, TV, Womble or TopoLink compile
-  # needs `others` alone, a change to the harness alone — a script whose own
-  # test fakes everything it touches, named below one by one — needs
-  # `scripts` alone, which is those tests with no simulator and no build, and
-  # anything else — the app, a package the app links, the tests, the project,
-  # this workflow, a script the product suites are what prove, a path no rule
+  # need none, a change only the hub, watch, TV, Womble, TopoMind or the
+  # simulator's sign-in compile, or to a check only `others` runs, needs
+  # `others` alone, a change to the
+  # harness alone — a script no product suite runs, named below one by one
+  # with its test — needs `scripts` alone, which is those tests with no
+  # simulator and no build, a test file alone needs the suites that load it,
+  # or compile it where no other chosen suite does, and anything
+  # else — the app, a package the app links, a test file no rule names, the project
+  # or the pins where what changed reaches the app, this workflow outside its
+  # rule lists and review jobs, a script a build or a product suite runs, a path no rule
   # names, or a diff that cannot be read — needs `topo_unit`, `topo_ui` and
   # `others`. `others` runs the scripts' tests too, so `scripts` is `false`
   # beside it.
@@ -166,13 +206,14 @@ jobs:
     outputs:
       lane: ${{ steps.lane.outputs.lane }}
       reason: ${{ steps.lane.outputs.reason }}
+      mic: ${{ steps.lane.outputs.mic }}
       topo_unit: ${{ steps.suites.outputs.topo_unit }}
       topo_ui: ${{ steps.suites.outputs.topo_ui }}
       others: ${{ steps.suites.outputs.others }}
       scripts: ${{ steps.suites.outputs.scripts }}
       suites_reason: ${{ steps.suites.outputs.reason }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - name: Choose the lane
@@ -182,6 +223,7 @@ jobs:
           # PR. One bash glob per line; `*` crosses `/`.
           VOICE_PATHS: |
             Apps/Client/AudioSession.swift
+            Apps/Client/BundleStore.swift
             Apps/Client/ChatView.swift
             Apps/Client/Composer.swift
             Apps/Client/DebugRun.swift
@@ -200,7 +242,50 @@ jobs:
             scripts/ci-audio-meter.swift
             scripts/ci-require-tests.sh
             scripts/ci-select-lane.sh
+            scripts/ear-bundle.json
+            scripts/ear-bundle.sh
             scripts/fetch-ear-models.sh
+            scripts/mac-suite.sh
+            scripts/validate-and-push.sh
+            .github/workflows/pr-validate.yaml
+          # The press path: a change to any of these runs topo_ui's
+          # microphone part (MicrophonePressTests, behind the audio lane) on a
+          # fast-lane PR too. The press tests' sources and the harness they
+          # run under. One bash glob per line; `*` crosses `/`.
+          PRESS_PATHS: |
+            Apps/Client/AudioSession.swift
+            Apps/Client/BundleStore.swift
+            Apps/Client/ChatView.swift
+            Apps/Client/Composer.swift
+            Apps/Client/Conversation.swift
+            Apps/Client/DebugRun.swift
+            Apps/Client/Dictation.swift
+            Apps/Client/Ear.swift
+            Apps/Client/Earcons.swift
+            Apps/Client/Endpoint.swift
+            Apps/Client/InputEngine.swift
+            Apps/Client/MascotView.swift
+            Apps/Client/ModelDownloads.swift
+            Apps/Client/ModelHousekeeping.swift
+            Apps/Client/SmartTurn.swift
+            Apps/Client/Speaker.swift
+            Apps/Client/TopoBadge.swift
+            Apps/Client/TranscriptView.swift
+            Apps/Client/Voice.swift
+            Apps/Client/VoiceInput.swift
+            Tests/ClientUI/AccountAlert.swift
+            Tests/ClientUI/ChatReading.swift
+            Tests/ClientUI/MicrophonePressTests.swift
+            Tests/ClientUI/QuietLaneTests.swift
+            Tests/ClientUI/TopoLaunch.swift
+            Tests/Fixtures/*
+            Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+            project.yml
+            scripts/ci-audio-feeder.swift
+            scripts/ci-audio-lane.sh
+            scripts/ci-audio-meter.swift
+            scripts/ci-require-tests.sh
+            scripts/ci-select-lane.sh
             scripts/mac-suite.sh
             scripts/validate-and-push.sh
             .github/workflows/pr-validate.yaml
@@ -213,38 +298,98 @@ jobs:
           reason="$(sed -n 's/^reason=//p' "$RUNNER_TEMP/lane.txt")"
           echo "::notice title=Lane: $lane::$reason"
           echo "**Lane: $lane** — $reason" >> "$GITHUB_STEP_SUMMARY"
+          # The microphone part: the full lane, or a changed path on the press
+          # path. Anything but `fast` over the press path (an unread diff
+          # included) is `true`.
+          press="$(VOICE_PATHS="$PRESS_PATHS" scripts/ci-select-lane.sh --git HEAD^1 HEAD | sed -n 's/^lane=//p')"
+          if [ "$lane" = fast ] && [ "$press" = fast ]; then mic=false; else mic=true; fi
+          echo "mic=$mic" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Microphone part: $mic::lane $lane; press path: $([ "$press" = fast ] && echo untouched || echo touched)"
+          echo "**Microphone part: $mic** — lane $lane; press path $([ "$press" = fast ] && echo untouched || echo touched)" >> "$GITHUB_STEP_SUMMARY"
       - name: Choose the suites
         id: suites
         env:
           # A glob (`*` crosses `/`) and the suites a path matching it
-          # needs: suite names, `all` or `none`. First match wins; a path no rule
+          # needs: suite names, `all`, `none` or `read`. First match wins; a path no rule
           # matches needs all three, so the list only ever has to name what
-          # may be skipped. The app target compiles Apps/Client, Apps/Shared,
-          # Apps/Topo and every package but TopoLink (project.yml), so those
-          # stay `all`; the hub, watch and TV targets (the watch's widgets and
-          # suite included), Womble and TopoLink are built and tested only in
-          # `others`, as are the janitor and validate-and-push.sh, whose tests
-          # run there. The watch's suite
+          # may be skipped. `read` is a path judged by what changed in it
+          # (project.yml, a package's manifest, the pins, this workflow;
+          # scripts/ci-select-suites.sh says how), with the yq the step
+          # fetches. The app target compiles Apps/Client, Apps/Shared,
+          # Apps/Topo and every package but TopoMind (project.yml), so those
+          # stay `all`; the hub (its launch agent included), watch and TV targets (the watch's widgets and
+          # suite included), Womble, TopoMind and the simulator's sign-in are built and tested only in
+          # `others`, as is the committed project's pbxproj and schemes, which
+          # the suites' preparation holds to project.yml, as are the janitor and validate-and-push.sh, whose tests
+          # run there, and the two product checks and the manifest's script,
+          # which `others` alone runs (on its builds, and as `--check`). A
+          # script no build and no product suite runs (the simulator run and
+          # the voice's fetch, which the talk lane and the install page's
+          # builds run, the perf run, the agent's simulator, the TestFlight
+          # upload and its key reader, the Smart Turn filterbank's writer) is
+          # `scripts`, beside its test; one a build
+          # or a product suite runs has no rule and needs all three, and
+          # ci-select-suites-test.sh names each. The watch's suite
           # also builds Apps/Widgets, Apps/Shared, Apps/Client and TopoCore,
           # which `all` already sends to `others`.
+          #
+          # A test file is skipped only by a suite that never loads it and
+          # whose every compile of it a chosen suite runs too: topo_unit and
+          # topo_ui each build the Topo scheme for testing, so both compile
+          # every iOS test bundle and each loads only its own. TopoTests
+          # compiles Tests/Client, and TopoWatchTests
+          # WidgetDocumentTests.swift beside Tests/Watch; TopoUITests compiles
+          # Tests/ClientUI and takes Tests/Client/Widgets and Tests/Fixtures as
+          # resources; TopoTests bundles Tests/Fixtures/licences; the Topo
+          # scheme runs TopoUserland's tests, `swift test` in `others` every
+          # other package's; smartturn-mel-test.sh, run in `scripts` (and so
+          # in `others`), reads its chirp; and mac-suite-test.sh, run there
+          # too, scans the repository's own Tests/ClientUI. Tests/ClientTalk,
+          # which no PR suite runs, stays `all`. Tests/Fixtures/hub-wire is the
+          # hub-to-phone fixture: a TopoMind test makes it and a TopoTests
+          # class reads it, so it runs all three.
           SUITE_RULES: |
-            .github/workflows/pr-validate.yaml all
+            .github/workflows/pr-validate.yaml read
+            .github/workflows/redraft.yaml scripts
             .github/* none
             Apps/TopoHub/* others
+            Apps/TopoHubAgent/* others
             Apps/TopoTV/* others
             Apps/TopoWatch/* others
             Apps/TopoWatchWidgets/* others
             Apps/* all
-            Packages/TopoLink/* others
+            Packages/*/Package.swift read
+            Packages/TopoMind/* others
+            Packages/TopoUserland/Tests/* topo_unit
+            Packages/*/Tests/* others
             Packages/* all
             Tests/Watch/* others
+            Tests/Client/WidgetDocumentTests.swift topo_unit others
+            Tests/Client/Widgets/* topo_unit topo_ui
+            Tests/Client/* topo_unit
+            Tests/ClientUI/* topo_ui scripts
+            Tests/Fixtures/smartturn-mel-chirp.bin all
+            Tests/Fixtures/hub-wire/* topo_unit topo_ui others
+            Tests/Fixtures/* topo_unit topo_ui
+            Tests/SimulatorSignIn/* others
             Tests/* all
+            project.yml read
+            Topo.xcodeproj/project.pbxproj others
+            Topo.xcodeproj/xcshareddata/xcschemes/* others
+            Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved read
             Womble/* others
+            .claude/agents/buildbot.md scripts
+            scripts/tests/buildbot-test.sh scripts
             docs/* none
             *.md none
+            .claude/hooks/review-dispatch.py scripts
+            scripts/tests/review-dispatch-test.sh scripts
+            .claude/hooks/ledger-recall.py scripts
+            scripts/tests/ledger-recall-test.sh scripts
             .claude/* none
+            Distribution/TopoTest.xcconfig others
             Distribution/* none
-            scripts/archive-upload.sh none
+            scripts/archive-upload.sh scripts
             scripts/plan-review.sh none
             .gitignore none
             scripts/janitor.py scripts
@@ -257,15 +402,72 @@ jobs:
             scripts/tests/ci-select-suites-test.sh scripts
             scripts/ci-select-lane.sh scripts
             scripts/tests/ci-select-lane-test.sh scripts
+            scripts/fetch-yq.sh scripts
+            scripts/tests/fetch-yq-test.sh scripts
             scripts/review-cap.sh scripts
             scripts/tests/review-cap-test.sh scripts
+            scripts/review-carry.sh scripts
+            scripts/tests/review-carry-test.sh scripts
             scripts/review-prompt.sh scripts
+            scripts/review-redact.py scripts
             scripts/tests/review-prompt-test.sh scripts
+            scripts/hub-dev-build.sh scripts
+            scripts/tests/hub-dev-build-test.sh scripts
+            scripts/hub-release.sh scripts
+            scripts/ed-public.swift scripts
+            scripts/tests/hub-release-test.sh scripts
+            scripts/hub-mind.sh scripts
+            scripts/tests/hub-mind-test.sh scripts
+            scripts/hub-preview-measure.sh topo_unit scripts
+            scripts/tests/hub-preview-measure-test.sh scripts
             scripts/review-verdicts.sh scripts
             scripts/tests/review-verdict-test.sh scripts
+            scripts/review-lib.sh scripts
+            scripts/tests/review-doubles.sh scripts
+            scripts/simulator-run.sh scripts
+            scripts/tests/simulator-run-test.sh scripts
+            scripts/tests/ci-audio-lane-test.sh scripts
+            scripts/tests/ci-require-tests-test.sh scripts
+            scripts/agent-simulator.sh scripts
+            scripts/tests/agent-simulator-test.sh scripts
+            scripts/tests/archive-upload-test.sh scripts
+            scripts/asc-pem.sh scripts
+            scripts/tests/asc-pem-test.sh scripts
+            scripts/asc-key.sh scripts
+            scripts/check-app-ids.sh scripts
+            scripts/tests/check-app-ids-test.sh scripts
+            scripts/check-identity.py others
+            scripts/tests/check-identity-test.sh scripts
+            scripts/tests/build-ish-test.sh scripts
+            scripts/check-built-assets.sh others
+            scripts/tests/check-built-assets-test.sh scripts
+            scripts/check-built-plist.sh others
+            scripts/tests/check-built-plist-test.sh scripts
+            scripts/tests/fetch-phonon-test.sh scripts
+            scripts/tests/mac-suite-test.sh scripts
+            scripts/tests/maps-opens-nothing-test.sh scripts
+            scripts/tests/widget-extension-layout-test.sh scripts
+            scripts/tests/places-no-call-test.sh scripts
+            scripts/model-manifest.sh others
+            scripts/tests/model-manifest-test.sh scripts
+            scripts/perf-run.sh scripts
+            scripts/tests/perf-run-test.sh scripts
+            scripts/phonon-bundles.sh scripts
+            scripts/tests/phonon-bundles-test.sh scripts
+            scripts/ear-bundle.sh scripts
+            scripts/tests/ear-bundle-test.sh scripts
+            scripts/smartturn-mel.py scripts
+            scripts/vendor/whisper_features.py scripts
+            scripts/tests/smartturn-mel-test.sh scripts
+            scripts/tests/suite-gate-test.sh scripts
+            scripts/tests/lib.sh scripts
         run: |
           set -euo pipefail
-          # A diff that cannot be read selects every suite, inside the script.
+          # A diff that cannot be read selects every suite, inside the script. yq reads project.yml
+          # and this workflow for the paths SUITE_RULES says `read`; with none, those run every suite.
+          if YQ="$(scripts/fetch-yq.sh "$RUNNER_TEMP/yq")"; then export YQ; else
+            echo "::warning::yq could not be fetched; a path read by its content runs every suite."
+          fi
           scripts/ci-select-suites.sh --git HEAD^1 HEAD > "$RUNNER_TEMP/suites.txt"
           cat "$RUNNER_TEMP/suites.txt" >> "$GITHUB_OUTPUT"
           run="$(grep -E '^(topo_unit|topo_ui|others|scripts)=true$' "$RUNNER_TEMP/suites.txt" | cut -d= -f1 | tr '\n' ' ' || true)"
@@ -278,13 +480,14 @@ jobs:
   # a red suite out. The suites ran on buddybox before the push, and
   # scripts/validate-and-push.sh posted one commit status per suite to the
   # commit it ran: `local/topo_unit`, `local/topo_ui`, `local/others`,
-  # `local/scripts`, and `local/real_ear` when the UI tests took the full
-  # lane. This job is green
+  # `local/scripts`, `local/real_ear` when the UI tests took the full
+  # lane, and `local/mic` when they took their microphone part. This job is green
   # only when every one of those `select` says the PR needs is `success` on
   # the PR's head (`pull_request.head.sha`, never the merge commit), and it
   # names each that is not. A suite `select` output `false` for needs no
   # status; an output that is neither `true` nor `false`, or a `select` that
-  # did not pass, is red. A lane that is not `fast` requires the real ear's.
+  # did not pass, is red. A lane that is not `fast` requires the real ear's,
+  # and a `mic` that is not `false` the microphone part's.
   #
   # The script posts straight after its push, so a status is normally there
   # before this job starts; it waits STATUS_WAIT seconds for one that is not,
@@ -318,6 +521,7 @@ jobs:
             others=${{ needs.select.outputs.others }}
             scripts=${{ needs.select.outputs.scripts }}
           LANE: ${{ needs.select.outputs.lane }}
+          MIC: ${{ needs.select.outputs.mic }}
           SUITES_REASON: ${{ needs.select.outputs.suites_reason }}
           STATUS_WAIT: "120"
         run: |
@@ -343,6 +547,10 @@ jobs:
           # The real ear, unless select said `fast` in so many words.
           case " $required " in
             *" local/topo_ui "*) [ "$LANE" = fast ] || required="$required local/real_ear" ;;
+          esac
+          # The microphone part, unless select said `false` in so many words.
+          case " $required " in
+            *" local/topo_ui "*) [ "$MIC" = false ] || required="$required local/mic" ;;
           esac
           if [ -z "$required" ]; then
             echo "No suite is needed, so no status is required."
@@ -381,15 +589,16 @@ jobs:
             sleep 15
           done
 
-  # The review cap (docs/process.md, *The fix loop*): four Codex verdicts on a
-  # PR and the reviewer does not run again. scripts/review-cap.sh counts them
-  # the way scripts/review-prompt.sh counts the round (both read
-  # scripts/review-verdicts.sh) and at four sets `capped`: codex does not
+  # The review cap (docs/process.md, *The fix loop*): three Codex verdicts on a
+  # PR, or five once it carries the `second-chance` label, and the reviewer
+  # does not run again. scripts/review-cap.sh reads the label and counts the
+  # verdicts the way scripts/review-prompt.sh counts the round (both read
+  # scripts/review-verdicts.sh), and at the cap sets `capped`: codex does not
   # run, and reviewer_ran and review_gate read the cap
   # as neither a missing verdict nor a blocking one. review_gate stays red, so
-  # automerge does not merge a capped PR: it merges on Sam's word, or goes
-  # back to draft for a replan. The script posts one comment saying so, under
-  # its own marker and never the codex one. A count it cannot read or a
+  # the janitor does not merge a capped PR: the PM rules on it. The script
+  # posts one comment per cap saying so, under its own marker and never the
+  # codex one. A label read that fails fails the job as a count read does. A count it cannot read or a
   # comment it cannot post fails this job, so codex does not run and
   # reviewer_ran reports it as re-runnable. post_feedback runs the same script
   # again immediately before it posts, which is the guard on the write side.
@@ -414,9 +623,13 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
+      # Read-only, for review_gate's conclusion at the head the newest verdict read.
+      checks: read
     outputs:
       draft: ${{ steps.draft.outputs.draft }}
       capped: ${{ steps.count.outputs.capped }}
+      carried: ${{ steps.carry.outputs.carried }}
+      carried_from: ${{ steps.carry.outputs.carried_from }}
     steps:
       - name: Read whether the PR is a draft now
         id: draft
@@ -435,17 +648,33 @@ jobs:
           esac
           echo "PR #$PR_NUMBER draft: $draft (the event said ${{ github.event.pull_request.draft }})"
           echo "draft=$draft" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         if: steps.draft.outputs.draft == 'false'
         with:
           persist-credentials: false
           sparse-checkout: scripts
-      - name: Count the Codex verdicts on this PR
-        id: count
+      # A head that is the newest verdict's head with merges of main and
+      # nothing else carries that verdict: Codex is not run and no round is
+      # spent (scripts/review-carry.sh). The janitor brings a green PR that
+      # lacks main up to date that way before it merges, and without this
+      # every such PR would spend a round, and one that passed on its last
+      # round would be held at the cap.
+      - name: Carry the newest verdict over a merge of main
+        id: carry
         if: steps.draft.outputs.draft == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: scripts/review-carry.sh >> "$GITHUB_OUTPUT"
+      - name: Count the Codex verdicts on this PR
+        id: count
+        if: steps.draft.outputs.draft == 'false' && steps.carry.outputs.carried != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/review-cap.sh >> "$GITHUB_OUTPUT"
 
   # Codex runs the CLI in the runner with the repo checked out, so unlike a
@@ -487,6 +716,7 @@ jobs:
       needs.test.result == 'success' &&
       needs.review_cap.outputs.draft == 'false' &&
       needs.review_cap.outputs.capped == 'false' &&
+      needs.review_cap.outputs.carried != 'true' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
     concurrency:
@@ -494,6 +724,14 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: vm-linux
+    # Codex answers in one to five minutes and the steps before it in seconds,
+    # so what runs past the job's 30 minutes is a hang: Codex itself, or a
+    # checkout over a runner's failing network. A job past its limit is
+    # concluded cancelled, and so is the run, which redraft.yaml does not read
+    # and which leaves reviewer_ran and review_gate red after a verdict that
+    # may already be posted. So the steps that reach the network are bounded
+    # on their own, well inside the job's limit, and a hang fails its step
+    # instead; the login's write-back and deletion run `always()` either way.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -510,7 +748,7 @@ jobs:
         # OAuth client must not fail `codex` or the required `review_gate` and hold
         # a mergeable PR. Without this the status feed becomes a merge dependency.
         continue-on-error: true
-        uses: tailscale/github-action@v3
+        uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
@@ -532,9 +770,18 @@ jobs:
       # is repo-scoped and cannot push, comment or merge. The jobs that comment
       # are separate ones, checking out scripts/ alone with no persisted
       # credential (review_cap, above).
-      - uses: actions/checkout@v5
+      #
+      # The whole repository, history and all (`fetch-depth: 0`): the reviewer
+      # reads the tree as it would land, the PR's change against its merge
+      # base, and any file or earlier revision the change touches or depends
+      # on. It is about 35 MB and a few seconds. Not a partial clone: one fetches
+      # a missing blob when it is first read, and the reviewer's sandbox has no
+      # network, so a read of an older file would fail inside the review.
+      - uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          fetch-depth: 0
 
       # The merge ref moves with every push, while the verdict's second marker
       # records the event's head. A push landing between the event and the
@@ -542,7 +789,7 @@ jobs:
       # another, and the next re-review diff from the wrong boundary, so the
       # merge ref's second parent must be the event's head or nothing is
       # reviewed (the newer push's own run reviews it). The parent is read
-      # from the raw commit, since the shallow checkout grafts HEAD parentless.
+      # from the raw commit, which holds it in any checkout, shallow or whole.
       # scripts/tests/review-prompt-test.sh runs this step out of this file.
       - name: The checkout is the event's head
         env:
@@ -556,26 +803,21 @@ jobs:
           fi
           echo "The merge ref merges the event's PR head, $HEAD_SHA."
 
-      - name: Pre-fetch base and head refs for the PR
-        env:
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          git fetch --no-tags origin \
-            "$PR_BASE_REF" \
-            "+refs/pull/$PR_NUMBER/head"
-
       # The prompt, assembled by scripts/review-prompt.sh before the login is
-      # on disk: the instructions below, the PR description, and — when this
+      # on disk: the instructions below, the PR description, the PR's change
+      # (every file it changes against its merge base, and on a first review
+      # the diff itself, whole files up to 200 KB), and — when this
       # PR has an earlier Codex verdict naming the head it read — that verdict
       # and the PR's own commits from that head to this run's PR head, with
-      # the instruction to verify each earlier finding and then read the
-      # whole PR again. Anything missing or unusable there is a first review,
+      # the instruction to verify each earlier finding and then review those
+      # commits. Where their patches are over 200 KB the PR's whole diff takes
+      # their place, and is what is reviewed. Anything missing or unusable there is a first review,
       # said in this step's log; a `gh` that cannot read the PR's comments
       # after its retries fails the step, so the job errors and is re-run
       # rather than reviewing under a guessed round.
       # scripts/tests/review-prompt-test.sh holds it.
       - name: Assemble the review prompt
+        timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -597,7 +839,12 @@ jobs:
             The question you answer is: does the code do what the PR
             description says it does, and does the evidence it claims hold?
             Read the project's CLAUDE.md for general context, and read
-            docs/design.md for invariants the diff will not spell out.
+            docs/design.md for invariants the diff will not spell out. For
+            each area the diff touches, CLAUDE.md's table names a doc
+            (*Before you touch it, read*): read the *Invariants* section
+            that opens it, which holds the rules a change there must keep,
+            and then the sections that describe the code the diff changes,
+            not the whole doc.
 
             Attack the description's claims. For each thing it says was done,
             find the input, state or ordering that makes the code not do it;
@@ -605,6 +852,43 @@ jobs:
             test actually fails when the behaviour is wrong. A test that
             cannot fail is a finding. A claim with no test behind it is a
             finding.
+
+            Ask of every new thing the diff adds whether the repository
+            already has one. For each type, closure list, counter, wait,
+            bound, listener, keychain or file writer, document reader, test
+            double or helper the diff introduces, search the checkout for
+            the existing thing it resembles; when there is one, name it with
+            its path and say whether the diff could have used it. The ones
+            this repository has include: `LoginLife.onEnd` for a teardown
+            at a login's end, and `LoginLife.shared.epoch` with
+            `isCurrent` for work that lands after an await under a login
+            (an integer generation of the diff's own is the copy);
+            `PhoneTool.run`, `Arguments`, `ToolReply` and `Confined` for a
+            tool in the app; `KeychainItem` for a keychain item; `HomeFile`
+            for a file the app places in the guest's home by a hidden
+            name; `WidgetReader` for judging a document's fields; `TopoLog`
+            for a log line (a `Logger(subsystem:)` of the diff's own is the
+            copy); `TopoCloudKit` and `CloudKitRecordDatabase` for the
+            container and the zone; `RecordDatabase.answering(within:)`,
+            which a wrapper of a database passes on;
+            `TranscriptStore.message(for:)` for an error in words; and in
+            the tests `InMemoryRecordDatabase` and `ScriptedGuest`. A copy
+            of one of these is a finding citing the new code's `path:line`
+            and the original's path. It does not block unless the copy
+            already behaves differently from the original in a way the
+            blocking rule below covers. That the diff does not touch the
+            original is not evidence that none exists, so search for the
+            name before saying so.
+
+            Ask the same of the platform. For each mechanism the diff writes
+            of its own — a timer, a gate, a gesture's verdict, a lifecycle
+            or audio step — ask whether a first-party API already does it:
+            an Apple framework API, a SwiftUI gesture or modifier, a system
+            service. When one does and the description does not name it as
+            checked and say why it does not fit, that is a finding naming
+            the API and the new code's `path:line`. It does not block unless
+            the diff's own mechanism is itself a defect the blocking rule
+            below covers.
 
             Evidence rule: every finding cites `path:line` and names the
             concrete input or sequence that breaks the claim. A finding with
@@ -635,17 +919,21 @@ jobs:
             `summary` is what a reader sees; `findings` is one string per
             issue.
 
-            If you cannot complete the review — the checkout is unreadable,
-            the diff will not load, anything that stops you reading — set
-            `blocking` true and say why in `summary`. A review you could not
-            do is not a clean review. A build or test command the sandbox
-            refuses is not that: you review by reading, and every file you
-            need is in the checkout.
+            Set `complete` true only when you have read every changed
+            file's diff whole. When you could not — a diff or a file you
+            could not read whole, anything that stopped you reading — set
+            `complete` false and name in `summary` the files you did not
+            read. That is not a verdict: it is posted as an incomplete
+            review, counts no round and holds the merge until a full
+            review, so do not set `blocking` for it; report any finding you
+            did reach as usual. A build or test command the sandbox refuses
+            is not that: you review by reading, and every file you need is
+            in the checkout.
 
         run: |
           set -euo pipefail
           scripts/review-prompt.sh > "$RUNNER_TEMP/prompt.txt"
-          if grep -q '^----- PREVIOUS REVIEW AND THE CHANGE SINCE -----$' "$RUNNER_TEMP/prompt.txt"; then
+          if grep -qE '^----- PREVIOUS REVIEW( AND THE CHANGE SINCE)? -----$' "$RUNNER_TEMP/prompt.txt"; then
             echo "The prompt carries the previous-review section."
           else
             echo "The prompt carries no previous-review section: a first review."
@@ -667,16 +955,24 @@ jobs:
           jq -e '.auth_mode == "chatgpt" and (.tokens.access_token | type) == "string"' \
             "$RUNNER_TEMP/codex-home/auth.json" >/dev/null \
             || { echo "::error::CODEX_AUTH_JSON is not a chatgpt-mode codex auth.json."; exit 1; }
+          # The log is public and carries what the review's commands print, and
+          # GitHub masks the secret in it only whole, so each token is
+          # registered too.
+          scripts/review-redact.py --masks
 
       # The Codex CLI directly rather than openai/codex-action: the action
       # unconditionally waits on the Responses proxy its API-key path starts,
       # so it cannot run on a ChatGPT login. `codex exec` reads the login from
       # $CODEX_HOME/auth.json on its own.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # Pinned: what the reviewer reads, and the settings `Run Codex` passes,
+      # are the CLI's, so a new version is a PR that says what it changes.
+      # 0.179.0 says when a command's output reached it cut; 0.178.0 reviewed
+      # cut reads as whole ones.
       - name: Install Codex CLI
-        run: npm install -g @openai/codex && codex --version
+        run: npm install -g @openai/codex@0.179.0 && codex --version
 
       # The CLI's read-only sandbox is bubblewrap, and Ubuntu 24.04 blocks
       # unprivileged user namespaces via AppArmor (bwrap fails with
@@ -694,28 +990,79 @@ jobs:
 
       - name: Run Codex
         id: run_codex
+        timeout-minutes: 20
         env:
           CODEX_HOME: ${{ runner.temp }}/codex-home
-          CODEX_MODEL: gpt-6-sol
+          CODEX_MODEL: gpt-6.1-sol
           # A verdict the workflow can act on. Free prose can only be posted;
           # a schema makes "does this block the merge" a field.
           OUTPUT_SCHEMA: |
-            {"type": "object", "additionalProperties": false, "properties": {"blocking": {"type": "boolean"}, "summary": {"type": "string"}, "findings": {"type": "array", "items": {"type": "string"}}}, "required": ["blocking", "summary", "findings"]}
+            {"type": "object", "additionalProperties": false, "properties": {"complete": {"type": "boolean"}, "blocking": {"type": "boolean"}, "summary": {"type": "string"}, "findings": {"type": "array", "items": {"type": "string"}}}, "required": ["complete", "blocking", "summary", "findings"]}
         run: |
           set -euo pipefail
           printf '%s' "$OUTPUT_SCHEMA" > "$RUNNER_TEMP/schema.json"
           # read-only: the reviewer's tool commands get no network and no
           # writes, so a prompt-injected `curl` of the login has nowhere to go.
           # The model call itself is made by the codex process, outside the
-          # sandbox.
+          # sandbox. `features.apps=false` takes the login's ChatGPT apps away
+          # (its GitHub app among them), which reach the network from outside
+          # the sandbox: the reviewer has the whole repository and needs
+          # nothing from GitHub. `tool_output_token_limit` is the most of one
+          # command's output that can reach the model, about 4 bytes a token: a
+          # command gets 10k tokens unless the model asks the tool for more
+          # (`max_output_tokens`, which the prompt tells it to), and the CLI's
+          # cap on that ask is otherwise 10k too, which cuts a read of an
+          # area's doc short.
           codex exec < "$RUNNER_TEMP/prompt.txt" \
             --model "$CODEX_MODEL" \
+            -c features.apps=false \
+            -c tool_output_token_limit=40000 \
             --sandbox read-only \
             --skip-git-repo-check \
             --color never \
             --output-schema "$RUNNER_TEMP/schema.json" \
             --output-last-message "$RUNNER_TEMP/verdict.json" \
             -
+
+      # The review's whole transcript, with what it cost in tokens, goes to
+      # session-store in the house. This VM reaches nothing there and is
+      # deleted with the job, so the transcript leaves as an artifact that
+      # buddybox collects (dotfiles `tools/codex-upload`). Anyone can download
+      # an artifact of this repository, so it is encrypted to
+      # `.github/codex-rollout.pem`, whose key is on buddybox alone, and the
+      # job's credentials are taken out of it first (scripts/review-redact.py).
+      # The first rollout by name is the review's own. Nothing here decides a
+      # merge, so a failure is a warning.
+      - name: Seal the review's transcript
+        id: seal
+        if: ${{ always() && steps.run_codex.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+          TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CODEX_HOME: ${{ runner.temp }}/codex-home
+        run: |
+          set -euo pipefail
+          rollouts="$(find "$CODEX_HOME/sessions" -name 'rollout-*.jsonl' | sort)"
+          [ -n "$rollouts" ] || { echo "Codex left no rollout" >&2; exit 1; }
+          echo "$(($(wc -l <<<"$rollouts") - 1)) rollouts of agents the review started left out"
+          scripts/review-redact.py --jsonl < "$(head -n 1 <<<"$rollouts")" \
+            | openssl cms -encrypt -aes256 -binary -outform DER -out "$RUNNER_TEMP/rollout.cms" .github/codex-rollout.pem
+
+      - name: Leave the transcript for buddybox
+        if: ${{ always() && steps.seal.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: codex-rollout
+          path: ${{ runner.temp }}/rollout.cms
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
 
       # The diff-scope rule from the header. Writes `scoped.json`, which the
       # sanitise step below is the only reader of: a valid verdict leaves here
@@ -744,6 +1091,7 @@ jobs:
           try:
               v = json.loads(raw)
               ok = (isinstance(v, dict) and isinstance(v.get("blocking"), bool)
+                    and isinstance(v.get("complete", True), bool)
                     and isinstance(v.get("summary"), str) and isinstance(v.get("findings"), list)
                     and all(isinstance(f, str) for f in v["findings"]))
           except ValueError:
@@ -794,13 +1142,13 @@ jobs:
           json.dump(out, sys.stdout)
           PY
 
-      # Anyone who can read the repository can download an artifact, so every
-      # registered secret's value is replaced with `***` in the verdict's text
-      # fields before the file leaves this job. The structural fields are left
-      # alone — no secret's value is a boolean — so the gate decides the same on
-      # the sanitised file as on the one the scoping step wrote. A verdict that
-      # is not JSON is sanitised as text and leaves `has_verdict` false, which
-      # is the no-verdict path.
+      # Anyone can download an artifact and read the comment the verdict becomes,
+      # so the job's credentials, each token of the login among them, are
+      # replaced with `***` before the file leaves this job
+      # (scripts/review-redact.py). Only strings change, so the gate decides the
+      # same on the sanitised file as on the one the scoping step wrote. A
+      # verdict that is not JSON is sanitised as text and leaves `has_verdict`
+      # false, which is the no-verdict path.
       - name: Sanitise the verdict
         id: sanitise
         env:
@@ -808,43 +1156,13 @@ jobs:
           TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           TS_OAUTH_SECRET: ${{ secrets.TS_OAUTH_SECRET }}
           GITHUB_TOKEN: ${{ github.token }}
+          CODEX_HOME: ${{ runner.temp }}/codex-home
           SCOPED_PATH: ${{ runner.temp }}/scoped.json
           VERDICT_OUT: ${{ runner.temp }}/codex-verdict/verdict.json
         run: |
           set -euo pipefail
           mkdir -p "$(dirname "$VERDICT_OUT")"
-          python3 - "$SCOPED_PATH" "$VERDICT_OUT" <<'PY'
-          import json, os, sys
-
-          # The secrets this workflow registers. A name with no value in the
-          # environment contributes nothing.
-          NAMES = ("CODEX_AUTH_JSON", "TS_OAUTH_CLIENT_ID", "TS_OAUTH_SECRET", "GITHUB_TOKEN")
-
-          src, dst = sys.argv[1:3]
-          raw = open(src).read()
-          values = [v for v in (os.environ.get(n, "") for n in NAMES) if v]
-
-          def clean(s):
-              for v in values:
-                  s = s.replace(v, "***")
-              return s
-
-          try:
-              v = json.loads(raw)
-          except ValueError:
-              v = None
-          if isinstance(v, dict):
-              if isinstance(v.get("summary"), str):
-                  v["summary"] = clean(v["summary"])
-              for key in ("findings", "demoted"):
-                  if isinstance(v.get(key), list):
-                      v[key] = [clean(f) if isinstance(f, str) else f for f in v[key]]
-              text = json.dumps(v)
-          else:
-              text = clean(raw)
-          with open(dst, "w") as out:
-              out.write(text)
-          PY
+          scripts/review-redact.py < "$SCOPED_PATH" > "$VERDICT_OUT"
           if [ -s "$VERDICT_OUT" ] && jq -e . "$VERDICT_OUT" >/dev/null 2>&1; then
             echo "has_verdict=true" >> "$GITHUB_OUTPUT"
           else
@@ -856,7 +1174,7 @@ jobs:
       # `overwrite` so a re-run of this job alone replaces the last attempt's
       # file rather than being refused for a name that already exists.
       - name: Upload the verdict
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: codex-verdict
           path: ${{ runner.temp }}/codex-verdict/verdict.json
@@ -920,7 +1238,7 @@ jobs:
     outputs:
       capped: ${{ steps.recount.outputs.capped }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: scripts
@@ -934,15 +1252,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/review-cap.sh >> "$GITHUB_OUTPUT"
       - name: Download the verdict
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: codex-verdict
           path: ${{ runner.temp }}/codex-verdict
       - name: Report Codex feedback
         if: ${{ steps.recount.outputs.capped == 'false' }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           CODEX_VERDICT_PATH: ${{ runner.temp }}/codex-verdict/verdict.json
           # The PR head this verdict read, which the next run's prompt step
@@ -952,8 +1271,17 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const v = JSON.parse(require('fs').readFileSync(process.env.CODEX_VERDICT_PATH, 'utf8'))
+            const n = context.payload.pull_request.number
             const lines = [v.summary, ...(v.findings ?? []).map(f => `- ${f}`)]
-            if (v.blocking) {
+            // A review Codex could not finish is no verdict: it goes under its
+            // own marker, which no reader of the codex one (the round, the cap,
+            // the carry, the next review's baseline, redraft.yaml) counts, and
+            // which the githubpr channel still delivers. No Blocking banner, so
+            // the PR is not sent back to draft; review_gate stays red on it.
+            const incomplete = v.complete === false
+            if (incomplete) {
+              lines.unshift('**Review incomplete — not a verdict.** Codex could not read the whole change, so no round is counted, the PR is not sent back to draft, and `review_gate` holds the merge until a full review. Ask for one by marking the PR ready again (`gh pr ready ' + n + ' --undo && gh pr ready ' + n + '`). ' + (v.findings?.length ? 'What it found before it stopped is below, as information: the next full review finds or clears each of them.' : 'It found nothing before it stopped.'), '')
+            } else if (v.blocking) {
               lines.unshift('**Blocking — this merge is held until these are addressed or overridden.** The PR goes back to draft: if it is not a draft yet, convert it before pushing (`gh pr ready ' + context.payload.pull_request.number + ' --undo`), then fix every finding there, push, resolve the threads you fixed, and mark it ready (`gh pr ready ' + context.payload.pull_request.number + '`) for the next review.', '')
             } else if (v.codex_blocking) {
               lines.unshift('Codex marked this blocking, but every finding cites only files this PR does not change, so the gate treats it as non-blocking.', '')
@@ -971,7 +1299,9 @@ jobs:
               // Changing it does not break the review; it breaks the fix loop,
               // silently. The second names the PR head this verdict read, which
               // scripts/review-prompt.sh diffs the next review from.
-              body: `<!-- agent-review: codex -->\n<!-- agent-review-sha: ${process.env.HEAD_SHA} -->\n### Codex review\n\n${lines.join('\n')}`,
+              body: incomplete
+                ? `<!-- agent-review: codex-incomplete -->\n<!-- agent-review-sha: ${process.env.HEAD_SHA} -->\n### Codex review incomplete\n\n${lines.join('\n')}`
+                : `<!-- agent-review: codex -->\n<!-- agent-review-sha: ${process.env.HEAD_SHA} -->\n### Codex review\n\n${lines.join('\n')}`,
             })
 
   # "The reviewer said no" and "there is no verdict" are different answers, and
@@ -999,7 +1329,7 @@ jobs:
   #   gh api repos/OWNER/REPO/actions/runs/RUNID/jobs \
   #     -q '.jobs[]|"\(.name): \(.conclusion) steps=\(.steps|length)"'
   #
-  # Both fail closed and neither can be skipped into green. automerge merges
+  # Both fail closed and neither can be skipped into green. The janitor merges
   # only on this workflow concluding `completed success`, so either job red
   # holds the merge — and a `cancelled` or `skipped` conclusion holds it too:
   # concurrency cancels a superseded run, `!cancelled()` skips both jobs, and
@@ -1023,6 +1353,8 @@ jobs:
           CAPPED: ${{ needs.review_cap.outputs.capped == 'true' || needs.post_feedback.outputs.capped == 'true' }}
           CODEX_RESULT: ${{ needs.codex.result }}
           FEEDBACK_RESULT: ${{ needs.post_feedback.result }}
+          CARRIED: ${{ needs.review_cap.outputs.carried }}
+          CARRIED_FROM: ${{ needs.review_cap.outputs.carried_from }}
         run: |
           set -euo pipefail
 
@@ -1045,7 +1377,7 @@ jobs:
           # the merge on it, and a red here would have the janitor rerun it.
           # The suite's own reds stay on `test`.
           if [ "${CAPPED:-}" = "true" ]; then
-            echo "The review cap is reached, so the reviewer was deliberately not run; review_gate holds the merge for Sam's word or a replan."
+            echo "The review cap is reached, or Codex could not finish this head twice (the notice on the PR says which), so the reviewer was deliberately not run; review_gate holds the merge for the repo owner's word or a replan."
             exit 0
           fi
           # Named before the reviewer's own result, because a red `test` is
@@ -1060,6 +1392,12 @@ jobs:
           if [ -n "$red" ]; then
             echo "::error::Not mergeable: the suite did not pass —$red — so the reviewer was deliberately not spent on it (codex: $CODEX_RESULT, post_feedback: $FEEDBACK_RESULT). The \`test\` job says which status is missing or red — nothing here is a review decision."
             exit 1
+          fi
+          # A carried verdict is the review of this head: it adds merges of
+          # main alone to the head that verdict read and passed review_gate at.
+          if [ "${CARRIED:-}" = "true" ]; then
+            echo "The verdict read at ${CARRIED_FROM:0:7} is carried: this head adds merges of main alone, so the reviewer was deliberately not run."
+            exit 0
           fi
           if [ "$CODEX_RESULT" != "success" ]; then
             echo "::error::No verdict: the reviewer job did not complete (result: $CODEX_RESULT). Re-run the failed jobs — nothing here is a review decision."
@@ -1107,7 +1445,7 @@ jobs:
       # below with no verdict in hand, which is what they fail closed on.
       - name: Download the verdict
         if: ${{ needs.codex.outputs.has_verdict == 'true' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: codex-verdict
           path: ${{ runner.temp }}/codex-verdict
@@ -1119,6 +1457,8 @@ jobs:
           CODEX_RESULT: ${{ needs.codex.result }}
           HAS_VERDICT: ${{ needs.codex.outputs.has_verdict }}
           VERDICT_FILE: ${{ runner.temp }}/codex-verdict/verdict.json
+          CARRIED: ${{ needs.review_cap.outputs.carried }}
+          CARRIED_FROM: ${{ needs.review_cap.outputs.carried_from }}
         run: |
           set -euo pipefail
 
@@ -1150,13 +1490,22 @@ jobs:
             exit "$3"
           }
 
-          # The review cap: four verdicts, and the reviewer deliberately not run
+          # The review cap: three verdicts (five with the second chance), and the reviewer deliberately not run
           # again. Not a pass, so the merge is held; not a fresh block, so
           # nothing here is a finding to fix. The status pane has no state for
           # it, so it reads as block with the cap for its summary.
           if [ "${CAPPED:-}" = "true" ]; then
-            echo "::error::Review cap reached: this PR carries four Codex verdicts and is not reviewed again. It merges on Sam's word, or goes back to draft for a replan — not a new review decision."
-            finish block "review cap reached: four Codex verdicts; merges on Sam's word or goes back to draft for a replan" 1
+            echo "::error::Review cap reached, or Codex could not finish this head twice (the notice on the PR says which): this head is not reviewed again. The PM rules on it (docs/process.md, *When the rounds run out*) — not a new review decision."
+            finish block "review cap reached, or this head could not be reviewed whole twice; the PM rules on it" 1
+          fi
+
+          # A carried verdict passed this gate at the head it read
+          # (scripts/review-carry.sh), and this head adds merges of main alone:
+          # the reviewer was not run, so there is nothing else to judge. Only
+          # with the reviewer not run, so a verdict of this run always wins.
+          if [ "${CARRIED:-}" = "true" ] && [ "$CODEX_RESULT" = "skipped" ] && [ "$PRECHECK_RESULT" = "success" ]; then
+            echo "Review verdict: carried from ${CARRIED_FROM:0:7}, which passed review_gate; this head adds merges of main alone."
+            finish pass "carried from ${CARRIED_FROM:0:7}: this head adds merges of main alone" 0
           fi
 
           if [ "$CODEX_RESULT" != "success" ]; then
@@ -1178,7 +1527,7 @@ jobs:
           # off it with a bare `jq` inside an `if` yields the empty string, which
           # is not "true", which reads as a clean review. Demand all three
           # required fields and treat everything else as no verdict at all.
-          blocking="$(jq -r 'if type == "object" and (.blocking | type) == "boolean" and (.summary | type) == "string" and (.findings | type) == "array" then .blocking else "invalid" end' <<<"$VERDICT" 2>/dev/null || echo invalid)"
+          blocking="$(jq -r 'if type == "object" and (.blocking | type) == "boolean" and (.summary | type) == "string" and (.findings | type) == "array" and ((has("complete") | not) or (.complete | type) == "boolean") then .blocking else "invalid" end' <<<"$VERDICT" 2>/dev/null || echo invalid)"
           summary="$(jq -r '.summary? // "" | .[0:300]' <<<"$VERDICT" 2>/dev/null || true)"
 
           # A reviewer that gave up but still answered `blocking: false` — the
@@ -1186,6 +1535,14 @@ jobs:
           # prompt: no findings and a summary that opens with an admission of
           # failure is no verdict, not a pass.
           gave_up="$(jq -r 'if .blocking == false and (.findings | length) == 0 and (.summary | test("^\\s*(unable|not able|could ?n.t|cannot|can.t|failed|i was unable|i could not|i cannot|did not complete|couldn)"; "i")) then "true" else "false" end' <<<"$VERDICT" 2>/dev/null || echo false)"
+
+          # A review Codex could not finish holds the merge whatever else it
+          # says, blocking or not: it is no verdict, and counts no round.
+          if [ "$blocking" != invalid ] && [ "$(jq -r 'if .complete == false then "incomplete" else "complete" end' <<<"$VERDICT")" = incomplete ]; then
+            echo "::error::The review is incomplete: Codex could not read the whole change. No round is counted; mark the PR ready again for a full review."
+            jq -r '.summary' <<<"$VERDICT"
+            finish block "review incomplete, no round counted: $summary" 1
+          fi
 
           case "$blocking" in
             false)
@@ -1224,7 +1581,7 @@ jobs:
         # OAuth client must not fail `codex` or the required `review_gate` and hold
         # a mergeable PR. Without this the status feed becomes a merge dependency.
         continue-on-error: true
-        uses: tailscale/github-action@v3
+        uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}

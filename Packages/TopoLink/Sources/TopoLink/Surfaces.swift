@@ -203,8 +203,7 @@ public actor SurfaceBrowser {
             deadline.cancel()
             connection.cancel()
         }
-        connection.start(queue: DispatchQueue(label: "zone.hexagon.topo.link.surface.ask"))
-        try await connection.waitUntilReady()
+        try await connection.startAndWaitUntilReady(queue: DispatchQueue(label: "zone.hexagon.topo.link.surface.ask"))
         try await connection.send(request)
         let line = try await connection.readLine(maximum: SurfaceWire.answerLimit)
         guard let answer = SurfaceWire.answer(line) else { throw SurfaceError.notASurface }

@@ -6,12 +6,15 @@ import XCTest
 
 /// The zone as the watch sees it: the in-memory database, with the feed able to leave a slot out
 /// (as an index would) and every read able to fail (as a watch off the network does).
-actor Zone: ZoneDatabase {
+actor Zone: ZoneDatabase, ForwardingDatabase {
     let wrapped: InMemoryRecordDatabase
+    nonisolated var base: any RecordDatabase { wrapped }
     private var omitted: Set<String> = []
     private var feedFails = false
     private var garbled: Set<String> = []
     private var fetchFails = false
+    /// The tokens the feed was asked from, in order.
+    private(set) var asked: [Data?] = []
 
     init(_ wrapped: InMemoryRecordDatabase) { self.wrapped = wrapped }
 
@@ -23,15 +26,13 @@ actor Zone: ZoneDatabase {
 
     private static let offline = RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet))
 
-    func save(_ records: [Record]) async throws -> [Record] { try await wrapped.save(records) }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] {
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
         if fetchFails { throw Self.offline }
-        return try await wrapped.fetch(ids)
+        return try await base.fetch(ids)
     }
-    func records(ofType type: String) async throws -> [Record] { try await wrapped.records(ofType: type) }
-    func query(_ query: RecordQuery) async throws -> [Record] { try await wrapped.query(query) }
     func delete(_ ids: [RecordID]) async throws { try await wrapped.delete(ids) }
     func changes(ofType type: String, since token: Data?) async throws -> RecordChanges {
+        asked.append(token)
         if feedFails { throw Self.offline }
         var changes = try await wrapped.changes(ofType: type, since: token)
         changes.changed.removeAll { SurfaceRecord.slot(of: $0.id).map(omitted.contains) ?? false }
@@ -52,6 +53,7 @@ final class WatchSurfaceCacheTests: XCTestCase {
     private var database: InMemoryRecordDatabase!
     private var zone: Zone!
     private var cache: WatchSurfaceCache!
+    private var defaults: UserDefaults!
     private var reloads = 0
 
     static func document(_ words: String) -> String {
@@ -63,10 +65,9 @@ final class WatchSurfaceCacheTests: XCTestCase {
         store = SurfaceStore(folder: folder)
         database = InMemoryRecordDatabase()
         zone = Zone(database)
-        let defaults = UserDefaults(suiteName: "topo.watch.tests.\(UUID().uuidString)")!
+        defaults = UserDefaults(suiteName: "topo.watch.tests.\(UUID().uuidString)")!
         reloads = 0
-        cache = WatchSurfaceCache(records: SurfaceRecords(database: zone), store: store, defaults: defaults,
-                                  changed: { [unowned self] in reloads += 1 })
+        cache = cache(in: .development, over: zone)
     }
 
     override func tearDown() async throws {
@@ -83,6 +84,165 @@ final class WatchSurfaceCacheTests: XCTestCase {
     private func phoneClears(_ slot: String) async throws {
         let records = SurfaceRecords(database: database)
         try await records.clear(slot: slot, runner: "phone-1", at: Date(), over: records.read(slot: slot))
+    }
+
+    /// The slots are the person's, not the phone's: the watch keeps whatever device wrote each
+    /// slot last, the hub's and a phone's alike, at the record's revision, and a tombstone any
+    /// device left takes the slot away.
+    func testEveryDevicesWriteIsKept() async throws {
+        try await phoneSets("weather", Self.document("rain"), revision: 1)
+        await cache.fetch()
+        let records = SurfaceRecords(database: database)
+        let hub = SurfaceRecord(slot: "weather", document: Self.document("sun"), revision: 2, updated: Date(), runner: "mac-hub")
+        try await records.save(hub, over: records.read(slot: "weather"))
+        await cache.fetch()
+        XCTAssertEqual(store.read(slot: "weather")?.document.revision, 2)
+        var expected = WidgetDocument.read(Self.document("sun"), from: .store).document
+        expected.revision = 2
+        XCTAssertEqual(store.read(slot: "weather")?.document, expected, "the hub's write was not kept")
+        try await phoneSets("weather", Self.document("snow"), revision: 3)
+        await cache.fetch()
+        XCTAssertEqual(store.read(slot: "weather")?.document.revision, 3)
+        try await records.clear(slot: "weather", runner: "mac-hub", at: Date(), over: records.read(slot: "weather"))
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), [])
+    }
+
+    /// The cache over another zone, as a build signed for the other environment sees it: the same
+    /// group and defaults, another server.
+    private func cache(in environment: CloudEnvironment?, over zone: Zone) -> WatchSurfaceCache {
+        WatchSurfaceCache(records: SurfaceRecords(database: zone), store: store, defaults: defaults,
+                          environment: environment, changed: { [unowned self] in reloads += 1 })
+    }
+
+    /// A token is the server's: a TestFlight build installed over a debug one shares the defaults
+    /// and the group, and a debug build installed back over it again. Each install reads the feed
+    /// from the start, since the token kept is the other environment's, and the face ends on its
+    /// own environment's slots.
+    func testEachInstallOverTheOtherEnvironmentReadsFromTheStart() async throws {
+        let productionDatabase = InMemoryRecordDatabase()
+        let production = Zone(productionDatabase)
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        let lamp = SurfaceRecord(slot: "lamp", document: Self.document("on"), revision: 1, updated: Date(), runner: "phone-1", images: [:])
+        let records = SurfaceRecords(database: productionDatabase)
+        try await records.save(lamp, over: records.read(slot: "lamp"))
+
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), ["weather"])
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(store.slots(), ["lamp"])
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), ["weather"], "development read on from a token past what the group holds")
+        let asked = await zone.asked, askedProduction = await production.asked
+        XCTAssertEqual(asked, [nil, nil], "development was offered a token after production's install")
+        XCTAssertEqual(askedProduction, [nil], "production was offered development's token")
+    }
+
+    /// The other environment's install over a zone that holds no slot: the copy is the first
+    /// environment's, so the empty read confirms each slot's removal by name.
+    func testAnInstallOverTheOtherEnvironmentsEmptyZoneEndsTheOthersSlots() async throws {
+        let production = Zone(InMemoryRecordDatabase())
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), ["weather"])
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(store.slots(), [], "development's slot stayed on production's face")
+    }
+
+    /// The same install whose first read fails: the copy is still the first environment's at the
+    /// next read, which removes its slots by name.
+    func testAnInstallOverTheOtherEnvironmentsEmptyZoneEndsTheOthersSlotsAfterAFailedRead() async throws {
+        let production = Zone(InMemoryRecordDatabase())
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        await cache.fetch()
+        await production.fail(feed: true, fetch: false)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(store.slots(), ["weather"])
+        await production.fail(feed: false, fetch: false)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(store.slots(), [], "development's slot stayed on production's face after a failed read")
+        XCTAssertNil(defaults.object(forKey: WatchSurfaceCache.switchedKey))
+    }
+
+    /// The first environment installed again before the other kept a token: the copy is its own,
+    /// so a read from the start there that lists no slot keeps it.
+    func testTheFirstEnvironmentBackBeforeTheOtherKeptATokenKeepsItsOwnSlots() async throws {
+        let production = Zone(InMemoryRecordDatabase())
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        await cache.fetch()
+        await production.fail(feed: true, fetch: false)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(defaults.string(forKey: WatchSurfaceCache.switchedKey), "development")
+        try await database.delete([SurfaceRecord.id(slot: "weather")])
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), ["weather"], "development's own slot went at an empty read: \(cache.said)")
+        XCTAssertNil(defaults.string(forKey: WatchSurfaceCache.switchedKey))
+    }
+
+    /// The other environment's first read lists its own slot but keeps no token (a fetch by name
+    /// failed): the copy holds that environment's slot now, so its next read from the start that
+    /// lists none keeps it.
+    func testAReadThatListedTheOtherEnvironmentsSlotEndsTheMarkThoughItKeptNoToken() async throws {
+        let productionDatabase = InMemoryRecordDatabase()
+        let production = Zone(productionDatabase)
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        await cache.fetch()
+        let lamp = SurfaceRecord(slot: "lamp", document: Self.document("on"), revision: 1, updated: Date(), runner: "phone-1", images: [:])
+        let records = SurfaceRecords(database: productionDatabase)
+        try await records.save(lamp, over: records.read(slot: "lamp"))
+        await production.fail(feed: false, fetch: true)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertEqual(store.slots(), ["lamp", "weather"])
+        XCTAssertNil(defaults.string(forKey: WatchSurfaceCache.switchedKey))
+        try await productionDatabase.delete([SurfaceRecord.id(slot: "lamp")])
+        await production.fail(feed: false, fetch: false)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertTrue(store.slots().contains("lamp"), "production's own slot went at an empty read")
+    }
+
+    /// The other environment's install whose read keeps no token (a fetch by name that failed)
+    /// still ends the first environment's token, since its read changed the group.
+    func testAnInstallWhoseReadKeepsNoTokenStillEndsTheOthers() async throws {
+        let productionDatabase = InMemoryRecordDatabase()
+        let production = Zone(productionDatabase)
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        let lamp = SurfaceRecord(slot: "lamp", document: Self.document("on"), revision: 1, updated: Date(), runner: "phone-1", images: [:])
+        let records = SurfaceRecords(database: productionDatabase)
+        try await records.save(lamp, over: records.read(slot: "lamp"))
+
+        await cache.fetch()
+        await production.fail(feed: false, fetch: true)
+        await cache(in: .production, over: production).fetch()
+        XCTAssertNil(defaults.object(forKey: WatchSurfaceCache.feedKey), "development's token outlived production's read")
+        await cache.fetch()
+        let asked = await zone.asked
+        XCTAssertEqual(asked, [nil, nil])
+        XCTAssertEqual(store.slots(), ["weather"], "production's slot stayed on development's face")
+    }
+
+    /// A token kept with no environment beside it is offered to neither, and goes.
+    func testATokenKeptUnderNoEnvironmentIsNotOffered() async throws {
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        await cache.fetch()
+        let token = try XCTUnwrap(defaults.dictionary(forKey: WatchSurfaceCache.feedKey)?["token"] as? Data)
+        defaults.removeObject(forKey: WatchSurfaceCache.feedKey)
+        defaults.set(token, forKey: WatchSurfaceCache.unnamedTokenKey)
+        await cache.fetch()
+        let asked = await zone.asked
+        XCTAssertEqual(asked, [nil, nil])
+        XCTAssertNil(defaults.data(forKey: WatchSurfaceCache.unnamedTokenKey))
+    }
+
+    /// With no environment to name, the feed is read from the start every time and no token kept.
+    func testNoEnvironmentKeepsNoToken() async throws {
+        try await phoneSets("weather", Self.document("rain"), revision: 3)
+        let cache = cache(in: nil, over: zone)
+        await cache.fetch()
+        await cache.fetch()
+        let asked = await zone.asked
+        XCTAssertEqual(asked, [nil, nil])
+        XCTAssertEqual(store.slots(), ["weather"])
+        XCTAssertNil(defaults.object(forKey: WatchSurfaceCache.feedKey))
     }
 
     func testEmptyCacheListsFromTheFeed() async throws {
@@ -150,6 +310,8 @@ final class WatchSurfaceCacheTests: XCTestCase {
         try await phoneClears("weather")
         try await locked { await cache.fetch() }
         XCTAssertEqual(store.slots(), ["weather"])
+        XCTAssertTrue(cache.said.contains("weather gone from the records, not removed from this copy ("), cache.said)
+        XCTAssertTrue(cache.said.hasSuffix("; the token kept back"), cache.said)
         await cache.fetch()
         XCTAssertEqual(store.slots(), [], "a deletion whose removal failed was never read again")
     }
@@ -247,12 +409,29 @@ final class WatchSurfaceCacheTests: XCTestCase {
         await zone.fail(feed: false, fetch: true)
         await cache.fetch()
         XCTAssertEqual(store.read(slot: "weather"), before, "a failed fetch was taken for a missing record")
+        XCTAssertTrue(cache.said.contains("weather not read by name (unavailable"), cache.said)
 
-        // Unconfirmed, it is asked about again: the next read starts from the beginning, and once
-        // the fetch by name answers, the slot goes.
+        // Unconfirmed, it is asked about again: the next read starts from the beginning. A read
+        // from the start that lists no slot at all confirms no removal and holds its token back,
+        // so the answer by name that no record is there takes the slot only at a later read from
+        // the start that lists another.
         await zone.fail(feed: false, fetch: false)
         await cache.fetch()
-        XCTAssertEqual(store.slots(), [], "a slot left unconfirmed was never asked about again")
+        XCTAssertEqual(store.read(slot: "weather"), before, "a read from the start that listed nothing took the slot")
+        XCTAssertTrue(cache.said.contains("the feed from the start listed no slot"), cache.said)
+        try await phoneSets("lamp", Self.document("on"), revision: 1)
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), ["lamp"], "a slot left unconfirmed was never asked about again")
+        XCTAssertTrue(cache.said.contains("weather removed: not in the feed from the start and no record by name"), cache.said)
+    }
+
+    /// A record whose document this device's reader refuses is said as refused, not as held.
+    func testARefusedDocumentIsSaidAsRefused() async throws {
+        try await phoneSets("agenda", "not a document", revision: 1)
+        await cache.fetch()
+        XCTAssertEqual(store.slots(), [])
+        XCTAssertTrue(cache.said.contains("agenda at 1 refused by this device's reader"), cache.said)
+        XCTAssertFalse(cache.said.contains("not a document"), "a line held what the slot holds")
     }
 
     func testRecordIsReadNotTrusted() async throws {

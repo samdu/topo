@@ -22,18 +22,23 @@ final class BadgeGestureTests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Diagnostics"].exists, "the tap also opened the diagnostics")
         // The rows the sheet is for. Their order is the screenshots' to show; that each is there
         // at all is cheap enough to hold here. The form builds a row as it nears the screen, so
-        // one below the sheet's foot is looked for again after a scroll.
+        // one below the sheet's foot is looked for again after a scroll or two.
         for row in ["Topo sits", "Vocabulary", "Memory", "Connections", "Context", "Noise suppression",
-                    "settings-voice-temperature", "Diagnostics", "About Topo", "Sign out"] {
+                    "settings-earcons", "settings-voice-temperature", "settings-clear-compiled",
+                    "Diagnostics", "About Topo", "Sign out"] {
             let found = app.descendants(matching: .any)[row]
-            if !found.exists { app.swipeUp() }
+            for _ in 0..<3 where !found.exists { app.swipeUp() }
             XCTAssertTrue(found.exists, "the settings have no \(row)")
         }
         // A sheet put up again is a new view, with nothing of the last one's own state: what its
         // slider shows is the value kept, so a move that was only drawn is the standard value here.
         let temperature = app.sliders["settings-voice-temperature"]
         for end in ["100%", "0%"] {
-            for _ in 0..<3 where !temperature.isHittable { app.swipeDown() }
+            // After the rows it is above the screen; on a sheet put up again it is built at the
+            // foot. `centred` drags the way it has to go, so a swipe is only for one not built.
+            for _ in 0..<3 where !temperature.exists { app.swipeDown() }
+            XCTAssertTrue(temperature.centred(in: app.collectionViews.firstMatch, window: app.windows.firstMatch),
+                          "the temperature slider would not come away from the sheet's edge")
             temperature.adjust(toNormalizedSliderPosition: end == "100%" ? 1 : 0)
             XCTAssertEqual(temperature.value as? String, end, "the slider did not move to \(end)")
             app.navigationBars["Settings"].buttons["Done"].tap()
@@ -107,7 +112,7 @@ final class BadgeGestureTests: XCTestCase {
     /// moves only on the canvas's display-link ticks. Then, at the moment of the press, a
     /// simulator's own account alert is put away and the badge can be hit: an alert arriving over
     /// a press takes the touch, and the press it was meant as never reaches the badge.
-    private func badge(in app: XCUIApplication) -> XCUIElement {
+    private func badge(in app: TopoApplication) -> XCUIElement {
         let badge = app.buttons["topo-debug-chat"]
         XCTAssertTrue(badge.waitForExistence(timeout: 60), "the chat screen, with its badge")
         let standing = { ChatReading.chat(app)?.mascot?.standing ?? false }
@@ -120,7 +125,7 @@ final class BadgeGestureTests: XCTestCase {
         return badge
     }
 
-    private func launch() -> XCUIApplication {
+    private func launch() -> TopoApplication {
         let app = TopoLaunch.app()
         app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = "ui-test-placeholder"
         app.launchEnvironment["TOPO_DEBUG_KEEP_SPOKEN"] = "1"

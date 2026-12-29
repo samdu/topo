@@ -11,11 +11,12 @@ import TopoCore
 /// the speaker; so does the Stop item, a sign-out and a media services
 /// reset. An interruption does not: iOS posts one at the lock screen with nothing in it, so a
 /// `.began` marks the engine dead and leaves the hold standing, and the rebuild at `.ended` or at
-/// the configuration change carries the reply on. No hold outlives its ceiling either way.
+/// the configuration change carries the reply on. No hold outlives its bound either way
+/// (`capped`).
 ///
-/// One voice. When the `Voice` (Pocket TTS, on the device) is resident, the reply is cut into
+/// One voice. When the `Voice` (Phonon, on the device) is resident, the reply is cut into
 /// sentences, each synthesised behind the one before and pushed to the play queue frame by frame
-/// as it decodes, paced by the queue's time-pitch unit at `Voice.tempo`, so what a listener waits
+/// as it decodes, paced by the queue's time-pitch unit at the speed setting (`VoiceSpeed`), so what a listener waits
 /// for is the first frame of the first sentence rather than the reply. A reply given to a voice
 /// that is not resident is not spoken at all; the diagnostics `voice` row says why. Nor is one
 /// read into an open microphone: it waits until the microphone closes (`microphoneOpen`,
@@ -45,7 +46,7 @@ final class Speaker {
     let voice: Voice
     private let audio: AudioSession
     private let queue: PlayQueue
-    /// True while the process is being held open for a reply, by either owner.
+    /// True while the process is being held open for a reply, by any owner.
     var holding: Bool { audio.holding }
     #if DEBUG
     /// Whether the keeper's silence is rendering, and every transition it has made, for a test
@@ -55,23 +56,55 @@ final class Speaker {
     /// Whether the play queue's engine is running: what holds the process, the keeper being only
     /// what it renders.
     var running: Bool { queue.running }
+    /// Whether the play queue is dead: its engine stopped under it, or a rebuild refused.
+    var dead: Bool { queue.dead }
     #endif
     private var resetObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
-    /// How long a wait for a reply may keep the phone awake. A reply that never comes cannot hold
-    /// the process open in a pocket; one slower than this is heard on the next foreground instead.
-    /// The model call's own timeout is longer, so nothing is lost, only made to wait.
+    /// How long a wait for a reply may keep the phone awake with nothing carrying it. A reply that
+    /// never comes cannot hold the process open in a pocket; one slower than this is heard on the
+    /// next foreground instead. The model call's own timeout is longer, so nothing is lost, only
+    /// made to wait.
     private let ceiling: Duration
+    /// The longest a wait stands whatever carries it (`capped`): a turn that never ends cannot
+    /// keep a pocketed phone awake past it.
+    private let outerBound: Duration
+    /// Whether the wait for a reply is carried by audio in use rather than by the keeper's silence
+    /// alone, so it may stand past `ceiling` while a turn is running (`capped`): the working bed
+    /// playing (`KeeperSounds.bedPlaying`, not the setting that wants it: a refused play is
+    /// silence) with replies read aloud, or a conversation's input running.
+    func waitCarried() -> Bool {
+        (readsAloud() && sounds?.bedPlaying == true) || conversationHears()
+    }
+    /// Whether replies are read aloud (`Mute`).
+    var readsAloud: @MainActor () -> Bool = { Mute.readsAloud() }
+    /// Whether a conversation is on with its input running (`Conversation.on`,
+    /// `VoiceInput.inputRunning`; a suspended microphone hears nothing). The app answers; a
+    /// speaker told nothing has none.
+    var conversationHears: @MainActor () -> Bool = { false }
+    /// Whether a turn this device sent is still running (`Harness.turnOpen`): from its attempt's
+    /// start until its reply is shown, it failed, or it went to another device to answer. The app
+    /// answers; a speaker told nothing has none running.
+    var turnRunning: @MainActor () -> Bool = { false }
+    /// When each wait was taken, by nonce: the outer bound counts from there.
+    private var waitTaken: [String: ContinuousClock.Instant] = [:]
+    /// When the wait of the turn being read was taken, kept as its reading begins and ends that
+    /// wait: a reading heard out with the turn still running hands the hold back to that wait,
+    /// still bounded from when it was taken (`waitAgain`).
+    private var readingTaken: (nonce: String, at: ContinuousClock.Instant)?
+    private let clock = ContinuousClock()
     /// How many times a reply for this turn landed and was not taken, by nonce. Kept only so the
     /// ceiling's line can say what happened; forgotten with the wait.
     private var refusals: [String: Int] = [:]
     /// One wait per spoken turn outstanding, by that turn's nonce, each counting down `ceiling`
-    /// from its own release: a second thing said while the first is in flight is held for too,
+    /// from its own send, and again while `capped` lets it stand: a second thing said while the first is in flight is held for too,
     /// and the first being answered does not let go of the second.
     private var waits: [String: Task<Void, Never>] = [:]
     /// The same bound on the other owner, measured from the last frame scheduled or played back:
     /// a reply that is being heard keeps resetting it, and one that has stopped making progress
     /// — a dead engine nothing came back to rebuild — outlives its audio by `ceiling` at most.
+    /// A reading heard out with the guest at its tools is no dead engine: its hold goes, and it is
+    /// read from the top as more comes or as the reply lands.
     private var reading: Task<Void, Never>?
     /// Counts replies. A forward pass in flight does not notice a cancellation, so a frame
     /// carrying an older number is made and dropped.
@@ -90,6 +123,24 @@ final class Speaker {
     /// until then, and the turn it is, whose code blocks it cues when it is read. One at most:
     /// each reply cuts off the one before it anyway.
     private var deferred: (text: String, nonce: String?, reply: TurnRef?)?
+    /// What the guest had written of a spoken turn's reply when it found a microphone open, to be
+    /// read as it was written once the microphone closes (`speak(writing:answering:)`): the
+    /// latest text, since each call's extends the last's. A reply landing takes its place.
+    private var writingWaited: (text: String, nonce: String)?
+    /// The spoken turns whose reading was stopped before their reply landed and whose `written`
+    /// another turn's reading has since taken the place of: each reply is taken unread when it
+    /// lands, as a stopped `written` is, and its turn's later writing begins nothing. The last few.
+    private var stoppedReadings: [String] = []
+    /// The turn whose writing was last held behind another turn's reading, so it is logged once.
+    private var heldBehind: String?
+    /// The spoken turn whose reply is being read, from its `begin` to its reading's end, its reply
+    /// landed or not: another turn's writing begins nothing under it.
+    private var readingTurn: String?
+    /// The spoken turns whose failure has been cued, so one the harness tells of twice — at the
+    /// guest's end and at the turn's — sounds once. Cleared as the wait ends.
+    private var failedCued: Set<String> = []
+    /// Whether the reply being read is a failed turn's: it ends with `failed` in place of `done`.
+    private var readingFailed = false
     #if DEBUG
     /// What the last reply was and whether it was heard to the end, for the UI test.
     private(set) var report = Report()
@@ -111,11 +162,16 @@ final class Speaker {
     init(audio: AudioSession, voice: Voice = Voice(), center: NotificationCenter = .default,
          makeEngine: @escaping () -> AVAudioEngine = { AVAudioEngine() },
          ceiling: Duration = .seconds(120),
+         outerBound: Duration = .seconds(15 * 60),
          now: @escaping () -> TimeInterval = PrimaryLease.continuousUptime,
-         heard: AVAudioPlayerNodeCompletionCallbackType = .dataPlayedBack) {
+         heard: AVAudioPlayerNodeCompletionCallbackType = .dataPlayedBack,
+         sounds: KeeperSounds? = nil, earcons: Earcons? = nil) {
         self.audio = audio
         self.voice = voice
+        self.sounds = sounds
+        self.earcons = earcons
         self.ceiling = ceiling
+        self.outerBound = outerBound
         self.now = now
         queue = PlayQueue(makeEngine: makeEngine, center: center, heard: heard)
         queue.onDrained = { [weak self] in Task { @MainActor in self?.drained() } }
@@ -124,8 +180,23 @@ final class Speaker {
         // session that is not active is the crash rather than the silence, so the session is the
         // queue's first call there as it is everywhere else.
         queue.ensureActive = { [weak self] in try self?.audio.ensureActive() }
+        queue.activate = { [weak self] in await self?.audio.activate() ?? .refused }
         queue.sessionFailed = { [weak self] in self?.audio.invalidate() }
-        audio.onHoldChanged = { [weak self] held in self?.hold(held) }
+        audio.onHoldChanged = { [weak self] held in
+            guard let self else { return }
+            self.hold(held)
+        }
+        // A cue is never played into an open microphone, and whether one is open or opening is
+        // this object's answer.
+        self.earcons?.microphoneOpen = { [weak self] in self?.microphoneBusy ?? false }
+        // The voice is audible while it is reading and not in one of its gaps: the bed fills a
+        // gap and never a sentence.
+        sounds?.voiceSpeaking = { [weak self] in self.map { $0.speaking && !$0.voiceGap } ?? false }
+        // Receipts sound into an open microphone, as Daphne's do: the conversation shuts its gate
+        // under each, and with noise suppression on the input's voice processing ducks them. Whether
+        // one is open or opening sets the working bed's level, asked rather than told at the press
+        // alone.
+        sounds?.microphoneOpen = { [weak self] in self?.microphoneBusy ?? false }
         resetObserver = center.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -141,7 +212,10 @@ final class Speaker {
                 guard let self else { return }
                 switch type {
                 case .began: self.interrupted(described)
-                case .ended: self.resumeAudio("the interruption ended: \(described)")
+                case .ended:
+                    // The bed's player was made on the session before the interruption took it.
+                    self.sounds?.renew("the interruption ended")
+                    await self.resumeAudio("the interruption ended: \(described)")
                 @unknown default: break
                 }
             }
@@ -154,6 +228,9 @@ final class Speaker {
     @discardableResult
     private func hold(_ held: Bool) -> Bool {
         guard held else { return queue.hold(false) }
+        // Under the reset handler the engine is dead and the queue about to be dropped: a hold
+        // change there (a wait ending while another hold stands) starts nothing.
+        guard !resetting else { return false }
         do {
             try audio.ensureActive()
         } catch {
@@ -174,21 +251,49 @@ final class Speaker {
         AudioLog.say("interruption began: \(described); the engine is dead, the hold stands")
         // Whoever interrupted took the session with the engine, so the next path configures and
         // activates it again rather than trusting the one this object last saw work.
-        audio.invalidate()
+        audio.interruptionBegan()
         queue.interrupted()
     }
 
     /// Something says the audio can run again. The queue puts back what it owed on a fresh engine
     /// over a session activated first; a hold with no engine at all — a rebuild that was refused
-    /// while a call was still up — gets one for its keeper. A refusal here leaves the hold
-    /// standing and the keeper down, and the next `.ended`, configuration change or the ceiling
-    /// is what answers for it.
-    private func resumeAudio(_ why: String) {
+    /// earlier — gets one for its keeper. A refusal here leaves the hold
+    /// standing and the keeper down, and the next `.ended`, a configuration change already waiting
+    /// on the activation, or the ceiling is what answers for it: the refusal drops the engine, so
+    /// no later change reaches the queue. The session is activated off the main actor first
+    /// (`AudioSession.activate()`), and only when something here would use it, so the handler
+    /// holds no main-thread tick for the activation; the rebuild and the keeper then find it live.
+    /// An interruption begun while it activated stands this end down (`stoodDown`): nothing is
+    /// dropped or refused, and that interruption's end resumes.
+    private func resumeAudio(_ why: String) async {
         AudioLog.say(why)
+        if queue.needsRebuild || (audio.holding && !queue.keeping) {
+            switch await audio.activate() {
+            case .live: break
+            case .stoodDown:
+                AudioLog.say("the play queue waits: an interruption began while the session activated at \(why)")
+                return
+            case .refused: return refused(why)
+            }
+        }
         // Whether an engine exists is not the question: a rebuild refused earlier left none, and
         // what it owed is owed still. Anything owed or dead is rebuilt from nothing if need be.
         if queue.needsRebuild { queue.rebuild() }
         if audio.holding, !queue.keeping { hold(true) }
+        // The interruption stopped the bed too, and nothing else puts it back.
+        sounds?.resume()
+    }
+
+    /// The session refused the activation an interruption's end asked for.
+    private func refused(_ why: String) {
+        // Refused as the rebuild and the keeper would have refused, without asking the
+        // session a second time from the main actor: the owed frames and the dead mark are
+        // kept, the hold stands with its keeper down, and the next event or path tries again.
+        if queue.needsRebuild { queue.rebuild(refusing: AudioSession.NotLive()) }
+        if audio.holding, !queue.keeping {
+            AudioLog.say("the play queue refused: the hold's session did not activate at \(why)")
+        }
+        sounds?.resume()
     }
 
     /// Everything the notification carries, since what iOS calls an interruption at the lock
@@ -203,8 +308,8 @@ final class Speaker {
         return "type \(type), reason \(reason), wasSuspended \(suspended), options \(options)"
     }
 
-    /// The release of a spoken press: hold the process open for the reply that is coming, so the
-    /// turn is written, asked and answered behind the lock. Capped, and dropped the moment the
+    /// A spoken turn sent: hold the process open for the reply that is coming, so the turn is
+    /// written, asked and answered behind the lock, taking over from the release's hold. Capped, and dropped the moment the
     /// reply is being read, the turn fails, or anything ends the reply. Nothing is held for a
     /// reply that could not be heard anyway — replies muted, or a voice that is not
     /// resident at the release — since those turns make no audio to keep the phone awake for.
@@ -212,10 +317,14 @@ final class Speaker {
     /// The answer says both what was decided and what was achieved: `spoken` is whether the reply
     /// will be read aloud when it lands, which is what makes the turn a spoken one — the caller
     /// records the mark from it and states no condition of its own — and `held` is whether the
-    /// keeper is actually rendering for it. A keeper that would not start is a refusal, not a
-    /// hold, and is reported as one rather than left for the chat to believe in.
+    /// keeper is actually rendering for it.
+    /// A keeper that would not start is a refusal, not a hold, and is reported as one rather
+    /// than left for the chat to believe in.
     @discardableResult
     func awaitReply(_ nonce: String, readAloud: Bool) -> Wait {
+        // The release this turn was sent under is let go once its wait stands, or at once where
+        // none is taken: from here the wait is what holds the process for the turn.
+        defer { sending.map { released($0, "its turn's wait is taken") } }
         guard readAloud, voice.ready else {
             AudioLog.say("no wait held for \(nonce): \(readAloud ? "the voice is not resident" : "replies are not read aloud")")
             return Wait(spoken: false, held: false)
@@ -232,12 +341,19 @@ final class Speaker {
             AudioLog.say("the wait for \(nonce) is not held: nothing is rendering")
             return Wait(spoken: true, held: false)
         }
-        waits[nonce] = Task { [ceiling] in
-            try? await Task.sleep(for: ceiling)
+        waitTaken[nonce] = clock.now
+        waits[nonce] = ceilingWait(nonce, after: ceiling)
+        askForBed()
+        return Wait(spoken: true, held: true)
+    }
+
+    /// One pass of the ceiling for the wait on `nonce`.
+    private func ceilingWait(_ nonce: String, after pass: Duration) -> Task<Void, Never> {
+        Task {
+            try? await Task.sleep(for: pass)
             guard !Task.isCancelled else { return }
             self.capped(nonce)
         }
-        return Wait(spoken: true, held: true)
     }
 
     /// What a release was answered with. The two are not the same answer: whether the reply will
@@ -253,8 +369,28 @@ final class Speaker {
     /// happens this was: a reply that never came, and one that landed every pass and was refused
     /// every pass, end the same wait, and only the count tells a run's log them apart. It is the
     /// ceiling's own path, and returns its line so a test reads what a run would.
+    ///
+    /// A wait carried by audio in use (`waitCarried`: the bed playing, or a conversation's input
+    /// running) stands for another pass while a turn is running (`turnRunning`), up to
+    /// `outerBound` from when it was taken; a silent one — the keeper's silence alone, under
+    /// Receipts or Off — is capped at the first pass, since a process held by silence only to wait
+    /// is what App Review's 2.5.4 refuses, and its reply is read on the next foreground.
     @discardableResult
     func capped(_ nonce: String) -> String {
+        if waits[nonce] != nil, let taken = waitTaken[nonce] {
+            let left = outerBound - (clock.now - taken)
+            if left > .zero, waitCarried(), turnRunning() {
+                let line = "the ceiling passed with the turn running and the wait heard; it stands"
+                AudioLog.say(line)
+                waits[nonce] = ceilingWait(nonce, after: min(ceiling, left))
+                return line
+            }
+            if left <= .zero {
+                let line = "capped at \(outerBound); the turn was still running"
+                endAwaiting(nonce, line)
+                return line
+            }
+        }
         let refused = refusals[nonce] ?? 0
         let what = refused == 0
             ? "the reply never landed"
@@ -264,13 +400,94 @@ final class Speaker {
         return line
     }
 
+    /// The releases of spoken presses still being finished and sent, each with the task that
+    /// lets it go at `releaseBound`.
+    private var releases: [Int: Task<Void, Never>] = [:]
+    private var releaseSerial = 0
+    /// The release whose words are being sent right now (`sending(under:)`): set by the press's
+    /// task just before its send, which reaches `awaitReply` before its first suspension, so the
+    /// wait taken there is that release's turn's.
+    private var sending: Int?
+    /// How long a release holds the process without its turn's wait: the final transcription
+    /// and the send's way to `awaitReply`, which take seconds, never this.
+    static let releaseBound: Duration = .seconds(30)
+    /// How a release waits out its bound; a test's clock in the suite.
+    var releaseSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+
+    /// The thumb has come up on a spoken press: the process is held from here, before the final
+    /// transcription and the send, so a lock in between does not suspend it with the turn half
+    /// made. Answers the release's token, or nil where the voice is not resident or no keeper is
+    /// rendering. The token is let go by `awaitReply` once its turn's wait stands (the press's
+    /// task names it with `sending(under:)` before the send), and otherwise by the press's task
+    /// once its send returns, or at `releaseBound`. One per release, so two in flight are held
+    /// for each.
+    func releasing() -> Int? {
+        guard voice.ready else { return nil }
+        releaseSerial += 1
+        let token = releaseSerial
+        audio.wantAlive(true, for: .releasing(token))
+        guard queue.keeping else {
+            audio.wantAlive(false, for: .releasing(token))
+            AudioLog.say("release \(token) is not held: nothing is rendering")
+            return nil
+        }
+        let sleep = releaseSleep
+        releases[token] = Task { [weak self] in
+            try? await sleep(Self.releaseBound)
+            guard !Task.isCancelled else { return }
+            self?.released(token, "its bound ran out")
+        }
+        AudioLog.say("release \(token): held while its words are finished and sent")
+        return token
+    }
+
+    /// Names the release whose words the next send carries, so `awaitReply` lets it go as the
+    /// turn's wait is taken.
+    func sending(under token: Int?) { sending = token }
+
+    /// The releases still held, for a test.
+    var releasesHeld: Int { releases.count }
+
+    /// Lets go of a release's hold: its turn's wait is taken, its send returned without one, or
+    /// its bound ran out. Free for one already let go.
+    func released(_ token: Int, _ why: String) {
+        if sending == token { sending = nil }
+        guard let bound = releases.removeValue(forKey: token) else { return }
+        bound.cancel()
+        taken.remove(token)
+        AudioLog.say("release \(token) let go: \(why)")
+        // Before the hold drops, so the bed's fade-out is held through where this was the last.
+        askForBed()
+        audio.wantAlive(false, for: .releasing(token))
+    }
+
     /// Lets go of one turn's wait. Free when that turn holds none.
     func endAwaiting(_ nonce: String, _ why: String) {
         refusals[nonce] = nil
+        failedCued.remove(nonce)
+        waitTaken[nonce] = nil
+        if writingWaited?.nonce == nonce { writingWaited = nil }
         guard let counting = waits.removeValue(forKey: nonce) else { return }
         counting.cancel()
         AudioLog.say("the wait for \(nonce)'s reply ends — \(why)")
+        // Before the hold drops, so the bed's fade-out is held through where this was the last.
+        askForBed()
         audio.wantAlive(false, for: .awaitingReply(nonce))
+    }
+
+    /// A spoken turn failed for the person (`Harness.onTurnFailure`, through `SpokenReply.follow`):
+    /// a wait standing for it sounds `failed`, once, before the wait ends, so the cue's hold is
+    /// taken under the wait's; and a reply of it being read as it was written ends with `failed`
+    /// in place of `done`, since what was heard was cut short. A turn no wait stands for and
+    /// nobody is reading — a typed one — sounds nothing.
+    func turnFailed(_ nonce: String) {
+        if written?.nonce == nonce {
+            readingFailed = true
+            return
+        }
+        guard waits[nonce] != nil, !failedCued.contains(nonce) else { return }
+        failedCued.insert(nonce)
+        earcons?.play(.failed)
     }
 
     /// Lets go of every wait: the chat has stopped answering, or something ended things.
@@ -278,18 +495,33 @@ final class Speaker {
         waits.keys.forEach { endAwaiting($0, why) }
     }
 
-    /// iOS reset the media server: the reply stops, both holds go with it, and the play queue's
-    /// nodes go too, since an engine that was running when the server went down will not start
-    /// again. Nothing is built here; the next `speak` activates the session and the first frame
+    /// iOS reset the media server: the keeper's sounds' players go first, so that nothing below
+    /// finds a bed to fade; every release goes; the reply stops and every hold goes with it; the
+    /// play queue's nodes go too, since an engine that was running when the server went down will
+    /// not start again; and then the keeper's sounds' own hold, and the cues' players and the
+    /// cue's hold. Nothing is built or started here: a hold change under the handler re-notifies
+    /// `hold(true)` while another hold still stands, and `resetting` keeps that from starting the
+    /// keeper on the dead engine. The next `speak` activates the session and the first frame
     /// builds the queue, which is how Say it again works after a reset with no press before it.
     /// A turn that was still awaited is answered on the next pass the app runs, on the foreground.
     private func mediaServicesWereReset() {
         #if DEBUG
         DebugRun.say("media services reset: speaker stopped, play queue dropped")
         #endif
+        resetting = true
+        defer { resetting = false }
+        sounds?.dropPlayers()
+        // Every release goes, so none outlives the queue the reset drops.
+        releases.keys.forEach { released($0, "the media server was reset") }
         stop()
         queue.reset()
+        sounds?.letGo("the media server was reset")
+        earcons?.mediaServicesWereReset()
     }
+
+    /// True while the media-services-reset handler runs: no hold change under it may touch the
+    /// engine the reset killed.
+    private var resetting = false
 
     /// Loads the voice's model, downloading it on the first run. Called on the foreground so it
     /// is resident by the first reply; idempotent.
@@ -314,8 +546,24 @@ final class Speaker {
             if making == 0, queue.isIdle { finished() }
             return true
         }
-        written = nil
+        // A stopped reply landing is taken unread, and touches nothing of the reading standing now.
+        if let nonce, let stopped = stoppedReadings.firstIndex(of: nonce) {
+            stoppedReadings.remove(at: stopped)
+            return true
+        }
+        forgetWritten()
         return begin(text, answering: nonce, reply: reply, reading: true)
+    }
+
+    /// The reading as it was written gives up its place: one that was stopped is remembered, so
+    /// its reply is not read when it lands.
+    private func forgetWritten() {
+        if let written, !written.live {
+            stoppedReadings.removeAll { $0 == written.nonce }
+            stoppedReadings.append(written.nonce)
+            if stoppedReadings.count > 8 { stoppedReadings.removeFirst() }
+        }
+        written = nil
     }
 
     /// What the guest has written so far of the reply to the spoken turn `nonce`: every message
@@ -324,13 +572,34 @@ final class Speaker {
     /// so the voice starts at the first sentence rather than once the reply is whole and in the
     /// log; `speak` is still called with the reply when it lands, and reads what is left. The
     /// guest's next message of the turn is more of the same text after a paragraph break, so
-    /// its sentences are read behind the last message's, each once. Nothing begins while a microphone
-    /// is open or the voice is not resident: the reply is offered whole when it lands, as ever.
+    /// its sentences are read behind the last message's, each once. Nothing begins while another
+    /// turn's reply is being read (`readingTurn`), as it is written or after it landed, until that
+    /// reading ends or is stopped: the turn after it is read as more is written once the earlier
+    /// one is done, or when its own reply lands, so neither is read twice. Nothing begins for
+    /// what has no word to say (`spoken`), so a rule or a bare mark holds no microphone shut. A stopped reading gives its place up and is remembered
+    /// (`stoppedReadings`), so its reply is not read when it lands. Nothing begins while the voice
+    /// is not resident: the reply is offered whole when it lands, as ever. And nothing begins
+    /// while a microphone is open: what is written waits for it to close, as a reply that lands
+    /// does (`waitingForMicrophone`), so a conversation shuts its gate for it over silence and a
+    /// part written before a tool is heard while the tool runs rather than after the reply.
     func speak(writing text: String, answering nonce: String) {
         let settled = Self.settled(text)
         if written?.nonce != nonce {
-            guard !settled.isEmpty, !microphoneBusy, voice.ready,
-                  begin(settled, answering: nonce, reply: nil, reading: false) else { return }
+            guard !Self.spoken(settled).isEmpty, voice.ready, !stoppedReadings.contains(nonce) else { return }
+            if written?.live == true || (speaking && readingTurn.map { $0 != nonce } == true) {
+                if heldBehind != nonce {
+                    heldBehind = nonce
+                    AudioLog.say("what the guest has written waits behind another turn's reading")
+                }
+                return
+            }
+            if written != nil { forgetWritten() }
+            if microphoneBusy {
+                if writingWaited?.nonce != nonce { AudioLog.say("what the guest has written waits for the microphone to close") }
+                writingWaited = (text, nonce)
+                return
+            }
+            guard begin(settled, answering: nonce, reply: nil, reading: false) else { return }
             written = (nonce, "", 0, true)
         }
         guard var reading = written, reading.live else { return }
@@ -347,8 +616,11 @@ final class Speaker {
     /// The turn `nonce` is being answered no longer and no reply landed: what is queued is read
     /// out, and nothing more is waited for.
     func writingEnded(_ nonce: String) {
+        if writingWaited?.nonce == nonce { writingWaited = nil }
         guard let reading = written, reading.nonce == nonce else { return }
-        written = nil
+        // A stopped reading is remembered past its writing's end: a reply that lands after it is
+        // still the one the person stopped.
+        forgetWritten()
         if reading.live, making == 0, queue.isIdle { finished() }
     }
 
@@ -356,6 +628,7 @@ final class Speaker {
     /// `reading` reads `text` from here; without it the caller queues the sentences itself.
     private func begin(_ text: String, answering nonce: String?, reply: TurnRef?, reading: Bool) -> Bool {
         cancel()
+        readingFailed = false
         guard voice.ready else {
             #if DEBUG
             DebugRun.say("speak: not spoken — \(voice.summary)")
@@ -364,7 +637,7 @@ final class Speaker {
             nonce.map { refusals[$0, default: 0] += 1 }
             return false
         }
-        // Taken, and read once the microphone closes (`microphoneClosed`), with nothing touched
+        // Taken, and read once the microphone closes (`readWhatWaited`), with nothing touched
         // before then: no session, no queue, and the turn's wait left standing.
         if microphoneBusy {
             deferred = (text, nonce, reply)
@@ -398,7 +671,11 @@ final class Speaker {
             return false
         }
         speaking = true
-        Perf.mark("speak.begin")
+        readingTurn = nonce
+        // A reply to a spoken turn is quiet until its first frame, and the bed fills that; a
+        // replay, which answers no turn, has no bed under it at all.
+        answering = nonce != nil
+        voiceGap = answering
         // Taken before the wait is let go, so the keeper never stops between the two.
         audio.wantAlive(true, for: .speaking)
         // And a hold that could not be honoured is a refused reply, like a rebuild that refuses:
@@ -410,15 +687,27 @@ final class Speaker {
             done()
             return false
         }
+        // A reply names its turn (`Harness.turnMark`); a replay answers none. Marked once the reply
+        // is taken, so one refused and offered again begins once.
+        Perf.mark("speak.begin " + (nonce.map(Harness.turnMark) ?? "replay"))
         progressed()
+        // With the reading's hold taken: a spoken turn's reply keeps the bed to its first frame,
+        // or has it begun where nothing else had it up; a replay takes it away now, so a bed a
+        // wait or a release has up is not under the replay's sentences.
+        askForBed()
+        // Where and how loud the reply is about to be heard, so a run that sounded quiet says
+        // which of the session's states it was read under: its mode, the voice processing the
+        // session is configured for, the route and the system's volume.
+        AudioLog.say("the reply begins (\(audio.describeOutput()))")
+        readingTaken = nonce.flatMap { nonce in waitTaken[nonce].map { (nonce, $0) } }
         nonce.map { endAwaiting($0, "the reply is being read") }
         audio.wantScreenAwake(true, for: .speaking)
         #if DEBUG
-        report = Report(speaks: report.speaks + 1, engine: .pocket, text: text)
+        report = Report(speaks: report.speaks + 1, engine: .phonon, text: text)
         spokeAt = now()
         replySamples = 0
         replySynth = 0
-        DebugRun.say("speak: session ok, pocket")
+        DebugRun.say("speak: session ok, phonon")
         #endif
         self.reply = reply
         if reading { speakLocally(text) }
@@ -426,30 +715,84 @@ final class Speaker {
     }
 
     /// Ends things: a press, the Stop item, a sign-out, a reset, a reply that stopped making
-    /// progress. Both holds go, since whatever was being waited for is not going to be heard now
-    /// either.
+    /// progress. The waits and the reading's hold go, since whatever was being waited for is not
+    /// going to be heard now either; a release stands, since the words it is finishing are still
+    /// sent, and goes at its turn's wait.
     func stop() {
         cancel()
         endAllWaits("stopped")
     }
 
+    /// The keeper's sounds (`KeeperSounds`): the bed wherever a turn's hold stands and the voice
+    /// is not heard (`askForBed`), dipped while a microphone is open, and back at an interruption's
+    /// end (`resumeAudio`). The
+    /// app's to give; a speaker given none sounds nothing, which is every suite's but theirs.
+    let sounds: KeeperSounds?
+
+    /// A press was released with `heard` to send: heard behind a turn still on its way it bleeps
+    /// (`queue`, Daphne's for a press held behind a turn in flight), and that is the release's
+    /// one sound; otherwise the cues say it was sent, or that nothing was heard.
+    func sounded(release heard: String) {
+        if !heard.isEmpty, turnOnItsWay(), sounds?.queued() == true { return }
+        earcons?.play(.sending(heard))
+    }
+
+    /// Whether a turn is on its way, asked at a release: the harness's (`Harness.turnOnItsWay`),
+    /// which the press leaves standing, and not this object's waits, which the press ends. The
+    /// app answers; a speaker told nothing has none.
+    var turnOnItsWay: @MainActor () -> Bool = { false }
+
+    /// Whether a hands-free conversation is on (`Conversation`, which sets it): a reply heard out
+    /// under one ends on the conversation's go-ahead rather than `done`, where the go-ahead can
+    /// sound (`KeeperSounds.saysGoAhead`).
+    var conversing = false
+    /// Whether the reply being read is a spoken turn's, which is what the bed fills the voice's
+    /// gaps for: a replay answers no turn and gets none.
+    private var answering = false
+    /// The voice's gap inside a reading of a spoken turn's reply: from `begin` to the first
+    /// frame, and again from the moment the voice has said everything it has with the guest
+    /// still writing — the guest at its tools — to the next frame scheduled. A drain with a
+    /// sentence still being made is the pause between two sentences, not a gap.
+    private(set) var voiceGap = false
+    /// Whether the reading has scheduled a frame: a gap before any is the voice making nothing,
+    /// not the voice heard out, and the ceiling stops it as a dead engine.
+    private var voiceHeard = false
+    /// The releases whose utterance `VoiceInput` has taken (`utteranceTaken`): only those want
+    /// the bed, so its onset is never in input still being collected.
+    private var taken: Set<Int> = []
+
+    /// The cues a spoken exchange sounds (`Earcons`), on this speaker's session: the chat's press
+    /// plays the microphone's and the release's, this object plays `done` as a reply ends, or `failed` for one its turn's failure cut short. The
+    /// app's to give; a speaker given none sounds nothing, which is every suite's but the cues' own.
+    let earcons: Earcons?
+
     /// Whether a microphone is open, asked at every `speak`. A reply is never read into one: the
     /// microphone would hear it, and the turn being said would carry Topo's words. The app answers
-    /// with `VoiceInput.listening`.
+    /// with `VoiceInput.busy`: open, or opening on the input's queue.
     var microphoneOpen: @MainActor () -> Bool = { false }
 
-    /// A press is opening a microphone: set at the press, before `VoiceInput` has awaited the
-    /// permission prompt or started anything, so a reply landing in between waits as it would for
-    /// one already open. `microphoneOpened` clears it.
-    private var opening = false
+    /// The presses opening a microphone: counted at the press, before `VoiceInput` has awaited
+    /// the permission prompt or started anything, so a reply landing in
+    /// between waits as it would for one already open, and counted off by `microphoneOpened`. A
+    /// count, not a flag: a press released while it waited is answered after the press that
+    /// followed it has begun opening, and its answer is not that one's.
+    private var openings = 0
 
     /// Told the nonce of a spoken turn whose reply waited for the microphone, once that reply has
     /// been taken or dropped. Until then its turn stays marked spoken (`Harness.answeredAloud` is
     /// held back), so a reply the session refused at the release is still owed.
     var settled: (@MainActor (String) -> Void)?
 
-    /// A reply is waiting for the microphone to close.
-    var waitingForMicrophone: Bool { deferred != nil }
+    /// A reply, or what the guest has written of one, is waiting for the microphone to close.
+    var waitingForMicrophone: Bool { deferred != nil || writingWaited != nil }
+
+    /// The reply to the spoken turn `nonce` landed while a microphone was open and waits for it to
+    /// close, so its turn stays marked until it is read (`settled`). Another turn's waiting part
+    /// is no part of the answer.
+    func replyWaitsForMicrophone(_ nonce: String) -> Bool { deferred?.nonce == nonce }
+
+    /// Whether any spoken turn's wait stands.
+    var awaitingAny: Bool { !waits.isEmpty }
 
     #if DEBUG
     /// The spoken turns a wait is standing for, for a test.
@@ -457,26 +800,37 @@ final class Speaker {
     #endif
 
     /// The press's call into `VoiceInput` has returned: the microphone is listening, or the
-    /// press opened nothing, or it closed a hands-free session. It is no longer opening, and a
-    /// reply that waited is read if no microphone is open.
-    func microphoneOpened() {
-        opening = false
+    /// press opened nothing, or it closed a hands-free session. A press that was opening
+    /// (`counted`, told `microphoneOpening`) is no longer, and a reply that waited is read if no
+    /// microphone is open or opening.
+    func microphoneOpened(counted: Bool) {
+        if counted { openings = max(openings - 1, 0) }
         microphoneClosed()
     }
 
-    private var microphoneBusy: Bool { opening || microphoneOpen() }
+    private var microphoneBusy: Bool { openings > 0 || microphoneOpen() }
+
+
+    /// A microphone began listening, as `MicrophoneWatch` sees it, whatever opened it: the bed dips
+    /// under it as under a press's. Nothing else: what waits is read at its close, as ever.
+    func microphoneListening() {
+        sounds?.duck()
+    }
 
     /// A press is about to open the microphone. What is being read stops, so the microphone does
     /// not hear it, and every other wait goes, as at any press; a reply waiting for the microphone
     /// waits on with its wait, since opening it again is no reason to lose it — it is read when
     /// this one closes.
     func microphoneOpening() {
+        // A cue sounding as the microphone opens is not heard by it.
+        earcons?.microphoneOpening()
         let waiting = deferred
         deferred = nil
         cancel()
         deferred = waiting
         waits.keys.filter { $0 != waiting?.nonce }.forEach { endAwaiting($0, "stopped") }
-        opening = true
+        openings += 1
+        sounds?.duck()
     }
 
     /// The press that opened a microphone has done what it was going to, or a microphone closed:
@@ -485,12 +839,25 @@ final class Speaker {
     /// session refuses here keeps waiting, its turn still marked, for the next close or the next
     /// pass that offers it after a relaunch.
     func microphoneClosed() {
-        guard let waiting = deferred, !microphoneBusy else { return }
+        sounds?.duck()
+        readWhatWaited()
+    }
+
+    /// Reads the reply that waited for the microphone, if nothing holds it back now. One the
+    /// session refuses here keeps waiting, its turn still marked.
+    private func readWhatWaited() {
+        guard !microphoneBusy else { return }
+        if deferred == nil, let writing = writingWaited {
+            writingWaited = nil
+            AudioLog.say("reading what the guest wrote while the microphone was open")
+            return speak(writing: writing.text, answering: writing.nonce)
+        }
+        guard let waiting = deferred else { return }
         deferred = nil
-        AudioLog.say("the microphone closed; reading the reply that waited for it")
+        AudioLog.say("reading the reply that waited")
         guard speak(waiting.text, answering: waiting.nonce, reply: waiting.reply) else {
             deferred = waiting
-            AudioLog.say("the reply that waited for the microphone was not taken; it waits on")
+            AudioLog.say("the reply that waited was not taken; it waits on")
             return
         }
         waiting.nonce.map { settled?($0) }
@@ -505,6 +872,7 @@ final class Speaker {
             endAwaiting(dropped, "its reply will not be read")
         }
         deferred = nil
+        writingWaited = nil
         written?.live = false
         generation += 1
         reply = nil
@@ -606,7 +974,13 @@ final class Speaker {
                 samples += frame.samples.count
                 guard !frame.samples.isEmpty else { continue }
                 try queue.play(frame.samples, rate: frame.rate, begins: first == nil ? begins : nil)
+                voiceHeard = true
                 progressed()
+                if voiceGap {
+                    // The voice is heard again: the bed gives way to it.
+                    voiceGap = false
+                    askForBed()
+                }
                 if first == nil {
                     first = now() - started
                     Perf.mark("speak.firstFrame")
@@ -640,6 +1014,9 @@ final class Speaker {
                                 idle ? "ttfa" : "next", seconds, first, audio, seconds / audio, words))
             #endif
         } catch {
+            // Logged in every build, so a sentence that failed is not read as the reply's end:
+            // the error alone, never the words.
+            AudioLog.say("voice: a sentence failed to synthesise (\(String(describing: type(of: error)))): the reply goes on without it")
             #if DEBUG
             DebugRun.say("voice: say failed — \(error.localizedDescription)")
             #endif
@@ -663,11 +1040,50 @@ final class Speaker {
     /// two sentences and the last sentence is made while the queue is still full.
     private func made() {
         making -= 1
-        if making == 0, queue.isIdle, written?.live != true { finished() }
+        guard making == 0, queue.isIdle else { return }
+        // The other order from `drained`'s: the queue drained while this sentence was still
+        // being made, and it ended with no frame after it, so no drain is coming to say so.
+        if written?.live == true { heardOut() } else { finished() }
     }
 
     private func drained() {
-        if making == 0, written?.live != true { finished() }
+        guard making == 0 else { return }
+        // A drain that reached main after the next sentence's frames were queued is no gap.
+        if written?.live == true {
+            if queue.isIdle { heardOut() } else { AudioLog.say("a drain with frames still queued: no gap") }
+        } else { finished() }
+    }
+
+    /// The voice has said everything it has and the guest is still writing: the bed fills the
+    /// gap until the next frame.
+    private func heardOut() {
+        guard speaking, answering, !voiceGap else {
+            if !answering { AudioLog.say("the voice is heard out under a reading that answers no turn: no bed") }
+            return
+        }
+        voiceGap = true
+        AudioLog.say("the voice is heard out with the guest still writing")
+        askForBed()
+    }
+
+    /// Whether the bed is wanted, asked of the keeper's sounds wherever the answer can change and
+    /// before any hold that changed it drops: while a release whose utterance is taken, a turn's
+    /// wait, or a gap of the voice in a spoken turn's reading stands. The keeper's sounds judge
+    /// the rest — the mode, the mute, a turn's hold, the voice — and fade it out otherwise.
+    private func askForBed() {
+        // Nothing is built inside the reset handler: the players are dead, and the next ask after
+        // it makes its own.
+        guard !resetting else { return }
+        sounds?.working(!taken.isEmpty || !waits.isEmpty || (speaking && voiceGap))
+    }
+
+    /// `VoiceInput` has taken a release's utterance: its tap is off or its gate shut, so the bed
+    /// can begin under the decode and the send without the ear hearing it. Every release standing
+    /// has had its utterance taken by now.
+    func utteranceTaken() {
+        guard !releases.isEmpty else { return }
+        taken.formUnion(releases.keys)
+        askForBed()
     }
 
     /// A frame was scheduled or heard: the reply is getting somewhere, so its bound starts again.
@@ -677,16 +1093,65 @@ final class Speaker {
         reading = Task { [ceiling] in
             try? await Task.sleep(for: ceiling)
             guard !Task.isCancelled else { return }
-            AudioLog.say("the reply made no progress for \(ceiling); it and its hold end")
+            // Heard out with the guest still at its tools, which is no dead engine: the reading is
+            // forgotten rather than stopped for good, so what the guest writes next, or the reply
+            // as it lands, is read from the top, the turn still marked spoken until then. Its hold
+            // goes back to the turn's wait where that wait would stand, and otherwise goes, the
+            // reply read at the unlock.
+            if self.written?.live == true, self.voiceHeard, self.voiceGap, self.making == 0, self.queue.isIdle {
+                AudioLog.say("the voice was heard out \(ceiling) ago with the guest still writing; the reading ends and the reply is read from the top as more comes")
+                let turn = self.written?.nonce
+                self.written = nil
+                // The turn's wait takes the hold back before the reading lets go of it, so behind
+                // the lock the process is held for the turn still running, as it was before its
+                // first words were read, and not let go between the two.
+                if let turn, let taken = self.readingTaken, taken.nonce == turn, self.waitAgain(turn, takenAt: taken.at) {
+                    self.waits.keys.filter { $0 != turn }.forEach { self.endAwaiting($0, "stopped") }
+                    self.cancel()
+                    return
+                }
+            } else {
+                AudioLog.say("the reply made no progress for \(ceiling); it and its hold end")
+            }
             self.stop()
         }
     }
 
-    /// The reply came to its end, rather than being stopped.
+    /// The wait for a turn whose first words were read and heard out with the turn still running,
+    /// taken again as `capped` would let it stand: carried by audio in use, the turn running, and
+    /// bounded by `outerBound` from when it was first taken. Answers whether it stands.
+    private func waitAgain(_ nonce: String, takenAt taken: ContinuousClock.Instant) -> Bool {
+        let left = outerBound - (clock.now - taken)
+        guard left > .zero, waitCarried(), turnRunning() else { return false }
+        audio.wantAlive(true, for: .awaitingReply(nonce))
+        guard queue.keeping else {
+            audio.wantAlive(false, for: .awaitingReply(nonce))
+            return false
+        }
+        waitTaken[nonce] = taken
+        waits[nonce] = ceilingWait(nonce, after: min(ceiling, left))
+        AudioLog.say("the wait for \(nonce) is taken again: the turn is still running")
+        askForBed()
+        return true
+    }
+
+    /// The reply came to its end, rather than being stopped. The cue first: its hold is taken
+    /// while the reply's still stands, so behind the lock the process is not let go of between
+    /// the two and nothing retakes a hold on a session the last one's going left to wait. A reply
+    /// cut short by its turn's failure (`turnFailed`) ends with `failed`, not `done`, and one heard
+    /// out in a conversation with the go-ahead to come sounds neither.
     private func finished() {
+        // The queue's drained lands on main a hop after the audio thread saw it: one landing
+        // after a stop, or after the end `made` or `writingEnded` already saw, ends nothing twice.
+        guard speaking else { return }
         #if DEBUG
         report.finished = report.started
         #endif
+        // In a conversation the reply's end is the go-ahead's moment, sounded as the microphone
+        // opens again (`Conversation`), and one tone says it, as on Daphne's open mic; where no
+        // go-ahead can sound (the keeper's sounds off), `done` says it.
+        if readingFailed { earcons?.play(.failed) } else if !conversing || sounds?.saysGoAhead != true { earcons?.play(.done) }
+        readingFailed = false
         done()
     }
 
@@ -712,6 +1177,13 @@ final class Speaker {
     /// this — `made` and `drained` both have to agree before either calls it.
     private func done() {
         speaking = false
+        readingTurn = nil
+        voiceGap = false
+        voiceHeard = false
+        answering = false
+        // Before `.speaking` drops: a wait or a release still standing has the bed back now the
+        // voice is done, and one that wants none is faded out under the reading's hold.
+        askForBed()
         reading?.cancel()
         reading = nil
         audio.wantScreenAwake(false, for: .speaking)
@@ -721,10 +1193,10 @@ final class Speaker {
 
 #if DEBUG
 extension Speaker {
-    enum Engine: String, Codable { case pocket }
+    enum Engine: String, Codable { case phonon }
 
     /// The badge's debug-only report of the last reply: how many replies `speak` has been
-    /// given, which engine the last one took (`pocket`, the only one there is), its text, whether
+    /// given, which engine the last one took (`phonon`, the only one there is), its text, whether
     /// audio for it started (the first frame queued) and whether it came to its end rather than
     /// being stopped. `first` and `rtf` are the reply's, not a sentence's: seconds from `speak`
     /// to the reply's first frame being scheduled, and the time spent synthesising over the
@@ -764,6 +1236,10 @@ final class PlayQueue: @unchecked Sendable {
     /// The session, before anything here touches a handle into mediaserverd. `Speaker` sets it;
     /// a rebuild that cannot activate the session builds nothing.
     var ensureActive: (@MainActor () throws -> Void)?
+    /// The session made live off the main actor, for the configuration change's handler
+    /// (`AudioSession.activate()`), so a session an interruption's start left invalid is not
+    /// activated on the main thread there. `Speaker` sets it.
+    var activate: (@MainActor () async -> AudioSession.Activated)?
     /// Says the session is not what this object believed it was, after a refusal here. `Speaker`
     /// sets it; the next path activates rather than trusting what last worked.
     var sessionFailed: (@MainActor () -> Void)?
@@ -789,9 +1265,8 @@ final class PlayQueue: @unchecked Sendable {
     /// True from an interruption's `.began` until the queue is built again: iOS has stopped the
     /// engine, so a frame that arrives meanwhile is owed rather than played.
     private(set) var dead = false
-    /// Between the player and the mixer: stage two of the pacing, for a voice with no pace of
-    /// its own. `rate` stretches time and leaves the pitch where it was, so at `Voice.tempo` the
-    /// words come faster without rising.
+    /// Between the player and the mixer: the speed setting (`VoiceSpeed`). `rate` stretches time
+    /// and leaves the pitch where it was, so faster speech comes without rising.
     private(set) var timePitch: AVAudioUnitTimePitch?
     private var format: AVAudioFormat?
     /// What the engine is built at. Remembered past a drop, so a rebuild with no engine left to
@@ -823,12 +1298,22 @@ final class PlayQueue: @unchecked Sendable {
     /// Whether an engine of this queue's is running, which is what iOS counts as audio.
     var running: Bool { engine?.isRunning ?? false }
 
+    /// The rate the time-pitch unit is set to (`VoiceSpeed`), read where the queue speaks to its
+    /// nodes and nowhere else.
+    private let speed: () -> Float
+    /// Makes the time-pitch unit at each build; a seam for the tests, which watch it.
+    private let makeTimePitch: () -> AVAudioUnitTimePitch
+
     init(makeEngine: @escaping () -> AVAudioEngine = { AVAudioEngine() },
          center: NotificationCenter = .default,
-         heard: AVAudioPlayerNodeCompletionCallbackType = .dataPlayedBack) {
+         heard: AVAudioPlayerNodeCompletionCallbackType = .dataPlayedBack,
+         speed: @escaping () -> Float = { VoiceSpeed.value() },
+         makeTimePitch: @escaping () -> AVAudioUnitTimePitch = { AVAudioUnitTimePitch() }) {
         self.makeEngine = makeEngine
         self.center = center
         self.heard = heard
+        self.speed = speed
+        self.makeTimePitch = makeTimePitch
     }
 
     /// The engine, the player and the time-pitch unit are built on the first frame, because the
@@ -848,7 +1333,7 @@ final class PlayQueue: @unchecked Sendable {
         guard !samples.isEmpty else { return }
         // While the engine is dead — from an interruption's `.began` until something rebuilds —
         // the frame is owed rather than played. Restarting a dead engine here throws, and the
-        // throw reads to the voice as the sentence's end, so the rest of a sentence Pocket was
+        // throw reads to the voice as the sentence's end, so the rest of a sentence the voice was
         // still yielding would be lost to an interruption nobody asked for.
         if !dead { try build(rate: rate) }
         guard let format, format.sampleRate == Double(rate),
@@ -881,6 +1366,9 @@ final class PlayQueue: @unchecked Sendable {
         do {
             try start()
             guard let node else { throw VoiceError.noPlayer }
+            // The speed as it stands now, so a change is heard from this frame on.
+            let pace = speed()
+            if let timePitch, timePitch.rate != pace { timePitch.rate = pace }
             if !node.isPlaying { node.play() }
             if let lead { schedule(lead, era: era) }
             schedule(buffer, era: era)
@@ -904,11 +1392,11 @@ final class PlayQueue: @unchecked Sendable {
     /// the frames still owed, the queue still dead, and the session marked as needing activating
     /// again. The next `.ended`, configuration change or reply tries the whole thing afresh.
     @MainActor
-    private func refuse(_ why: String) {
+    private func refuse(_ why: String, sessionFailed failed: Bool = true) {
         AudioLog.say("the play queue refused: \(why)")
         drop()
         dead = true
-        sessionFailed?()
+        if failed { sessionFailed?() }
     }
 
     private func schedule(_ buffer: AVAudioPCMBuffer, era: Int) {
@@ -939,14 +1427,14 @@ final class PlayQueue: @unchecked Sendable {
         let e = makeEngine()
         let player = AVAudioPlayerNode()
         let silence = AVAudioPlayerNode()
-        let unit = AVAudioUnitTimePitch()
+        let unit = makeTimePitch()
         e.attach(player)
         e.attach(unit)
         e.attach(silence)
         e.connect(player, to: unit, format: f)
         e.connect(unit, to: e.mainMixerNode, format: f)
         e.connect(silence, to: e.mainMixerNode, format: f)
-        unit.rate = Voice.tempo
+        unit.rate = speed()
         silence.volume = 0
         self.rate = rate
         engine = e
@@ -965,7 +1453,20 @@ final class PlayQueue: @unchecked Sendable {
                 // The engine this observer was registered for, and not one dropped since: a
                 // notification already on the queue when it went reaches nothing.
                 guard let self, let engine = self.engine, ObjectIdentifier(engine) == mine else { return }
-                self.rebuild()
+                // The session first, off the main actor; then asked again whether this is still
+                // the engine, since a reset or another rebuild may have come meanwhile.
+                // An interruption begun meanwhile leaves the engine and this observer as they are,
+                // for its end. A refusal meanwhile (an interruption's end refused) dropped the
+                // engine and kept the queue dead with what it owes: a live answer here rebuilds
+                // it, since no engine is left for a later change to reach. A reset clears `dead`.
+                let answer = await self.activate?() ?? .live
+                guard answer != .stoodDown else { return }
+                if let engine = self.engine {
+                    guard ObjectIdentifier(engine) == mine else { return }
+                } else {
+                    guard self.dead, answer == .live else { return }
+                }
+                if answer == .live { self.rebuild() } else { self.rebuild(refusing: AudioSession.NotLive()) }
             }
         }
     }
@@ -1036,9 +1537,13 @@ final class PlayQueue: @unchecked Sendable {
     /// keeps the owed frames and the dead mark, so nothing is stranded by a rebuild that could
     /// not happen yet — the next `.ended`, configuration change or reply tries again. Says whether
     /// it happened, so a caller with a reply in its hands refuses rather than speaking to nothing.
+    /// `refusing` is a session its caller already found would not activate: the rebuild ends at
+    /// `refuse` with that, building nothing, asking the session nothing and leaving it as the
+    /// refusal left it (no `sessionFailed`, which would invalidate an activation another handler
+    /// has started since).
     @MainActor
     @discardableResult
-    func rebuild() -> Bool {
+    func rebuild(refusing refusal: (any Error)? = nil) -> Bool {
         let again: [AVAudioPCMBuffer] = lock.withLock {
             epoch += 1
             queued = queued.map { (epoch, $0.buffer) }
@@ -1047,6 +1552,7 @@ final class PlayQueue: @unchecked Sendable {
         drop()
         dead = true
         do {
+            if let refusal { throw refusal }
             try ensureActive?()
             try build(rate: rate)
             if !again.isEmpty {
@@ -1058,7 +1564,7 @@ final class PlayQueue: @unchecked Sendable {
             }
             if holding { try startKeeper() }
         } catch {
-            refuse("\(again.count) owed: \(error)")
+            refuse("\(again.count) owed: \(error)", sessionFailed: refusal == nil)
             return false
         }
         #if DEBUG

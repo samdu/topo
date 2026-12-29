@@ -11,10 +11,13 @@ import XCTest
 /// They come from the test runner's environment (`TEST_RUNNER_`-prefixed on the `xcodebuild`
 /// command line, which is what `scripts/simulator-run.sh --talk` does):
 ///
-/// - `TOPO_TALK_SETUP_TOKEN`: a Claude Code setup token, handed to the app's launch environment
-///   and nowhere else.
+/// - `TOPO_DEBUG_TOKEN_PORT` and `TOPO_DEBUG_TOKEN_NONCE`: where the script serves a Claude Code
+///   setup token once on the host's loopback, handed to the app's launch environment, from which
+///   the app reads the token itself (`DebugRun.servedToken`). The token is never in this
+///   runner's environment or the app's launch environment, which the result bundle's session
+///   log records whole.
 /// - `TOPO_UITEST_EAR_MODELS`: a directory `scripts/fetch-ear-models.sh` filled.
-/// - `TOPO_UITEST_VOICE_MODELS`: a directory `scripts/fetch-voice-models.sh` filled.
+/// - `TOPO_UITEST_VOICE_MODELS`: the voice's bundle, as `scripts/phonon-bundles.sh` fetches it.
 /// - a loopback lane playing the fixture into the host's default input, and an iCloud account on
 ///   the simulator; neither is declared, and both fail by name when absent (a refused press, an
 ///   error line on the chat screen).
@@ -33,15 +36,18 @@ final class SpokenTurnTests: XCTestCase {
 
     func testASpokenQuestionIsAnsweredAloud() throws {
         let environment = ProcessInfo.processInfo.environment
-        let token = try XCTUnwrap(environment["TOPO_TALK_SETUP_TOKEN"].flatMap { $0.isEmpty ? nil : $0 },
-                                  "a Claude setup token in TEST_RUNNER_TOPO_TALK_SETUP_TOKEN")
+        let tokenPort = try XCTUnwrap(environment["TOPO_DEBUG_TOKEN_PORT"].flatMap { $0.isEmpty ? nil : $0 },
+                                      "the served token's port in TEST_RUNNER_TOPO_DEBUG_TOKEN_PORT")
+        let tokenNonce = try XCTUnwrap(environment["TOPO_DEBUG_TOKEN_NONCE"].flatMap { $0.isEmpty ? nil : $0 },
+                                       "the served token's nonce in TEST_RUNNER_TOPO_DEBUG_TOKEN_NONCE")
         let models = try XCTUnwrap(environment["TOPO_UITEST_EAR_MODELS"].flatMap { $0.isEmpty ? nil : $0 },
                                    "Parakeet's models in TEST_RUNNER_TOPO_UITEST_EAR_MODELS")
         let voiceModels = try XCTUnwrap(environment["TOPO_UITEST_VOICE_MODELS"].flatMap { $0.isEmpty ? nil : $0 },
-                                        "Pocket's models in TEST_RUNNER_TOPO_UITEST_VOICE_MODELS")
+                                        "the voice's bundle in TEST_RUNNER_TOPO_UITEST_VOICE_MODELS")
 
         let app = XCUIApplication()
-        app.launchEnvironment["TOPO_CLAUDE_SETUP_TOKEN"] = token
+        app.launchEnvironment["TOPO_DEBUG_TOKEN_PORT"] = tokenPort
+        app.launchEnvironment["TOPO_DEBUG_TOKEN_NONCE"] = tokenNonce
         app.launchEnvironment["TOPO_DEBUG_EAR"] = models
         app.launchEnvironment["TOPO_DEBUG_VOICE"] = voiceModels
         // Past the first-run question, replies read aloud whatever this simulator was left set
@@ -50,7 +56,7 @@ final class SpokenTurnTests: XCTestCase {
         app.launch()
 
         let mic = app.images.matching(NSPredicate(format: "label == 'Hold to talk' OR label BEGINSWITH 'Listening'")).firstMatch
-        XCTAssertTrue(mic.waitForExistence(timeout: 60), "the chat screen, with its microphone")
+        XCTAssertTrue(mic.waitForExistence(timeout: 60), "the chat screen, with its microphone (signed in from the served token)")
         // The report is on the badge, which is a button. A toolbar item's container carries its
         // one child's identifier too, so an any-descendant query matches two elements and
         // resolves to neither; the type is what names the one that is the badge.
@@ -61,10 +67,10 @@ final class SpokenTurnTests: XCTestCase {
         try waitFor(timeout: 600, "Parakeet is resident", { try self.voice(app) }) { $0.ear == "ready" || $0.ear == "failed" }
         XCTAssertEqual(try voice(app).ear, "ready", "Parakeet loaded from \(models)")
 
-        // Pocket compiles its models on the first load, so the question waits for it: a reply
-        // that landed before it is resident would be answered in silence.
-        try waitFor(timeout: 600, "Pocket is resident", { try self.chat(app) }) { $0.voice == "ready" || $0.voice == "failed" }
-        XCTAssertEqual(try chat(app).voice, "ready", "Pocket loaded from \(voiceModels)")
+        // The voice is copied into its store and compiled on the first load, so the question
+        // waits for it: a reply that landed before it is resident would be answered in silence.
+        try waitFor(timeout: 600, "the voice is resident", { try self.chat(app) }) { $0.voice == "ready" || $0.voice == "failed" }
+        XCTAssertEqual(try chat(app).voice, "ready", "the voice loaded from \(voiceModels)")
 
         // The hold spans two loops and a second, so a whole question is in it wherever the loop
         // starts. On a simulator that has not answered the microphone prompt, the first hold is
@@ -94,7 +100,9 @@ final class SpokenTurnTests: XCTestCase {
         }
         let person = try XCTUnwrap(answered.person, "the spoken turn is in the log: \(answered.raw)")
         let reply = try XCTUnwrap(answered.reply, "a reply to the spoken turn is in the log: \(answered.raw)")
-        XCTAssertEqual(person.text, heard, "the turn is what Parakeet heard: \(answered.raw)")
+        // Read aloud, so the turn carries the spoken mark (TopoCore's `SpokenMark`) ahead of
+        // what Parakeet heard.
+        XCTAssertEqual(person.text, "[Said aloud]\n\n" + heard, "the turn is what Parakeet heard, marked spoken: \(answered.raw)")
         XCTAssertTrue(reply.parents.contains(person.ref), "the reply continues from the spoken turn: \(answered.raw)")
         record("turn \(person.ref): \"\(person.text)\"; reply \(reply.ref): \"\(reply.text)\"", answered.raw)
         XCTAssertTrue(reply.text.lowercased().contains(Self.answer), "the reply says \(Self.answer): \(answered.raw)")
@@ -106,7 +114,7 @@ final class SpokenTurnTests: XCTestCase {
         XCTAssertEqual(spoken.speaker.text, reply.text, "the speaker was given the reply: \(spoken.raw)")
         XCTAssertTrue(spoken.speaker.started, "the speaker started the reply: \(spoken.raw)")
         XCTAssertTrue(spoken.speaker.finished, "the speaker finished the reply: \(spoken.raw)")
-        XCTAssertEqual(spoken.speaker.engine, .pocket, "the reply was read by Pocket: \(spoken.raw)")
+        XCTAssertEqual(spoken.speaker.engine, .phonon, "the reply was read by Phonon: \(spoken.raw)")
         // Stop while the reply was read, the microphone again once it came to its end.
         XCTAssertTrue(app.images["Hold to talk"].waitForExistence(timeout: 10),
                       "the button is the microphone again once the reply has finished")
@@ -182,7 +190,7 @@ final class SpokenTurnTests: XCTestCase {
 
     /// `Speaker.Report`.
     struct SpeakerReport: Decodable {
-        enum Engine: String, Decodable { case pocket }
+        enum Engine: String, Decodable { case phonon }
         var speaks: UInt
         var engine: Engine?
         var text: String

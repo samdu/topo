@@ -180,191 +180,123 @@
       ]
     },
     {
-      "id": "pocket-tts-coreml",
-      "repo": "samthehugenerd/Marius-Topo",
-      "revision": "0e896ab51092ac9ec3525688ee4918757e893983",
+      "id": "silero-vad-coreml",
+      "repo": "FluidInference/silero-vad-coreml",
+      "revision": "b419383c55c110e2c9271fa6ee0ea83d03c70d96",
       "files": [
         {
-          "path": "v2.1/english/cond_prefill_ane.mlmodelc/analytics/coremldata.bin",
+          "path": "silero-vad-unified-256ms-v6.2.1.mlmodelc/analytics/coremldata.bin",
           "size": 243,
-          "sha256": "1c9d0f384e454921a66cdd1a9fb8fa59fa0c5cd3703ca32a9792a97e67e8a1c2"
+          "sha256": "8067594eb3126ab8318af507f0c00cabfed40d5fedb8a0ee5075dd02e903d909"
         },
         {
-          "path": "v2.1/english/cond_prefill_ane.mlmodelc/coremldata.bin",
-          "size": 1388,
-          "sha256": "39d79bbbf366dca5fb7339c461952d79484e12da2b3642e45881afd4ddf82e7b"
+          "path": "silero-vad-unified-256ms-v6.2.1.mlmodelc/coremldata.bin",
+          "size": 625,
+          "sha256": "7db35a4fd995222a7fb0129713473b15d1462572ab4a2e5e4d56bcaad9e40f41"
         },
         {
-          "path": "v2.1/english/cond_prefill_ane.mlmodelc/model.mil",
-          "size": 136093,
-          "sha256": "6013f10e803c50b3819610edc218662b9ad768d3f1c86a20ec37230c3c49a553"
+          "path": "silero-vad-unified-256ms-v6.2.1.mlmodelc/metadata.json",
+          "size": 3335,
+          "sha256": "2740be542c611e1ba358e1849b4e265c65cdf0b17192767e1e5de86a31ac94d6"
         },
         {
-          "path": "v2.1/english/cond_prefill_ane.mlmodelc/weights/weight.bin",
-          "size": 132187392,
-          "sha256": "b8bbefa5799ee581561d7a28a21a42f9ea9b7e73ca7bc1339330ea4cff24806d"
+          "path": "silero-vad-unified-256ms-v6.2.1.mlmodelc/model.mil",
+          "size": 176918,
+          "sha256": "c6a9d1bf22d413265da0a07a1d14151c3ea2fad296b3aa5859275b33ef1c3270"
         },
         {
-          "path": "v2.1/english/flowlm_step_ane.mlmodelc/analytics/coremldata.bin",
-          "size": 243,
-          "sha256": "5718b06291735fe6e648b6980fb07209b5bbda339ecc8fb2c8a0dfa87fbaf54f"
+          "path": "silero-vad-unified-256ms-v6.2.1.mlmodelc/weights/weight.bin",
+          "size": 882304,
+          "sha256": "53ecc8b5081146140ab654c89109cf001f2183abddd7a2411c5081feeffff063"
+        }
+      ]
+    },
+    {
+      "id": "smart-turn-v3",
+      "repo": "samthehugenerd/Smart-Turn-Topo",
+      "revision": "2f07bf86005994dd804d467d5008e1ce9a5eaf30",
+      "files": [
+        {
+          "path": "smart-turn-v3.2-fp16.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+          "size": 50465,
+          "sha256": "d178340c5e7e8ad6458a117c31415298cf2824bfbb61a5dc0a6cd83d291592a7"
         },
         {
-          "path": "v2.1/english/flowlm_step_ane.mlmodelc/coremldata.bin",
-          "size": 1414,
-          "sha256": "18e49a8e73db70da25caddcaac36bc77245d6bea30754a23df3b10c27fa4de73"
+          "path": "smart-turn-v3.2-fp16.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+          "size": 16006592,
+          "sha256": "ae5c3eb8be60b25320fb2fbfa0914c13f02b9d71b3fedfaad59d691a8a914446"
         },
         {
-          "path": "v2.1/english/flowlm_step_ane.mlmodelc/model.mil",
-          "size": 156945,
-          "sha256": "6880224e71de99e394323ec706fbbe28af9fb2b5eb8d8698d43ecaec33a6ff38"
-        },
-        {
-          "path": "v2.1/english/flowlm_step_ane.mlmodelc/weights/weight.bin",
-          "size": 151136960,
-          "sha256": "fdd40be8edecea51035dfa91beada8e74de2634eab266b85f329bf85b344d271"
-        },
-        {
-          "path": "v2.1/english/flow_decoder_fused.mlmodelc/analytics/coremldata.bin",
-          "size": 243,
-          "sha256": "9e45dc42347b497a8649b3681f3773dba063682af000e619fa5ecb567fdf5439"
-        },
-        {
-          "path": "v2.1/english/flow_decoder_fused.mlmodelc/coremldata.bin",
-          "size": 412,
-          "sha256": "5695ecb3dd37b8b414a8f52ddfe8d2be67d3c3eed388c333aeed433190cb90f1"
-        },
-        {
-          "path": "v2.1/english/flow_decoder_fused.mlmodelc/metadata.json",
-          "size": 2175,
-          "sha256": "ed5883e791831d4f608b494537fa919d03e966687a2f36857b6a1620d2057878"
-        },
-        {
-          "path": "v2.1/english/flow_decoder_fused.mlmodelc/model.mil",
-          "size": 58424,
-          "sha256": "36e60049529657f83327ba76c492a2cef43c09a62794296d67d5187fe7f5d2d0"
-        },
-        {
-          "path": "v2.1/english/flow_decoder_fused.mlmodelc/weights/weight.bin",
-          "size": 18997376,
-          "sha256": "85d30498346996233d415159852604a34380d2ea5cbdbd44bfc9bf0de6198fe2"
-        },
-        {
-          "path": "v2.1/english/mimi_decoder.mlmodelc/analytics/coremldata.bin",
-          "size": 243,
-          "sha256": "be4199b44838e2fb199bb44b7649531d28fe847a1a6633fd9f8ca89576c5a7f8"
-        },
-        {
-          "path": "v2.1/english/mimi_decoder.mlmodelc/coremldata.bin",
-          "size": 1777,
-          "sha256": "9d8644e2caad1513153ac28f1ba8090fcd2facdbd5d2621bf8016186fa932bf8"
-        },
-        {
-          "path": "v2.1/english/mimi_decoder.mlmodelc/metadata.json",
-          "size": 16844,
-          "sha256": "aaca1b55b078095e72ee4826a94297fc070526d9f4cd3507464e7f2afaa73376"
-        },
-        {
-          "path": "v2.1/english/mimi_decoder.mlmodelc/model.mil",
-          "size": 107403,
-          "sha256": "f7176b3b3d800de308ac01cb83d1f3e9b555e70b44d299efd4a21c9c27eecc16"
-        },
-        {
-          "path": "v2.1/english/mimi_decoder.mlmodelc/weights/weight.bin",
-          "size": 41768256,
-          "sha256": "c93d182f9ad8c1042ec8302093aabb4e310d76616932dd12720e03b5d07f7c64"
-        },
-        {
-          "path": "v2.1/english/constants_bin/bos_emb.bin",
-          "size": 128,
-          "sha256": "52f1a157fa35fc100213e6e0fafa74703be99db8faa42de3e99feda607ac7b63"
-        },
-        {
-          "path": "v2.1/english/constants_bin/bos_before_voice.bin",
-          "size": 4096,
-          "sha256": "6ac530a104e3f3d2b2ff15f3fad63540f2619b31db78b159c0595a108f142caf"
-        },
-        {
-          "path": "v2.1/english/constants_bin/text_embed_table.bin",
-          "size": 16388096,
-          "sha256": "2512f9edd82ab0c68bb42a5fcd329a371eaf63ee6fb5275dfb1bc9536592bb0e"
-        },
-        {
-          "path": "v2.1/english/constants_bin/tokenizer.model",
-          "size": 59339,
-          "sha256": "d461765ae179566678c93091c5fa6f2984c31bbe990bf1aa62d92c64d91bc3f6"
-        },
-        {
-          "path": "v2.1/english/constants_bin/marius.safetensors",
-          "size": 6194424,
-          "sha256": "04f84efcb77a0547ba582c058db496f7ff4920891d49d37b9950d128422582a8"
+          "path": "smart-turn-v3.2-fp16.mlpackage/Manifest.json",
+          "size": 617,
+          "sha256": "4af5579bfb2fa82aa7914662d1708ac75fc9ae1824639578be11cbf4b8882a54"
         }
       ]
     },
     {
       "id": "alpine-minirootfs",
-      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/",
       "files": [
         {
-          "path": "alpine-minirootfs-3.22.6-aarch64.tar.gz",
-          "size": 3969729,
-          "sha256": "821565fa8f3953eefd12497b166b4b50add2f7c57fb312e75862f5867e06fefe"
+          "path": "alpine-minirootfs-3.25.1-aarch64.tar.gz",
+          "size": 4048131,
+          "sha256": "ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964"
         }
       ]
     },
     {
       "id": "alpine-bash",
-      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/",
       "files": [
         {
-          "path": "bash-5.2.37-r0.apk",
-          "size": 499996,
-          "sha256": "411e1fec2dccd603bc9f23586f7b8df2211613ece49b20c71c17412ab2667c44"
+          "path": "bash-5.3.9-r2.apk",
+          "size": 542094,
+          "sha256": "f66ab988732e7c6bcf2c109515be8ea88b36fa78b496a1b84aa014a2da774569"
         },
         {
-          "path": "readline-8.2.13-r1.apk",
-          "size": 123568,
-          "sha256": "334af29dbf6b5a71a87af4d6a58e2967a8f711a51d00093de0e1498daf83ceb2"
+          "path": "readline-8.3.3-r1.apk",
+          "size": 129706,
+          "sha256": "cb6835c250e155df7dc6a183e676a01c7e8858c08119769c167dd64a397e79da"
         },
         {
-          "path": "libncursesw-6.5_p20250503-r0.apk",
-          "size": 161279,
-          "sha256": "419b375e8a4345e7172b1f0f3a3c57db61374f5408cdb875d9e860bd4c243aca"
+          "path": "libncursesw-6.6_p20261114-r0.apk",
+          "size": 163842,
+          "sha256": "33a6a5597ced274e2db7de049b19a186444e166b405037646bf69e2280caa170"
         },
         {
-          "path": "ncurses-terminfo-base-6.5_p20250503-r0.apk",
-          "size": 21749,
-          "sha256": "3d37403e0b5ab9eb0c1ce269444e4a385faec9fe6af452c1c6956806b13d2bd6"
+          "path": "ncurses-terminfo-base-6.6_p20261114-r0.apk",
+          "size": 22566,
+          "sha256": "cd4968a52a48151b77f4b836dfe66e0126f84d8291c7253e2de8df69095cf478"
         }
       ]
     },
     {
       "id": "claude-code",
-      "version": "2.1.285",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.285/linux-arm64-musl/",
+      "version": "2.1.358",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-arm64-musl/",
       "files": [
         {
           "path": "claude",
-          "size": 232077120,
-          "sha256": "31efc4136bc678575f4c6730e248d34f89dbfea0468be1c5d012af199cd62ee8"
+          "size": 341996568,
+          "sha256": "a2230d0f55f27861ab333ed08f6ca78b995e67e7834e4de0f19c07c3f909ae96"
         }
       ]
     },
     {
       "id": "op-cli",
-      "version": "2.39.0",
-      "url": "https://cache.agilebits.com/dist/1P/op2/pkg/v2.39.0/",
+      "version": "2.44.0",
+      "url": "https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/",
       "files": [
         {
-          "path": "op_linux_arm64_v2.39.0.zip",
-          "size": 13935663,
-          "sha256": "829baeff1c07e055cfa132031b1d9f2282ccdf5076258e482caf2fda70aea5d0"
+          "path": "op_linux_arm64_v2.44.0.zip",
+          "size": 15478034,
+          "sha256": "8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a"
         }
       ],
       "binary": {
         "path": "op",
-        "size": 41025720,
-        "sha256": "86d9147108e615df1899c028cab683ae4eac421b797a9cff05299aea85ab06e9"
+        "size": 46727330,
+        "sha256": "da0193192e9d03084c20a904a14623ccb0e445af5c1d684472168dfb027d23c0"
       }
     }
   ]

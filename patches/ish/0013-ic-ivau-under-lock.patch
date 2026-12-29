@@ -1,8 +1,8 @@
 diff --git a/emu/tlb.c b/emu/tlb.c
-index f7c2c18..ca3b3d4 100644
+index d30469e4..e9c5c037 100644
 --- a/emu/tlb.c
 +++ b/emu/tlb.c
-@@ -298,9 +298,14 @@ __no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
+@@ -337,9 +337,14 @@ __no_instrument int c_store8(struct tlb *tlb, addr_t addr, uint8_t value) {
  // Without this, a store through an already-writable TLB entry (which never
  // takes the mem_ptr write-miss path that calls asbestos_invalidate_page)
  // leaves stale translations running — JSC's in-place JIT repatching breaks.

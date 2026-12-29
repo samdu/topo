@@ -17,7 +17,8 @@ public struct ZoneFeedPage: Sendable {
 }
 
 /// A zone as the process last read it, kept so that reading it again costs what changed and not
-/// the whole of it: every record of every type, and the feed's token after the last page taken.
+/// the whole of it: every record of every type, as a listing holds it (`TurnAttachment.listed`),
+/// and the feed's token after the last page taken.
 /// A read asks the feed from that token, folds the pages in, and answers from what it holds, so
 /// it returns what a walk of the feed from the beginning would, as of the same moment.
 ///
@@ -29,13 +30,14 @@ public struct ZoneFeedPage: Sendable {
 /// Given a file, the copy is kept there between launches, so a launch asks the feed from where
 /// the last one stopped instead of from the beginning. The file holds the records, the token
 /// they were read up to and whose zone they are (`owner`), written whole and atomically after a
-/// read that changed anything; a file that is missing, unreadable, of another version or of
-/// another owner is a walk from the beginning. `forget()` removes it.
+/// read that changed anything; a file that is missing or unreadable is a walk from the
+/// beginning, and one read that is not a copy, or is of another version or another owner, is
+/// that and is removed. `forget()` removes it.
 public actor ZoneMirror {
     public typealias Pull = @Sendable (_ since: Data?) async throws -> ZoneFeedPage
 
     /// What is kept on disk, and where: the file, and whose zone it is. A copy kept under one
-    /// owner is never read under another.
+    /// owner is refused and removed under another, never taken.
     public struct Store: Sendable {
         public var file: URL
         public var owner: Data
@@ -45,7 +47,7 @@ public actor ZoneMirror {
         }
     }
 
-    private struct Kept: Codable {
+    struct Kept: Codable {
         static let version = 1
         var version = Kept.version
         var owner: Data
@@ -85,10 +87,16 @@ public actor ZoneMirror {
     private func load() {
         guard !loaded else { return }
         loaded = true
-        guard let store, let data = try? Data(contentsOf: store.file),
-              let kept = try? PropertyListDecoder().decode(Kept.self, from: data),
-              kept.version == Kept.version, kept.owner == store.owner else { return }
-        records = Dictionary(kept.records.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        guard let store, let data = try? Data(contentsOf: store.file) else { return }
+        guard let kept = try? PropertyListDecoder().decode(Kept.self, from: data),
+              kept.version == Kept.version, kept.owner == store.owner else {
+            // Read and not this owner's: removed now, since a walk that changes nothing keeps
+            // nothing over it.
+            try? FileManager.default.removeItem(at: store.file)
+            return
+        }
+        // A copy kept with an attachment's file in it is taken without the file.
+        records = Dictionary(kept.records.map { ($0.id, TurnAttachment.listed($0)) }, uniquingKeysWith: { _, new in new })
         token = kept.token
         Perf.mark("zone.loaded records=\(records.count) bytes=\(data.count)")
     }
@@ -147,7 +155,7 @@ public actor ZoneMirror {
             // The zone was forgotten while the page was on its way: it is the page of a token
             // that is gone, and nothing of it is held or kept.
             guard began == forgotten else { throw CancellationError() }
-            for record in page.changed { records[record.id] = record }
+            for record in page.changed { records[record.id] = TurnAttachment.listed(record) }
             for id in page.deleted { records[id] = nil }
             if !page.changed.isEmpty || !page.deleted.isEmpty { changed = true }
             token = page.token

@@ -150,6 +150,33 @@ enum LookDocument {
         r.object("bar") { bar(&look.bar, $0) }
         r.object("reading") { reading(&look.reading, $0) }
         r.object("setup") { setup(&look.setup, $0) }
+        r.object("work") { work(&look.work, $0) }
+    }
+
+    private static func work(_ value: inout Look.Work, _ r: Reader) {
+        r.flag("shown", &value.shown)
+        r.font("font", &value.font)
+        r.font("glyphFont", &value.glyphFont)
+        r.font("chevronFont", &value.chevronFont)
+        r.font("detailFont", &value.detailFont)
+        r.font("headingFont", &value.headingFont)
+        r.colour("ink", &value.ink)
+        r.colour("failed", &value.failed)
+        r.colour("accent", &value.accent)
+        r.colour("detailBackground", &value.detailBackground)
+        r.indent("ruleWidth", &value.ruleWidth)
+        r.indent("detailPadding", &value.detailPadding)
+        r.indent("spacing", &value.spacing)
+        r.indent("indent", &value.indent)
+        r.count("glyphsShown", &value.glyphsShown, in: 1...200)
+        r.count("inlineCharacters", &value.inlineCharacters, in: 80...20_000)
+        r.count("inlineLines", &value.inlineLines, in: 1...200)
+        r.indent("glyphSpacing", &value.glyphSpacing)
+        r.indent("lineSpacing", &value.lineSpacing)
+        r.indent("headingSpacing", &value.headingSpacing)
+        r.indent("inlineSpacing", &value.inlineSpacing)
+        r.indent("failedMark", &value.failedMark)
+        r.seconds("opening", &value.opening)
     }
 
     private static func reading(_ value: inout Look.Reading, _ r: Reader) {
@@ -267,6 +294,7 @@ enum LookDocument {
     private static func draft(_ value: inout Look.Draft, _ r: Reader) {
         r.object("written") { enclosure(&value.written, $0) }
         r.object("sending") { enclosure(&value.sending, $0) }
+        r.object("failed") { enclosure(&value.failed, $0) }
         r.reach("minimumWidth", &value.minimumWidth)
         r.length("spacing", &value.spacing)
         r.reach("slot", &value.slot)
@@ -275,6 +303,11 @@ enum LookDocument {
         r.font("sendFont", &value.sendFont)
         r.colour("sendInk", &value.sendInk)
         r.alpha("sendRestingOpacity", &value.sendRestingOpacity)
+        r.symbol("resendSymbol", &value.resendSymbol)
+        r.colour("resendInk", &value.resendInk)
+        r.symbol("cancelSymbol", &value.cancelSymbol)
+        r.colour("cancelInk", &value.cancelInk)
+        r.font("marginFont", &value.marginFont)
     }
 
     private static func badge(_ value: inout Look.Badge, _ r: Reader) {
@@ -304,9 +337,16 @@ enum LookDocument {
         // points tall, a style shrunk to that at a larger text size.
         r.font("signFont", &value.signFont, largest: Look.Settings.signFontLargest)
         r.colour("signInk", &value.signInk)
-        r.colour("copiedInk", &value.copiedInk)
         r.bounded("copiedBump", &value.copiedBump, in: 1...1.3)
         r.bounded("copiedPause", &value.copiedPause, in: Look.Settings.copiedPauseRange)
+        // Over GitHub's page Topo and his sign cover what is under them, so they are no wider
+        // than the narrowest phone (184 × 1.7 < 320 points). The board stands under the browser's bar, which on an iPhone ends some 80
+        // points under the safe area's top with the browser over Settings and Connections, so the
+        // bar's close button is never under it.
+        r.bounded("signOverPageScale", &value.signOverPageScale, in: 0.5...1.7)
+        r.bounded("signOverPageTop", &value.signOverPageTop, in: Look.Settings.signOverPageTopRange)
+        // A divisor of the swim's length, so never near nothing.
+        r.bounded("signOverPageSpeed", &value.signOverPageSpeed, in: Look.Settings.signOverPageSpeedRange)
     }
 
     private static func jewel(_ value: inout Look.Jewel, _ r: Reader) {
@@ -354,6 +394,7 @@ enum LookDocument {
         r.object("well") { well(&value.well, $0) }
         r.object("glyph") { glyph(&value.glyph, $0) }
         r.object("openJewel") { jewel(&value.openJewel, $0) }
+        r.screens("jumpScreens", &value.jumpScreens)
         r.saturation("dimmedSaturation", &value.dimmedSaturation)
         r.alpha("dimmedOpacity", &value.dimmedOpacity)
     }
@@ -361,11 +402,14 @@ enum LookDocument {
     private static func mascot(_ value: inout Look.Mascot, _ r: Reader) {
         r.pixelScale("scale", &value.scale)
         r.clearance("clearance", &value.clearance)
-        r.roamSpeed("roamSpeed", &value.roamSpeed)
-        r.roamSpeed("swimSpeed", &value.swimSpeed)
+        r.stride("stride", &value.stride)
         r.hurry("hurry", &value.hurry)
         r.roamSettle("roamSettle", &value.roamSettle)
+        r.frameInterval("swimInterval", &value.swimInterval)
+        r.frameInterval("workInterval", &value.workInterval)
         r.frameInterval("frameInterval", &value.frameInterval)
+        r.frameInterval("restInterval", &value.restInterval)
+        r.seconds("restAfter", &value.restAfter)
         r.placement("placement", &value.placement)
         r.pin("pin", &value.pin)
         r.object("debug") { mascotDebug(&value.debug, $0) }
@@ -393,7 +437,12 @@ enum LookDocument {
         r.alpha("heldOpacity", &value.heldOpacity)
         r.reach("slot", &value.slot)
         r.symbol("more", &value.more)
+        r.symbol("file", &value.file)
+        r.symbol("photo", &value.photo)
+        r.symbol("camera", &value.camera)
+        r.symbol("screen", &value.screen)
         r.symbol("keyboard", &value.keyboard)
+        r.symbol("jump", &value.jump)
         r.retired("keyboardDown")
         r.symbol("speaking", &value.speaking)
         r.symbol("muted", &value.muted)
@@ -563,6 +612,16 @@ enum LookDocument {
             }
         }
 
+        /// How far above the transcript's end the way back to it is offered, in screens of the
+        /// transcript's height: from a quarter, so it is never offered over the last few lines, to
+        /// twenty.
+        func screens(_ key: String, _ value: inout CGFloat) {
+            if let number = amount(key, in: 0.25...20, "a number of screens between 0.25 and 20") {
+                took(key)
+                value = CGFloat(number)
+            }
+        }
+
         /// Room inside a reply, between its blocks, before a list's words or after a quote's bar,
         /// and the width of a quote's bar or a rule: none to 64 points, since a list indents by it
         /// once for every list it is inside and the words have to stay in the column.
@@ -591,19 +650,19 @@ enum LookDocument {
             }
         }
 
-        /// How fast Topo strolls, in points a second: at least 10, so a move across the screen
-        /// ends in under a minute rather than never, and at most 400, past which it is a jump.
-        func roamSpeed(_ key: String, _ value: inout CGFloat) {
-            if let number = amount(key, in: 10...400, "a speed in points a second between 10 and 400") {
+        /// How far one stroke of Topo's swim carries him: at least 30 points, so a swim across the
+        /// screen is not a crawl of twenty strokes, and at most 200, past which one snap is a jump.
+        func stride(_ key: String, _ value: inout CGFloat) {
+            if let number = amount(key, in: 30...200, "a length in points between 30 and 200") {
                 took(key)
                 value = CGFloat(number)
             }
         }
 
-        /// How many times his stroll Topo goes while something is over him: 1, no hurry at all, to
-        /// 20, past which a move out from under a turn is a jump.
+        /// How many times the cruise Topo's strokes come in a hurry: 1, no hurry at all, to 3,
+        /// past which a stroke is over before its poses are reached.
         func hurry(_ key: String, _ value: inout CGFloat) {
-            if let number = amount(key, in: 1...20, "a multiple of the roam speed between 1 and 20") {
+            if let number = amount(key, in: 1...3, "a multiple of the cruise between 1 and 3") {
                 took(key)
                 value = CGFloat(number)
             }
@@ -796,6 +855,17 @@ enum LookDocument {
             else { return note(key, "is not a name of 1 to \(Look.Mind.longest) characters on one line") }
             took(key)
             value = trimmed
+        }
+
+        /// A switch: `true` or `false` and nothing else, so a `1` or a `"no"` is a note and not a
+        /// guess at what was meant.
+        func flag(_ key: String, _ value: inout Bool) {
+            guard let raw = take(key) else { return }
+            guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                return note(key, "is not true or false")
+            }
+            took(key)
+            value = number.boolValue
         }
 
         func surface(_ key: String, _ value: inout Look.Surface) { named(key, &value) }
@@ -1086,10 +1156,19 @@ extension View {
     /// with this device's override worn over it (`Tuning`): the pin a drag left and the placement
     /// chosen in the settings sheet, and a debug build's sliders.
     func wearing(_ memory: Memory, tuning: Tuning) -> some View {
+        environment(\.look, Look.worn(memory, tuning: tuning))
+    }
+}
+
+extension Look {
+    /// What the views are drawn with (`wearing`): the vault's look, in a debug build the launch's
+    /// in its place where one was given, with this device's override worn over it (`Tuning`). A
+    /// widget preview's canvas is laid out by it too, so the chat draws the preview at 1:1.
+    @MainActor static func worn(_ memory: Memory, tuning: Tuning = .shared) -> Look {
         #if DEBUG
-        environment(\.look, tuning.worn(over: DebugRun.look ?? memory.look))
+        tuning.worn(over: DebugRun.look ?? memory.look)
         #else
-        environment(\.look, tuning.worn(over: memory.look))
+        tuning.worn(over: memory.look)
         #endif
     }
 }

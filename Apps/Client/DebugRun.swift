@@ -11,23 +11,28 @@ import UIKit
 /// whole file is behind `#if DEBUG`, and the model every turn goes to is pinned to Haiku by
 /// `ClaudeModel.pinned`, which is behind the same flag.
 ///
-/// The token arrives as an environment variable and nowhere else — not a scheme, not a file, not a
-/// build setting — because a variable lives only in the launching shell and the launched process.
-/// `scripts/simulator-run.sh` reads it from the vault and hands it to `simctl` as
-/// `SIMCTL_CHILD_TOPO_CLAUDE_SETUP_TOKEN`; nothing writes it down.
+/// The token arrives in the launch environment or served once over the host's loopback — not a
+/// scheme, not a file the app reads, not a build setting — and the app keeps it in memory alone.
+/// `scripts/simulator-run.sh` reads it from the vault and serves it once on the loopback, handing
+/// the app only the port and the nonce (`servedToken`), because the simulator's own log records
+/// a launch's environment, and a UI test's result bundle records the environment its test
+/// launches the app with.
 enum DebugRun {
     static let tokenVariable = "TOPO_CLAUDE_SETUP_TOKEN"
-    static let lifetimeVariable = "TOPO_CLAUDE_SETUP_TOKEN_DAYS"
+    static let tokenPortVariable = "TOPO_DEBUG_TOKEN_PORT"
+    static let tokenNonceVariable = "TOPO_DEBUG_TOKEN_NONCE"
     static let sendVariable = "TOPO_DEBUG_SEND"
     static let earVariable = "TOPO_DEBUG_EAR"
     static let voiceVariable = "TOPO_DEBUG_VOICE"
     static let keepSpokenVariable = "TOPO_DEBUG_KEEP_SPOKEN"
     static let replyDelayVariable = "TOPO_DEBUG_REPLY_DELAY"
+    static let pressStallVariable = "TOPO_DEBUG_PRESS_STALL"
     static let loopVariable = "TOPO_DEBUG_LOOP_SECONDS"
     static let outboxVariable = "TOPO_DEBUG_OUTBOX"
     static let lookVariable = "TOPO_DEBUG_LOOK"
     static let softwareKeyboardVariable = "TOPO_DEBUG_SOFTWARE_KEYBOARD"
     static let transcriptVariable = "TOPO_DEBUG_TRANSCRIPT"
+    static let workVariable = "TOPO_DEBUG_WORK"
     static let tuningVariable = "TOPO_DEBUG_TUNING"
     static let noticesVariable = "TOPO_DEBUG_NOTICES"
     static let setupVariable = "TOPO_DEBUG_SETUP"
@@ -85,10 +90,10 @@ enum DebugRun {
     static let look: Look? = lookReading?.look
 
     #if os(iOS)
-    /// `TOPO_DEBUG_NOTICES=<none|busy|busy-long|error|info|busy-info|error-busy>`: the chat's notices
+    /// `TOPO_DEBUG_NOTICES=<none|busy|busy-long|busy-alone|error|info|busy-info|error-busy>`: the chat's notices
     /// (`ChatNotices`) say one of their three things whatever the harness is doing, so a UI suite
     /// can hold each in the bar on any host: a turn in flight with two behind it, the longest
-    /// status the harness sets with eleven behind it, iCloud refusing the read, a turn left in the
+    /// status the harness sets with eleven behind it and with none, iCloud refusing the read, a turn left in the
     /// log for another device's primary, and two of them at once, which the bar says one of;
     /// `none` is nothing to say, which leaves the bar's middle to the setup's bars. The
     /// words are the harness's own. Nil when the variable is absent or names none of them.
@@ -100,6 +105,7 @@ enum DebugRun {
         case "none": ChatNotices.Said()
         case "busy": ChatNotices.Said(busy: true, status: "Reaching iCloud…", waiting: 3)
         case "busy-long": ChatNotices.Said(busy: true, status: "Checking this device is primary…", waiting: 12)
+        case "busy-alone": ChatNotices.Said(busy: true, status: "Checking this device is primary…", waiting: 1)
         case "error": ChatNotices.Said(error: refused)
         case "info": ChatNotices.Said(info: Harness.limbInfo(.contended))
         case "busy-info":
@@ -123,7 +129,67 @@ enum DebugRun {
     }
     #endif
 
-    /// `TOPO_DEBUG_TRANSCRIPT=<empty|long|full|continuity|continuity-short|ragged|left|links|blocks>`: the chat draws these fixture turns
+    /// `TOPO_DEBUG_WORK=landing`: `between`'s steps, over a fixture whose last reply is drawn as
+    /// the reply being written until a row of the transcript is opened, and a moment after that as
+    /// the log's reply in its place, with a last paragraph more (`landed`): a row opened while the
+    /// reply was written is seen still open once it lands.
+    static func lands(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment[workVariable] == "landing"
+    }
+
+    /// The paragraph the landed reply of `TOPO_DEBUG_WORK=landing` ends with.
+    static let landedEnd = "That's all for now."
+
+    /// `turns` as `TOPO_DEBUG_WORK=landing` draws them: the last reply as the one being written
+    /// (`TranscriptView.writingNonce`), or once `landed` as the log's with `landedEnd` after it.
+    static func landing(_ turns: [Turn], landed: Bool, writing: TurnRef) -> [Turn] {
+        guard let last = turns.last, last.role == .assistant else { return turns }
+        if landed {
+            return turns.dropLast() + [Turn(ref: last.ref, parents: last.parents, role: .assistant,
+                                            text: last.text + "\n\n" + landedEnd, at: last.at, nonce: last.nonce)]
+        }
+        return turns.dropLast() + [Turn(ref: writing, parents: [], role: .assistant, text: last.text, at: Date(),
+                                        nonce: TranscriptView.writingNonce)]
+    }
+
+    /// `TOPO_DEBUG_WORK=steps`: the transcript's work row under the last turn of the person's
+    /// draws these steps (`ChatView.shownWork`), so the row's three depths can be opened with no
+    /// guest behind them: a thought with its text, calls that worked and one that failed, and a
+    /// result long enough to open on its sheet. `between`: two calls before the reply's first word
+    /// and one after its first paragraph, which `TOPO_DEBUG_TRANSCRIPT=between`'s last reply is
+    /// cut at (`ReplyLayout`). Nil when the variable is absent or names none.
+    static func work(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> [WorkStep]? {
+        if environment[workVariable] == "between" || lands(environment) {
+            return [
+                WorkStep(id: "b1", kind: .call(name: "Grep", summary: "WARN", input: "pattern: WARN"),
+                         outcome: .init(ok: true, bytes: 2, text: "38")),
+                WorkStep(id: "b2", kind: .call(name: "Read", summary: "today.log", input: "file_path: /root/work/today.log"),
+                         outcome: .init(ok: true, bytes: 4, text: "rows")),
+                WorkStep(id: "b3", kind: .call(name: "WebSearch", summary: "certificate rotation warning", input: "query: certificate rotation warning"),
+                         outcome: .init(ok: true, bytes: 5, text: "found"), at: PreviewTurns.betweenFirst.count),
+            ]
+        }
+        guard environment[workVariable] == "steps" else { return nil }
+        let log = (1...60).map { "2026-11-27T09:\(String(format: "%02d", $0)):04Z warn rotating serving certificate (\($0) of 60)" }
+            .joined(separator: "\n")
+        func call(_ id: String, _ name: String, _ summary: String, _ input: String, ok: Bool, _ result: String) -> WorkStep {
+            WorkStep(id: id, kind: .call(name: name, summary: summary, input: input),
+                     outcome: .init(ok: ok, bytes: result.utf8.count, text: result))
+        }
+        return [
+            WorkStep(id: "w0", kind: .thought(text: "The person wants to know why the log doubled. Count the warnings first, then compare with last week before calling it noise.")),
+            call("w1", "Grep", "WARN|ERROR", "path: /root/work/today.log\npattern: WARN|ERROR\noutput_mode: count", ok: true, "/root/work/today.log:38"),
+            call("w2", "Bash", "Compare with last week's log",
+                 "command: diff <(grep -c WARN last-week.log) <(grep -c WARN today.log)\ndescription: Compare with last week's log",
+                 ok: false, "grep: last-week.log: No such file or directory"),
+            WorkStep(id: "w3", kind: .thought(text: nil)),
+            call("w4", "WebSearch", "certificate rotation warning", "query: certificate rotation warning", ok: true, log),
+            call("w5", "Write", "notes.md", "file_path: /root/memory/notes.md\ncontent:\nThe warnings are the scheduled certificate rotation.", ok: true,
+                 "File created successfully at: /root/memory/notes.md"),
+        ]
+    }
+
+    /// `TOPO_DEBUG_TRANSCRIPT=<empty|long|full|continuity|continuity-short|ragged|left|links|blocks|between>`: the chat draws these fixture turns
     /// (`PreviewTurns`) in place of the log's, so a UI suite can put Topo over a transcript of a
     /// known shape — nothing, turns with gaps beside them, and turns that leave no gap at all —
     /// whatever the account's log holds. Only what is drawn changes: the harness, the log and the
@@ -141,6 +207,7 @@ enum DebugRun {
         case "left": PreviewTurns.left
         case "links": PreviewTurns.links
         case "blocks": blocks
+        case "between": PreviewTurns.between
         default: nil
         }
     }
@@ -246,6 +313,22 @@ enum DebugRun {
     /// the harness exists.
     private static let outboxKey = "topo.harness.outbox"
 
+    /// `TOPO_DEBUG_PRESS_STALL=<seconds>`: how long the chat's press blocks the main thread at
+    /// its thumb-down, in its task after the gesture's callback has returned, as a cold launch's
+    /// session work can: the release and the long press's verdict queue behind it. Nil when the
+    /// variable is absent, which is every ordinary run.
+    static func pressStall(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Double? {
+        guard let seconds = environment[pressStallVariable].flatMap(Double.init), seconds > 0 else { return nil }
+        return seconds
+    }
+
+    /// Blocks the calling thread for `TOPO_DEBUG_PRESS_STALL`'s seconds; nothing when it is absent.
+    static func stallPress(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
+        guard let seconds = pressStall(environment) else { return }
+        say("stalling the press's thread \(seconds)s")
+        Thread.sleep(forTimeInterval: seconds)
+    }
+
     /// `TOPO_DEBUG_REPLY_DELAY=<seconds>`: how long the harness waits before it asks the model,
     /// so the reply lands well past iOS's ordinary background grace and only a working hold
     /// carries it. Nil when the variable is absent, which is every ordinary run.
@@ -261,52 +344,131 @@ enum DebugRun {
         try? await Task.sleep(for: .seconds(seconds))
     }
 
-    /// Where the guest's long-lived token lives on this platform: the phone runs a guest, and
-    /// nothing else here does.
-    static var defaultGuestStore: TokenStore? {
-        #if os(iOS)
-        KeychainTokenStore.guest
-        #else
-        nil
-        #endif
+    /// A developer's Claude Code token, or nil: `TOPO_CLAUDE_SETUP_TOKEN` when the launch carries
+    /// it, and otherwise the token `served`. Every `claude` the app starts in the guest gets it as
+    /// `CLAUDE_CODE_OAUTH_TOKEN` in place of a login (`GuestResident.developerEnvironment`), so a
+    /// simulator and CI run with no browser and no paste. It reaches no connector: those need
+    /// Claude Code's own login.
+    static func developerToken(_ environment: [String: String] = ProcessInfo.processInfo.environment,
+                               served: String? = DebugRun.servedToken) -> String? {
+        let token = (environment[tokenVariable] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? served : token
     }
 
-    /// Puts a long-lived Claude Code setup token in the store as if a sign-in had just finished, so
-    /// the app comes up past the sign-in screen. Does nothing when the variable is absent, which is
+    /// The token served to this launch over the host's loopback, read once, at the first ask for
+    /// the developer's token (`signIn`, at launch), and kept in memory for the life of the process:
+    /// the listener answers one request and exits.
+    static let servedToken: String? = served(ProcessInfo.processInfo.environment)
+
+    /// The token a listener on the host's loopback (which a simulator shares) serves to the
+    /// request carrying `TOPO_DEBUG_TOKEN_NONCE` on `TOPO_DEBUG_TOKEN_PORT`, as
+    /// `scripts/simulator-run.sh` stands one up, or nil when the launch names no port. A read that
+    /// fails is said and is nil. Bounded: one deadline of `seconds` covers the connection, the ask
+    /// and the answer, each waited for with `poll` on a non-blocking socket, and an answer longer
+    /// than `limit` bytes is refused. It is synchronous because `signIn` is, before the first frame;
+    /// an `NWConnection` would want a wait on the main thread for its queue to say the same thing.
+    static func served(_ environment: [String: String], seconds: Int = 10, limit: Int = 4096) -> String? {
+        guard let text = environment[tokenPortVariable] else { return nil }
+        guard let port = UInt16(text) else { say("no token served: \(tokenPortVariable) is not a port"); return nil }
+        let nonce = environment[tokenNonceVariable] ?? ""
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { say("no token served: socket: \(errno)"); return nil }
+        defer { close(fd) }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0 else { say("no token served: fcntl: \(errno)"); return nil }
+        /// Waits for `events` on the socket until the deadline; false once it has passed.
+        func ready(_ events: Int16) -> Bool {
+            while true {
+                let left = deadline - ContinuousClock.now
+                guard left > .zero else { return false }
+                let ms = Int32(min(left.components.seconds * 1000 + left.components.attoseconds / 1_000_000_000_000_000 + 1, 60_000))
+                var entry = pollfd(fd: fd, events: events, revents: 0)
+                let n = poll(&entry, 1, ms)
+                if n > 0 { return true }
+                if n < 0, errno != EINTR { return true }  // the call after it says what went wrong
+            }
+        }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        if connected != 0 {
+            guard errno == EINPROGRESS else { say("no token served: the listener refused the connection: \(errno)"); return nil }
+            guard ready(Int16(POLLOUT)) else { say("no token served: no connection within \(seconds) s"); return nil }
+            var failure: Int32 = 0
+            var size = socklen_t(MemoryLayout<Int32>.size)
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &failure, &size)
+            guard failure == 0 else { say("no token served: the listener refused the connection: \(failure)"); return nil }
+        }
+        var ask = Array((nonce + "\n").utf8)[...]
+        while !ask.isEmpty {
+            guard ready(Int16(POLLOUT)) else { say("no token served: could not ask within \(seconds) s"); return nil }
+            let n = ask.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            if n < 0, errno == EAGAIN || errno == EINTR { continue }
+            guard n > 0 else { say("no token served: could not ask: \(errno)"); return nil }
+            ask = ask.dropFirst(n)
+        }
+        var bytes: [UInt8] = []
+        var chunk = [UInt8](repeating: 0, count: 256)
+        while true {
+            guard ready(Int16(POLLIN)) else { say("no token served: no answer within \(seconds) s"); return nil }
+            let n = read(fd, &chunk, chunk.count)
+            if n < 0, errno == EAGAIN || errno == EINTR { continue }
+            if n < 0 { say("no token served: could not read: \(errno)"); return nil }
+            if n == 0 { break }
+            bytes += chunk[0..<n]
+            guard bytes.count <= limit else { say("no token served: the answer is longer than \(limit) bytes"); return nil }
+        }
+        let token = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { say("no token served: the listener gave nothing"); return nil }
+        return token
+    }
+
+    /// Marks the launch signed in when it carries a developer's token, so the app comes up past
+    /// the sign-in screen; a status read later counts that token as signed in (`accepts`). Does
+    /// nothing when the launch carries neither the variable nor a served token's port, which is
     /// every ordinary debug build: an engineer's own sign-in is left exactly as it was.
-    ///
-    /// A setup token has no refresh token — it is minted for a year and cannot be exchanged — so it
-    /// is written with a life short enough to be obviously wrong if it is still there next month and
-    /// long enough that no run tries to refresh it. A refresh would fail loudly rather than quietly:
-    /// the empty refresh token is rejected and the turn reports it.
     @discardableResult
-    static func signIn(store: TokenStore = KeychainTokenStore(),
-                       guestStore: TokenStore? = defaultGuestStore,
+    /// A launch that names a served token's port and got none is signed out, whatever an earlier
+    /// launch left in the cache, so it runs on no other login's word.
+    static func signIn(cache: LoginCache = .standard,
                        environment: [String: String] = ProcessInfo.processInfo.environment,
-                       now: Date = Date()) -> Bool {
-        let token = (environment[tokenVariable] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else { return false }
-        let days = environment[lifetimeVariable].flatMap(Double.init) ?? 30
-        let tokens = Tokens(accessToken: token,
-                            refreshToken: "",
-                            expiresAt: now.addingTimeInterval(days * 86_400),
-                            scopes: ClaudeOAuth.Configuration.claude.scopes)
-        do {
-            try store.save(tokens)
-            // A setup token is the long-lived kind the guest runs on, so it is the guest's too.
-            try guestStore?.save(tokens)
-            say("signed in from \(tokenVariable) for \(Int(days)) days")
-            return true
-        } catch {
-            say("could not write the token to the keychain: \(error)")
+                       served: String? = DebugRun.servedToken) -> Bool {
+        guard developerToken(environment, served: served) != nil else {
+            if environment[tokenPortVariable] != nil { cache.clear() }
             return false
         }
+        cache.save(ClaudeLoginStatus(loggedIn: true, authMethod: "oauth_token"))
+        say("signed in from a developer's token")
+        return true
     }
 
-    /// What `TOPO_DEBUG_SEND` asks to be said, or nil.
-    static func words(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
-        let text = (environment[sendVariable] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
+    /// What counts as signed in: Claude Code's own login, or, in a launch carrying a developer's
+    /// token, that token. A launch that names a served token's port and got none counts nothing,
+    /// so a guest's own login does not sign it in again at boot (`SignIn.refresh`, which then only
+    /// clears the cache).
+    static func accepts(_ environment: [String: String] = ProcessInfo.processInfo.environment,
+                        served: String? = DebugRun.servedToken) -> @Sendable (ClaudeLoginStatus) -> Bool {
+        if developerToken(environment, served: served) == nil, environment[tokenPortVariable] != nil {
+            return { _ in false }
+        }
+        if developerToken(environment, served: served) == nil {
+            return { status in status.isClaudeAI }
+        }
+        return { status in status.loggedIn }
+    }
+
+    /// What `TOPO_DEBUG_SEND` asks to be said: turns separated by `" || "`, sent one after
+    /// another in this launch, blank ones dropped; none when it is absent or blank.
+    static func turns(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+        (environment[sendVariable] ?? "").components(separatedBy: " || ")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     /// Every line this prints is prefixed, so a script watching `simctl launch --console` can find
@@ -315,6 +477,8 @@ enum DebugRun {
 }
 
 #if os(iOS)
+@preconcurrency import CloudKit
+import os
 import TopoCore
 import TopoTurn
 
@@ -329,18 +493,36 @@ extension DebugRun {
     /// process up), printing the userland's line while it waits, so the turn is the guest's
     /// answer rather than a refusal. Topo on the glass follows the turn as the chat's does, and
     /// every change of his pose is printed as `mascot:`, between `mascot: turn began for <refs>`
-    /// and `mascot: turn gone for <refs>`, the refs being the turns that guest turn answers.
+    /// and `mascot: turn gone for <refs>`, the refs being the turns that guest turn answers, or
+    /// `heard:<nonce>` for words given ahead of their save, whose turn no ref names yet. The
+    /// words are sent under the nonce `sending under <nonce> in run <run>:` names, so a script
+    /// ties a heard turn's lines to this run.
     ///
     /// The reply printed is the one to the turn this run sent, found by that turn's nonce and the
     /// reply's parents, never merely the newest reply in the log; it carries `TOPO_DEBUG_RUN`,
     /// the id the script launched this run under, so a line from any other launch matches nothing;
     /// and it names the guest session and the resident process that wrote it.
     @MainActor
-    static func send(with harness: Harness, mascot: Mascot,
+    static func send(with harness: Harness, mascot: Mascot, role: RoleSelector,
                      environment: [String: String] = ProcessInfo.processInfo.environment) async {
-        guard let text = words(environment) else { return }
+        let texts = turns(environment)
+        guard !texts.isEmpty else { return }
         let run = environment[runVariable] ?? ""
+        let icloud = await iCloud()
+        say("icloud: \(icloud)")
+        // An account that does not answer is the run's answer: no turn is sent over it.
+        guard icloud == "answered" else {
+            say("done")
+            return
+        }
         say("model: \(ClaudeModel.effective(harness.model).rawValue) (setting: \(harness.model.rawValue))")
+        // Nothing reaches the guest or the harness before this device is primary: the harness's
+        // first pass claims the lease with an instance of its own, which a takeover still waiting
+        // on the holder would then take for this device's and claim over again.
+        guard await primary(role) else {
+            say("done")
+            return
+        }
         if let guest = harness.guest {
             var said = ""
             while true {
@@ -361,39 +543,143 @@ extension DebugRun {
         harness.onGuest = { activity in
             chat?(activity)
             switch activity {
-            case .began(let pid, let answering):
+            case .began(let pid, let answering, let heard):
                 pose = mascot.state.activity
-                say("mascot: turn began for \(refs(answering)), process \(pid.map(String.init) ?? "none"), \(pose.rawValue)")
+                say("mascot: turn began for \(refs(answering, heard: heard)), process \(pid.map(String.init) ?? "none"), \(pose.rawValue)")
             case .update:
                 if mascot.state.activity != pose {
                     pose = mascot.state.activity
                     say("mascot: \(pose.rawValue)")
                 }
-            case .gone(let answering):
+            case .gone(let answering, let heard):
                 pose = mascot.state.activity
-                say("mascot: turn gone for \(refs(answering)), \(pose.rawValue)")
+                say("mascot: turn gone for \(refs(answering, heard: heard)), \(pose.rawValue)")
             }
         }
         defer { harness.onGuest = chat }
-        say("sending: \(text)")
-        let nonce = harness.willSend(text)
-        await harness.retry()
-        await harness.refresh()
-        if let error = harness.error {
-            say("error: \(error)")
+        for text in texts {
+            let nonce = harness.willSend(text)
+            say("sending under \(nonce) in run \(run): \(text)")
+            await harness.retry()
+            await harness.refresh()
+            if let error = harness.error {
+                say("error: \(error)")
+            }
+            let answered = answer(to: nonce, in: harness.turns)
+            var by: (session: String?, pid: Int32?)?
+            if case .answered(_, let reply) = answered { by = await harness.guest?.provenance(of: reply.nonce) }
+            say(line(for: answered, nonce: nonce, run: run, by: by))
         }
-        let answered = answer(to: nonce, in: harness.turns)
-        var by: (session: String?, pid: Int32?)?
-        if case .answered(_, let reply) = answered { by = await harness.guest?.provenance(of: reply.nonce) }
-        say(line(for: answered, nonce: nonce, run: run, by: by))
         say("turns in the log: \(harness.turns.count)")
+        say("records: \(await AppRecords.recordsWhere())")
         say("done")
     }
 
+    /// How long `iCloud()` waits for CloudKit to answer.
+    static let iCloudBound: Duration = .seconds(30)
+
+    /// Whether this device's iCloud account answers CloudKit, asked before the turn and apart
+    /// from the harness's own reads, so a run on a simulator with no account, or one whose
+    /// sign-in has lapsed, says so in one line rather than waiting at "Reaching iCloud…".
+    /// `answered` is the account available and the private database answering a read of the
+    /// zone (a zone not made yet is an answer); `no account`; `account <status>` for any other
+    /// status; `refused (CKError <code>)`; or `no answer within <n> s`, which is a lapsed sign-in:
+    /// its CloudKit requests wait on a password prompt in Settings nobody answers (#83).
+    static func iCloud() async -> String {
+        let container = CKContainer(identifier: TopoCloudKit.containerIdentifier)
+        let seconds = iCloudBound.components.seconds
+        // A race the bound wins without waiting for the probe: a lapsed account's request may
+        // never return, and a task group would wait for it before giving its answer.
+        return await withCheckedContinuation { continuation in
+            let pending = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: continuation)
+            let answer: @Sendable (String) -> Void = { line in
+                pending.withLock { waiting in
+                    waiting?.resume(returning: line)
+                    waiting = nil
+                }
+            }
+            Task {
+                try? await Task.sleep(for: iCloudBound)
+                answer("no answer within \(seconds) s")
+            }
+            Task {
+                do {
+                    switch try await container.accountStatus() {
+                    case .available: break
+                    case .noAccount: return answer("no account")
+                    case .restricted: return answer("account restricted")
+                    case .temporarilyUnavailable: return answer("account temporarily unavailable")
+                    case .couldNotDetermine: return answer("account could not be determined")
+                    @unknown default: return answer("account unknown")
+                    }
+                    _ = try await container.privateCloudDatabase.recordZone(for: TopoCloudKit.zoneID)
+                    answer("answered")
+                } catch let error as CKError where error.code == .zoneNotFound {
+                    answer("answered")
+                } catch let error as CKError {
+                    answer("refused (CKError \(error.code.rawValue))")
+                } catch {
+                    let ns = error as NSError
+                    answer("refused (\(ns.domain) \(ns.code))")
+                }
+            }
+        }
+    }
+
+    /// Set when a sending launch found itself a viewer and the takeover was refused (`takePrimary`).
+    @MainActor static var takeRefused = false
+    /// Set once a sending launch has asked for primary, so a viewer's screen shown again later in
+    /// the process (a demotion) does not take it a second time.
+    @MainActor static var takeTried = false
+
+    /// Waits until the role is primary, whether it was or `takePrimary` took it: true then, and
+    /// false once the takeover was refused or the wait is cancelled. A device still deciding, or a
+    /// viewer whose takeover is under way, is waited on; a device still deciding says so once, so
+    /// a run that times out there names where it stood.
+    @MainActor
+    static func primary(_ role: RoleSelector, poll: Duration = .milliseconds(200)) async -> Bool {
+        var said = false
+        while true {
+            if role.role == .primary { return true }
+            if takeRefused || Task.isCancelled { return false }
+            if role.role == nil, !said {
+                said = true
+                say("role: waiting for the role to be decided\(role.trouble.map { ": \($0)" } ?? "")")
+            }
+            try? await Task.sleep(for: poll)
+        }
+    }
+
+    /// A launch that sends (`TOPO_DEBUG_SEND`) on a device that is a viewer takes primary first,
+    /// through the viewer's own control (`RoleSelector.takePrimary`), and the harness keeps the
+    /// lease that made the claim, as the control's does. A simulator signed into a shared Apple ID
+    /// finds the lease of whichever device ran last, so without it every send would be a viewer's,
+    /// whose arrival signs it out. True when primary was taken, and then the viewer's arrival does
+    /// not run; false, with nothing written, for any launch that does not send or a device that
+    /// is not a viewer. A takeover refused, a live holder kept primary, is an `error:` line and
+    /// ends the send (`takeRefused`).
+    @MainActor
+    static func takePrimary(_ selector: RoleSelector, adopt: (PrimaryLease) -> Void,
+                            environment: [String: String] = ProcessInfo.processInfo.environment) async -> Bool {
+        guard !turns(environment).isEmpty, selector.role == .viewer, !takeTried else { return false }
+        takeTried = true
+        say("role: viewer; taking primary as the viewer's control does")
+        guard let lease = await selector.takePrimary() else {
+            takeRefused = true
+            say("error: role: still a viewer: \(selector.trouble ?? "the takeover did not land")")
+            return false
+        }
+        adopt(lease)
+        say("role: primary, taken over")
+        return true
+    }
+
     /// The turns a guest turn answers as the mascot's lines name them, joined by `+`: the refs
-    /// the reply line names its turn by, so the script ties the two.
-    static func refs(_ answering: [TurnRef]) -> String {
-        answering.isEmpty ? "none" : answering.map(\.description).joined(separator: "+")
+    /// the reply line names its turn by, so the script ties the two. Words given ahead of their
+    /// save answer no ref yet and are named `heard:<nonce>`, the nonce the sending line names.
+    static func refs(_ answering: [TurnRef], heard: String? = nil) -> String {
+        if !answering.isEmpty { return answering.map(\.description).joined(separator: "+") }
+        return heard.map { "heard:\($0)" } ?? "none"
     }
 
     static let runVariable = "TOPO_DEBUG_RUN"
@@ -444,9 +730,10 @@ extension DebugRun {
     /// how a test has something heard without a recogniser. `TOPO_DEBUG_EAR=loading` is one
     /// whose load never finishes, so every press is refused with the ear's reason, however fast
     /// the real models would have downloaded. `TOPO_DEBUG_EAR=` an
-    /// absolute directory holding `parakeet-tdt-0.6b-v2` and `parakeet-ctc-110m-coreml` is the
-    /// real ear, loaded from there instead of the app's own download, which is how the UI test
-    /// gets Parakeet resident in a simulator without the background download. Any other launch
+    /// absolute directory holding `parakeet-ultra` (scripts/ear-bundle.sh's) and
+    /// `parakeet-ctc-110m-coreml` is the real ear, Ultra and its spotter loaded from there in place
+    /// of the store and the app's own download, which is how the UI test gets Parakeet resident in
+    /// a simulator with no asset pack and without the background download. Any other launch
     /// gets the real ear, prepared as usual.
     @MainActor
     static func ear(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Ear {
@@ -454,31 +741,31 @@ extension DebugRun {
         if choice == "loading" {
             let ear = Ear(engine: StubEngine(loads: false))
             let nowhere = URL(fileURLWithPath: "/dev/null")
-            ear.load(parakeet: nowhere, ctc: nowhere)
+            ear.load(acoustic: nowhere)
             say("ear: loading, and never resident, so every press is refused")
             return ear
         }
         if choice == "stub" || choice.hasPrefix("stub:") {
             let ear = Ear(engine: StubEngine(hears: String(choice.dropFirst("stub:".count))))
             let nowhere = URL(fileURLWithPath: "/dev/null")
-            ear.load(parakeet: nowhere, ctc: nowhere)
+            ear.load(acoustic: nowhere)
             say("ear: a stub, resident without a model")
             return ear
         }
         let root = URL(fileURLWithPath: choice, isDirectory: true)
         let ear = Ear()
-        ear.load(parakeet: root.appendingPathComponent(ModelManifest.parakeet, isDirectory: true),
-                 ctc: root.appendingPathComponent(ModelManifest.ctc, isDirectory: true))
-        say("ear: Parakeet from \(root.path)")
+        ear.load(acoustic: root.appendingPathComponent(BundleStore.earName, isDirectory: true), model: .ultra,
+                 spotter: root.appendingPathComponent(ModelManifest.ctc, isDirectory: true))
+        say("ear: Parakeet Ultra from \(root.path)")
         return ear
     }
 
     /// The voice a debug build starts with. `TOPO_DEBUG_VOICE=loading` is one that never becomes
-    /// resident, so no reply is read aloud however much of Pocket is on the phone.
-    /// `TOPO_DEBUG_VOICE=` an absolute directory holding the pack under
-    /// `Models/pocket-tts/v2.1/english` is the real voice, loaded from there instead of the
-    /// app's own download, which is how a lane gets Pocket resident in a simulator without the
-    /// background download. Any other launch gets the real voice, prepared as usual.
+    /// resident, so no reply is read aloud however much of the voice is on the phone.
+    /// `TOPO_DEBUG_VOICE=` an absolute directory holding the bundle (`phonon-40m-en`, as
+    /// scripts/phonon-bundles.sh fetches it) is the real voice, copied into the store from there
+    /// as from any source, which is how a lane gets the voice resident in a simulator with no
+    /// asset pack. Any other launch gets the real voice, prepared as usual.
     @MainActor
     static func voice(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Voice {
         guard let choice = environment[voiceVariable], !choice.isEmpty else { return Voice() }
@@ -486,10 +773,10 @@ extension DebugRun {
             say("voice: loading, and never resident")
             return Voice.stalledVoice()
         }
-        let base = URL(fileURLWithPath: choice, isDirectory: true)
-        let voice = Voice()
-        voice.load(base: base)
-        say("voice: Pocket from \(base.path)")
+        let folder = URL(fileURLWithPath: choice, isDirectory: true)
+        let voice = Voice(source: FolderSource(folder: folder))
+        voice.prepare()
+        say("voice: Phonon from \(folder.path)")
         return voice
     }
 
@@ -503,7 +790,7 @@ extension DebugRun {
         /// The error line on the chat screen, if any.
         var error: String?
         var speaker: Speaker.Report
-        /// The voice's state, so a lane waits for Pocket to be resident rather than sending a
+        /// The voice's state, so a lane waits for the voice to be resident rather than sending a
         /// question the speaker would have nothing to read it with.
         var voice: String
         /// Where Topo stands over the chat, and whether he is hidden; nil before he has been placed.
@@ -524,8 +811,12 @@ extension DebugRun {
         /// How much of a pane the composer's pane is drawn as (`PanePresence`).
         var presence: Double?
         /// Where the transcript's content ends, measured down from its own top edge, which a
-        /// scroll moves (iOS 18; nil before it is measured).
+        /// scroll moves (nil before it is measured).
         var contentBottom: Double?
+        /// How many times the transcript's scroll geometry has crossed the line the way back to the
+        /// newest turn is offered at (`JumpToLatest`): once each way, however many frames a scroll
+        /// took.
+        var jumpCrossings = 0
         /// The addresses a tap on a reply's link asked to be opened, in order, over a fixture
         /// transcript (`TOPO_DEBUG_TRANSCRIPT`), where they are recorded and not opened.
         var opened: [String] = []
@@ -559,7 +850,7 @@ extension DebugRun {
                            facing: MascotFacing = .left, clearance: CGFloat? = nil,
                            placed: Look.Mascot? = nil, overridePlacement: Look.Mascot.Placement? = nil,
                            overridePin: CGPoint? = nil, presence: Double? = nil,
-                           contentBottom: CGFloat? = nil, opened: [URL] = [],
+                           contentBottom: CGFloat? = nil, jumpCrossings: Int = 0, opened: [URL] = [],
                            guestHome: Bool = false, model: ClaudeModel? = nil) -> String {
         var report = ChatReport(spoken: spoken, error: error, speaker: speaker, voice: "\(voice)", mascot: mascot,
                                 facing: facing.rawValue, clearance: clearance.map(Double.init))
@@ -570,6 +861,7 @@ extension DebugRun {
         report.overridePin = overridePin.map(point)
         report.presence = presence
         report.contentBottom = contentBottom.map(Double.init)
+        report.jumpCrossings = jumpCrossings
         report.opened = opened.map(\.absoluteString)
         report.guestHome = guestHome
         report.model = model?.rawValue
@@ -600,11 +892,11 @@ extension DebugRun {
         var loads = true
         /// What it hears in any audio at all; nothing by default.
         var hears = ""
-        func load(parakeet: URL, ctc: URL, onProgress: @escaping @Sendable (String) -> Void) async throws {
+        func load(acoustic: URL, model: EarModel, onProgress: @escaping @Sendable (String) -> Void) async throws {
             guard !loads else { return }
             while true { try await Task.sleep(for: .seconds(3600)) }
         }
-        func rebuild(terms: [String], version: Int) async throws {}
+        func rebuild(terms: [String], match: NameMatch, version: Int) async throws {}
         func transcribe(_ samples: [Float], boosted: Bool) async throws -> String { samples.isEmpty ? "" : hears }
     }
 }

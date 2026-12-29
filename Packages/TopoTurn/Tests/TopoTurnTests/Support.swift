@@ -30,6 +30,16 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
 
     func owed() async -> OwedReply? { owes }
 
+    /// Runs while the brain prepares for the turns it is about to be asked (`prepare`), which it records.
+    var duringPrepare: (@Sendable () async -> Void)?
+    private var _prepared: [[TurnRef]] = []
+    var prepared: [[TurnRef]] { lock.withLock { _prepared } }
+
+    func prepare(_ answering: [Turn], context: [Turn]) async {
+        lock.withLock { _prepared.append(answering.map(\.ref)) }
+        await duringPrepare?()
+    }
+
     /// Whether this brain takes words ahead of their turn. Off, it is a brain that only answers.
     var hears = false
     private var _heard: [(words: String, nonce: String, context: [Turn]?)] = []
@@ -42,6 +52,10 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
         lock.withLock { if !_heard.contains(where: { $0.nonce == nonce }) { _heard.append((words, nonce, context)) } }
         return true
     }
+
+    /// Words `began` answers for besides those heard: a launch before this one gave them.
+    var begun: Set<String> = []
+    func began(nonce: String) async -> Bool { lock.withLock { begun.contains(nonce) || _heard.contains { $0.nonce == nonce } } }
 
     func bind(nonce: String, person: Turn, reply: String) async {
         lock.withLock { _bound.append((nonce, person, reply)) }
@@ -69,26 +83,26 @@ struct AlwaysConfirms: LeaseProbe {
 }
 
 /// Records what reaches the store: the IDs of each fetch and the types of each saved batch.
-final class RecordingDatabase: RecordDatabase, @unchecked Sendable {
+final class RecordingDatabase: ForwardingDatabase, @unchecked Sendable {
     let inner: InMemoryRecordDatabase
+    var base: any RecordDatabase { inner }
     private let lock = NSLock()
     private var _fetched: [[RecordID]] = []
     private var _saved: [[String]] = []
     init(inner: InMemoryRecordDatabase) { self.inner = inner }
     var leaseFetches: Int { lock.withLock { _fetched.count { $0.contains(Lease.recordID) } } }
+    var fetched: [[RecordID]] { lock.withLock { _fetched } }
     var saved: [[String]] { lock.withLock { _saved } }
     func reset() { lock.withLock { _fetched = []; _saved = [] } }
-    func save(_ records: [Record]) async throws -> [Record] {
-        let out = try await inner.save(records)
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        let out = try await base.save(records)
         lock.withLock { _saved.append(records.map(\.type)) }
         return out
     }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] {
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
         lock.withLock { _fetched.append(ids) }
-        return try await inner.fetch(ids)
+        return try await base.fetch(ids)
     }
-    func records(ofType type: String) async throws -> [Record] { try await inner.records(ofType: type) }
-    func query(_ query: RecordQuery) async throws -> [Record] { try await inner.query(query) }
 }
 
 /// Time a test moves by hand: the lease's wall clock and its monotonic one together.
@@ -114,13 +128,43 @@ func makeRunner(database: any RecordDatabase, device: String = "phone", brain: S
     } else {
         PrimaryLease(database: database, device: id, endpoint: nil, probe: probe, sleep: sleep)
     }
-    return (TurnRunner(log: log, writer: writer, lease: lease, brain: brain, standing: standing), lease)
+    return (TurnRunner(log: log, writer: writer, lease: lease, brain: brain, standing: standing,
+                       now: clock?.uptime ?? PrimaryLease.continuousUptime), lease)
+}
+
+/// A store whose change feed is behind on the turns a test names, as the zone's feed is just
+/// after a save; a fetch by ID finds them.
+final class FeedBehind: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let lock = NSLock()
+    private var hidden: Set<RecordID> = []
+    /// Runs before each fetch by ID.
+    var beforeFetch: (@Sendable () async -> Void)?
+    init(_ inner: any RecordDatabase) { base = inner }
+    func hide(_ ref: TurnRef) { _ = lock.withLock { hidden.insert(Turn.recordID(for: ref)) } }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        let all = try await base.records(ofType: type)
+        let hidden = lock.withLock { self.hidden }
+        return all.filter { !hidden.contains($0.id) }
+    }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+        await beforeFetch?()
+        return try await base.fetch(ids)
+    }
+    private var _leaseWrites = 0
+    /// Writes of the lease alone that the store answered: the renewals and claims of the lease.
+    var leaseWrites: Int { lock.withLock { _leaseWrites } }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        let saved = try await base.save(records)
+        if records.map(\.id) == [Lease.recordID] { lock.withLock { _leaseWrites += 1 } }
+        return saved
+    }
 }
 
 /// A database that can be taken away: while `away`, every call fails `unavailable` and nothing
 /// reaches the store, which is CloudKit unreachable.
-final class Outage: RecordDatabase, @unchecked Sendable {
-    private let base: any RecordDatabase
+final class Outage: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
     private let lock = NSLock()
     private var _away = false
     var away: Bool {
@@ -130,38 +174,65 @@ final class Outage: RecordDatabase, @unchecked Sendable {
 
     init(_ base: any RecordDatabase) { self.base = base }
 
+    /// Fetches by ID still to fail, one each, with iCloud otherwise there.
+    private var _failing = 0
+    var failingFetches: Int {
+        get { lock.withLock { _failing } }
+        set { lock.withLock { _failing = newValue } }
+    }
+    /// Runs before each save of the lease record alone: another writer's chance to win it.
+    var beforeLeaseSave: (@Sendable () async -> Void)? {
+        get { lock.withLock { _before } }
+        set { lock.withLock { _before = newValue } }
+    }
+    private var _before: (@Sendable () async -> Void)?
+
     private func reach() throws {
         if away { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
     }
 
-    func save(_ records: [Record]) async throws -> [Record] { try reach(); return try await base.save(records) }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { try reach(); return try await base.fetch(ids) }
-    func query(_ query: RecordQuery) async throws -> [Record] { try reach(); return try await base.query(query) }
-    func records(ofType type: String) async throws -> [Record] { try reach(); return try await base.records(ofType: type) }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        try reach()
+        if records.map(\.id) == [Lease.recordID] { await beforeLeaseSave?() }
+        return try await base.save(records)
+    }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+        try reach()
+        let fails = lock.withLock { () -> Bool in
+            guard _failing > 0 else { return false }
+            _failing -= 1
+            return true
+        }
+        if fails { throw RecordDatabaseError.unavailable(underlying: URLError(.timedOut)) }
+        return try await base.fetch(ids)
+    }
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] {
+        try reach(); return try await base.query(query)
+    }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        try reach(); return try await base.records(ofType: type)
+    }
 }
 
 /// A database whose next save waits, unsent, until the test lets it go.
-actor HeldSave: RecordDatabase {
-    private let inner: InMemoryRecordDatabase
+actor HeldSave: ForwardingDatabase {
+    let base: any RecordDatabase
     private var holdNext = false
     private var waiter: CheckedContinuation<Void, Never>?
-    init(_ inner: InMemoryRecordDatabase) { self.inner = inner }
+    init(_ inner: any RecordDatabase) { base = inner }
     func holdNextSave() { holdNext = true }
     var holding: Bool { waiter != nil }
     func release() {
         waiter?.resume()
         waiter = nil
     }
-    func save(_ records: [Record]) async throws -> [Record] {
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
         if holdNext {
             holdNext = false
             await withCheckedContinuation { waiter = $0 }
         }
-        return try await inner.save(records)
+        return try await base.save(records)
     }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { try await inner.fetch(ids) }
-    func query(_ query: RecordQuery) async throws -> [Record] { try await inner.query(query) }
-    func records(ofType type: String) async throws -> [Record] { try await inner.records(ofType: type) }
 }
 
 /// The marks one task made, in order (`Perf.observer`).
@@ -174,13 +245,13 @@ final class Marks: @unchecked Sendable {
 
 /// A database that fails one call on request as an unreachable CloudKit does: the next fetch of
 /// the lease, the next read of the log, or the next save, which does not reach the store.
-final class LosesALeaseFetch: RecordDatabase, @unchecked Sendable {
-    private let inner: InMemoryRecordDatabase
+final class LosesALeaseFetch: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
     private let lock = NSLock()
     private var lose = false, loseRead = false, loseSave = false
     /// Runs before each read of the log.
     var beforeRead: (@Sendable () async -> Void)?
-    init(_ inner: InMemoryRecordDatabase) { self.inner = inner }
+    init(_ inner: any RecordDatabase) { base = inner }
     func loseNextLeaseFetch() { lock.withLock { lose = true } }
     func loseNextRead() { lock.withLock { loseRead = true } }
     func loseNextSave() { lock.withLock { loseSave = true } }
@@ -189,19 +260,23 @@ final class LosesALeaseFetch: RecordDatabase, @unchecked Sendable {
         await beforeRead?()
         if lock.withLock({ () -> Bool in defer { loseRead = false }; return loseRead }) { throw away() }
     }
-    func save(_ records: [Record]) async throws -> [Record] {
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
         if lock.withLock({ () -> Bool in defer { loseSave = false }; return loseSave }) { throw away() }
-        return try await inner.save(records)
+        return try await base.save(records)
     }
-    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] {
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
         if ids.contains(Lease.recordID) {
             let lost = lock.withLock { () -> Bool in defer { lose = false }; return lose }
             if lost { throw RecordDatabaseError.unavailable(underlying: URLError(.notConnectedToInternet)) }
         }
-        return try await inner.fetch(ids)
+        return try await base.fetch(ids)
     }
-    func query(_ query: RecordQuery) async throws -> [Record] { try await read(); return try await inner.query(query) }
-    func records(ofType type: String) async throws -> [Record] { try await read(); return try await inner.records(ofType: type) }
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] {
+        try await read(); return try await base.query(query)
+    }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        try await read(); return try await base.records(ofType: type)
+    }
 }
 
 /// True once `condition` holds, asked a bounded number of times: a wait that fails instead of

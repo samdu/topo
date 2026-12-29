@@ -40,18 +40,90 @@ func startedService(_ tools: [any Tool], bound: Duration = ToolService.defaultBo
     return (service, port, logs)
 }
 
+/// A service over `tools`, started on the first port `ports` draws that is free, with its log captured.
+func startedServiceOnTestPort(_ tools: [any Tool], from ports: TestPorts = .shared) async throws -> (service: ToolService, port: UInt16, logs: LogLines) {
+    let start = { (port: NWEndpoint.Port) in
+        let logs = LogLines()
+        let service = try ToolService(tools: tools, log: { logs.add($0) })
+        await service.set(requestedPort: port)
+        let bound: UInt16
+        do { bound = try await service.start() } catch { await service.stop(); throw error }
+        // Asked for once: a later start or `relisten` picks a port of its own, as in the app.
+        await service.set(requestedPort: .any)
+        return (service, bound, logs)
+    }
+    return try await ports.first(start)
+}
+
+/// A port for a test that lets its listener go and then needs that port again: a squatter bound
+/// on it, or `relisten(on:)`. Every other listener and connection in the run is on a port the
+/// system picks from its ephemeral range (49152–65535, `net.inet.ip.portrange.first`), and a
+/// port it has just freed is one it can pick next, which hands a parallel test the port this one
+/// was about to take back. These are below that range, so nothing in the run is handed one, and
+/// each is given out once per run, from a random start so two runs at once seldom meet.
+final class TestPorts: @unchecked Sendable {
+    static let range: ClosedRange<UInt16> = 44000...47999
+    /// The suites' one allocator: every port a test binds through `first` comes out of it.
+    static let shared = TestPorts(offset: Int.random(in: 0..<range.count))
+
+    private let lock = NSLock()
+    private var handing: [UInt16]
+    private let parent: TestPorts?
+    private let offset: Int?
+    private var drawn = 0
+
+    /// The range from `offset`, each port once and none twice: draw n is the port `offset + n`
+    /// round the range, and the draw after the range's count of them is nil.
+    init(offset: Int) {
+        handing = []
+        parent = nil
+        self.offset = offset
+    }
+
+    /// `ports` in turn, then what `parent` draws; with no parent, nil once `ports` are spent.
+    /// A test hands only a port it drew from `shared` itself, so whatever this binds came out of
+    /// `shared` once.
+    init(handing ports: [UInt16], then parent: TestPorts? = nil) {
+        handing = ports
+        self.parent = parent
+        offset = nil
+    }
+
+    /// The next port, consumed whether or not it is bound: nil when there is none.
+    func draw() -> UInt16? {
+        let own = lock.withLock { () -> UInt16?? in
+            if !handing.isEmpty { return .some(handing.removeFirst()) }
+            guard let offset else { return .none }
+            guard drawn < Self.range.count else { return .some(nil) }
+            defer { drawn += 1 }
+            return .some(Self.range.lowerBound + UInt16((offset + drawn) % Self.range.count))
+        }
+        if let own { return own }
+        return parent?.draw()
+    }
+
+    /// `start` on the next port, and on the next after each one already held, every port tried
+    /// consumed so no later draw is handed it, a fallback's included; that refusal once there is
+    /// no port left to draw.
+    func first<T>(_ start: (NWEndpoint.Port) async throws -> T) async throws -> T {
+        while let port = draw() {
+            do { return try await start(NWEndpoint.Port(rawValue: port)!) } catch NWError.posix(.EADDRINUSE) {}
+        }
+        throw NWError.posix(.EADDRINUSE)
+    }
+}
+
 /// One raw request on a fresh connection, and the status and body that came back — or nil status
 /// when the connection closed with nothing said.
-func exchange(port: UInt16, _ head: String, body: Data = Data(), host: NWEndpoint.Host = "127.0.0.1")
+func exchange(port: UInt16, _ head: String, body: Data = Data())
     async throws -> (status: Int?, body: String) {
-    let connection = NWConnection(host: host, port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-    let inbound = Inbound(connection, limit: 1 << 20)
+    let current = Current()
     let watchdog = Task {
         try? await Task.sleep(for: .seconds(10))
-        if !Task.isCancelled { connection.cancel() }
+        if !Task.isCancelled { current.cancel() }
     }
-    defer { watchdog.cancel(); connection.cancel() }
-    inbound.start(queue: DispatchQueue(label: "test.tools.client"))
+    defer { watchdog.cancel(); current.cancel() }
+    let inbound = try await connect(port: port, current: current)
     var data = Data(head.utf8)
     data.append(body)
     try await inbound.send(data)
@@ -67,6 +139,69 @@ func exchange(port: UInt16, _ head: String, body: Data = Data(), host: NWEndpoin
     return (status, String(decoding: bodyData, as: UTF8.self))
 }
 
+/// A client connection to `127.0.0.1:port`, started, from a local port bound before the
+/// connect. Left to the connect, a connection whose pair with `port` is still held in TIME_WAIT
+/// by an earlier one — a listener handed a port number the run connected to before — is refused
+/// as in use, and every new connection to `port` is then given the same local port and refused
+/// the same way for the 30 s TIME_WAIT lasts, while Network waits for the network to change
+/// rather than failing (#474). Bound first, the local port is the system's next free one; one
+/// that still makes a held pair is refused the same way, and a new connection draws another
+/// (`restart()` would keep the port). Nothing is sent before it is ready, so the request is made
+/// once. A connection that waits for anything else throws what it waits on, as a send queued on
+/// it would have: a refusal is ECONNREFUSED at once, not the watchdog's cancel.
+private func connect(port: UInt16, current: Current) async throws -> Inbound {
+    for attempt in 1...50 {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: parameters)
+        guard current.set(connection) else { throw NWError.posix(.ECANCELED) }
+        let inbound = Inbound(connection, limit: 1 << 20)
+        inbound.start(queue: DispatchQueue(label: "test.tools.client"))
+        // Read rather than heard: the handler is Inbound's, and one put in front of it after the
+        // start misses a state reported before it was in place. A watchdog's cancel ends the wait.
+        var state = connection.state
+        while state == .setup || state == .preparing {
+            try await Task.sleep(for: .milliseconds(2))
+            state = connection.state
+        }
+        switch state {
+        case .waiting(.posix(.EADDRINUSE)) where attempt < 50:
+            connection.cancel()
+        case .waiting(let error):
+            connection.cancel()
+            throw error
+        case .cancelled:
+            throw NWError.posix(.ECANCELED)
+        default:
+            return inbound
+        }
+    }
+    throw NWError.posix(.EADDRINUSE)
+}
+
+/// The connection an exchange is on, so its watchdog cancels the one it is making now; once
+/// cancelled, none is made after, and the exchange throws.
+private final class Current: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connection: NWConnection?
+    private var cancelled = false
+
+    func set(_ next: NWConnection) -> Bool {
+        lock.withLock { () -> Bool in
+            guard !cancelled else { return false }
+            connection = next
+            return true
+        }
+    }
+
+    func cancel() {
+        lock.withLock { () -> NWConnection? in
+            cancelled = true
+            return connection
+        }?.cancel()
+    }
+}
+
 /// A well-formed call, with whatever headers are given in place of the usual ones.
 func call(port: UInt16, token: String, _ arguments: [String], extra: [String] = [],
           host: String? = nil, method: String = "POST", path: String = ToolService.path) -> (String, Data) {
@@ -76,81 +211,4 @@ func call(port: UInt16, token: String, _ arguments: [String], extra: [String] = 
     for line in extra { head += line + "\r\n" }
     head += "\r\n"
     return (head, body)
-}
-
-/// Whether something is listening on `127.0.0.1` at a port: a TCP connect, closed as soon as it
-/// is answered, bounded by `within`, run off the cooperative pool.
-enum LoopbackProbe {
-    static let patience: Duration = .seconds(1)
-
-    static func answers(port: UInt16, within: Duration = patience) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: connects(port: port, within: within))
-            }
-        }
-    }
-
-    static func connects(port: UInt16, within: Duration) -> Bool {
-        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard socket >= 0 else { return false }
-        defer { close(socket) }
-        var on: Int32 = 1
-        setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        _ = fcntl(socket, F_SETFL, fcntl(socket, F_GETFL) | O_NONBLOCK)
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        address.sin_addr.s_addr = in_addr_t(INADDR_LOOPBACK).bigEndian
-        let started = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(socket, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        if started == 0 { return true }
-        guard errno == EINPROGRESS else { return false }
-        var poll = pollfd(fd: socket, events: Int16(POLLOUT), revents: 0)
-        let milliseconds = Int32(within / .milliseconds(1))
-        guard Darwin.poll(&poll, 1, milliseconds) == 1 else { return false }
-        var error: Int32 = 0
-        var length = socklen_t(MemoryLayout<Int32>.size)
-        guard getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &length) == 0 else { return false }
-        return error == 0
-    }
-}
-
-/// Another listener on `127.0.0.1` at `port`, as a process that took a port iOS freed would be:
-/// it accepts and closes, and answers nothing. Ready when returned.
-func squat(_ port: UInt16) async throws -> NWListener {
-    let parameters = NWParameters.tcp
-    parameters.allowLocalEndpointReuse = true
-    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
-    let listener = try NWListener(using: parameters)
-    listener.newConnectionHandler = { $0.cancel() }
-    let once = SquatReady()
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-        once.continuation = continuation
-        listener.stateUpdateHandler = { state in
-            switch state {
-            case .ready: once.resume(nil)
-            case .failed(let error), .waiting(let error): once.resume(error)
-            default: break
-            }
-        }
-        listener.start(queue: DispatchQueue(label: "test.squat"))
-    }
-    return listener
-}
-
-final class SquatReady: @unchecked Sendable {
-    private let lock = NSLock()
-    var continuation: CheckedContinuation<Void, Error>?
-    func resume(_ error: Error?) {
-        let waiting = lock.withLock { () -> CheckedContinuation<Void, Error>? in
-            defer { continuation = nil }
-            return continuation
-        }
-        if let error { waiting?.resume(throwing: error) } else { waiting?.resume() }
-    }
 }

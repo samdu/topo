@@ -385,6 +385,63 @@ import TopoCoreTesting
         #expect(await db.current(Lease.recordID)?.changeTag == before)
     }
 
+    /// A heartbeat the loop sent before an abandon lands after it, as a CloudKit request in flight
+    /// does; `settled()` returns only once it has been answered, and the record it wrote expires
+    /// within one duration of the abandon, since it was built before it.
+    @Test func settledWaitsForAHeartbeatOutAtTheAbandon() async throws {
+        let gate = LandsOnRelease(db)
+        let ticker = Ticker()
+        let h = lease(hub, on: gate, ticker: ticker)
+        _ = try await h.acquire()
+        #expect(await eventually { await ticker.sleeping == 1 })
+        clock.advance(5)
+        gate.holdNextSave()
+        await ticker.tick()
+        #expect(await eventually { gate.holding })
+        let before = await db.current(Lease.recordID)?.changeTag
+        await h.abandon()
+        let abandonedAt = clock.now
+        let settled = Flag()
+        let settling = Task { await h.settled(); _ = settled.set() }
+        for _ in 0..<500 { await Task.yield() }
+        // Mutant: `settled()` that does not wait at the gate returns with the save still out.
+        #expect(!settled.isSet, "settled() returned with a heartbeat still out")
+        #expect(await db.current(Lease.recordID)?.changeTag == before)
+        clock.advance(3)
+        gate.release()
+        await settling.value
+        let landed = try #require(await db.current(Lease.recordID).flatMap(Lease.init(record:)))
+        #expect(await db.current(Lease.recordID)?.changeTag != before, "the heartbeat out at the abandon landed")
+        #expect(landed.expiresAt <= abandonedAt + LeaseTiming.standard.duration)
+        #expect(await h.held == nil)
+    }
+
+    /// A request that is never answered holds `settled()` no longer than the lease's patience and
+    /// a second, whatever the database under it does.
+    @Test func settledGivesUpAtItsBound() async throws {
+        let gate = LandsOnRelease(db)
+        let timing = LeaseTiming(duration: 3, heartbeat: 1)
+        let h = PrimaryLease(database: gate, device: hub, endpoint: "hub.local:1", probe: StubProbe.allDead,
+                             timing: timing, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        _ = try await h.acquire()
+        gate.holdNextSave()
+        let beat = Task { try? await h.heartbeat() }
+        #expect(await eventually { gate.holding })
+        await h.abandon()
+        let began = ContinuousClock.now
+        let settled = Flag()
+        Task { await h.settled(); _ = settled.set() }
+        // Mutant: `settled()` with no bound of its own waits for the request for ever.
+        while !settled.isSet, ContinuousClock.now - began < .seconds(timing.patience + 3) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let took = ContinuousClock.now - began
+        #expect(settled.isSet, "settled() outlived its bound")
+        #expect(took >= .seconds(timing.patience), "settled() returned with the save out: \(took)")
+        gate.release()
+        _ = await beat.value
+    }
+
     @Test func aBatchWhoseLeaseWasAbandonedWhileItsSaveWasOutLeavesNothingHeld() async throws {
         let slow = LateAnswers(db)
         let h = lease(hub, on: slow)
@@ -632,6 +689,23 @@ import TopoCoreTesting
         // A turn asked for after it claims as any other.
         clock.advance(11)
         guard case .primary = try await h.acquire() else { Issue.record("should claim"); return }
+    }
+
+    /// A claim asked for after an abandon, under a mark of `abandons` taken before it, is refused
+    /// with nothing read or written; one under a mark taken since claims as ever.
+    @Test func aClaimUnderAMarkFromBeforeAnAbandonIsRefused() async throws {
+        let p = lease(hub)
+        _ = try await p.acquire()
+        let mark = await p.abandons
+        await p.abandon()
+        let before = try #require(await db.current(Lease.recordID))
+        // Mutant: `since` not read (`let began = generation`).
+        #expect(try await p.acquire(since: mark) == .contended)
+        #expect(try await p.takeOver(since: mark) == .contended)
+        #expect(!(await p.isPrimary()))
+        #expect(try #require(await db.current(Lease.recordID)).changeTag == before.changeTag)
+        guard case .primary = try await p.takeOver(since: await p.abandons) else { Issue.record("a fresh mark claims"); return }
+        await p.abandon()
     }
 
     @Test func aLeaseAbandonedWhileATurnProbesTheHolderIsNotClaimed() async throws {
@@ -977,6 +1051,54 @@ import TopoCoreTesting
         _ = try await h.acquire()
         #expect(try await h.heartbeat(saving: [Record(type: "Note", id: RecordID("note/1"))]) != nil)
         #expect(asked.unbounded == 0, "a read or write of the lease went round the bound")
+    }
+
+    /// The bound the lease asks for fires by itself: a renewal held unanswered is given up at
+    /// `LeaseTiming.patience`, the request still out, and the next one goes through.
+    @Test func aRenewalHeldUnansweredIsGivenUpAtThePatience() async throws {
+        let held = HoldingDatabase(db)
+        let timing = LeaseTiming(duration: 3, heartbeat: 1)
+        let h = PrimaryLease(database: held, device: hub, endpoint: nil, probe: StubProbe.allDead,
+                             timing: timing, now: clock.read, monotonic: clock.uptime, sleep: Ticker().sleep)
+        #expect(held.bounds == [timing.patience])
+        _ = try await h.acquire()
+        held.holdNextSave()
+        // A lease that did not bound the request would wait on it for ever; this lets it go late,
+        // so that lease fails on the time it took rather than hangs.
+        let late = Task { try await Task.sleep(for: .seconds(timing.patience * 3)); held.release() }
+        defer { late.cancel() }
+        let began = ContinuousClock.now
+        await #expect(throws: RecordDatabaseError.self) { try await h.takeOver() }
+        let took = ContinuousClock.now - began
+        #expect(took >= .seconds(timing.patience), "given up before its bound: \(took)")
+        #expect(took < .seconds(timing.patience * 3), "not given up at its bound: \(took)")
+        #expect(held.holding, "the request is still out: only the lease gave it up")
+        held.release()
+        guard case .primary = try await h.takeOver() else { Issue.record("the renewal after the one given up did not go through"); return }
+    }
+
+    /// A wrapper between the lease and that store passes the bound on (`ForwardingDatabase`): the
+    /// held renewal is still given up at the patience, and the lease's reads went through the
+    /// wrapper's own hook rather than round it.
+    @Test func aRenewalHeldUnderAWrapperIsGivenUpAtThePatience() async throws {
+        let held = HoldingDatabase(db)
+        let counting = CountingFetchDatabase(inner: held)
+        let timing = LeaseTiming(duration: 3, heartbeat: 1)
+        let h = PrimaryLease(database: counting, device: hub, endpoint: nil, probe: StubProbe.allDead,
+                             timing: timing, now: clock.read, monotonic: clock.uptime, sleep: Ticker().sleep)
+        #expect(held.bounds == [timing.patience], "the wrapper did not pass the bound on")
+        _ = try await h.acquire()
+        #expect(counting.fetches > 0, "the lease's reads went round the wrapper")
+        held.holdNextSave()
+        let late = Task { try await Task.sleep(for: .seconds(timing.patience * 3)); held.release() }
+        defer { late.cancel() }
+        let began = ContinuousClock.now
+        await #expect(throws: RecordDatabaseError.self) { try await h.takeOver() }
+        let took = ContinuousClock.now - began
+        #expect(took >= .seconds(timing.patience), "given up before its bound: \(took)")
+        #expect(took < .seconds(timing.patience * 3), "not given up at its bound: \(took)")
+        #expect(held.holding, "the request is still out: only the lease gave it up")
+        held.release()
     }
 
     @Test func aRequestThatStallsAndIsGivenUpDoesNotCostAHealthyHolderTheLease() async throws {

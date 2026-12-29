@@ -68,8 +68,8 @@ final class TurnCell: UITableViewCell {
         whoLabel.text = turn.role == .assistant ? "TOPO" : "YOU"
         whoLabel.textColor = turn.role == .assistant ? Palette.accent : Palette.secondaryText
         whenLabel.text = when
-        bodyLabel.text = turn.text
-        accessibilityLabel = "\(turn.role == .assistant ? "Topo" : "You"), \(when). \(turn.text)"
+        bodyLabel.text = turn.words
+        accessibilityLabel = "\(turn.role == .assistant ? "Topo" : "You"), \(when). \(turn.words)"
         isAccessibilityElement = true
     }
 

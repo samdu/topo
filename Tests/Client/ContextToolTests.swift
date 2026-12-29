@@ -11,6 +11,7 @@ final class ContextToolTests: XCTestCase {
     private final class Phone: @unchecked Sendable {
         var facts = ContextTool.Facts(context: 142_000, window: 200_000, setting: .auto)
         var set: [Compaction.Setting] = []
+        var threads: [MessageThreads.Setting] = []
         var asked = 0
         var canCompact = true
     }
@@ -22,7 +23,79 @@ final class ContextToolTests: XCTestCase {
                         phone.asked += 1
                         phone.facts.compacting = true
                         return true
-                    })
+                    },
+                    setThreads: { phone.threads.append($0); phone.facts.threads = $0 })
+    }
+
+    /// The check is what the requests uploaded, not the setting: a launch whose name Claude Code
+    /// does not read shows on, with every request whole, which is how the mind tells a dead name.
+    func testThreadsShowsWhatTheRequestsUploadedBesideTheSetting() async {
+        let phone = Phone()
+        let now = Date(timeIntervalSince1970: 1_000)
+        phone.facts.now = now
+        phone.facts.sent = [
+            ThreadSampler.Note(at: now - 400, bytes: 21_000, tokens: 14_000, kind: .whole),
+            ThreadSampler.Note(at: now - 380, bytes: 2_600, tokens: 14_600, kind: .thread),
+            ThreadSampler.Note(at: now - 2, bytes: nil, tokens: 15_000, kind: .unknown),
+            ThreadSampler.Note(at: now - 1, bytes: 2_700, tokens: 15_100, kind: .thread),
+            ThreadSampler.Note(at: now, bytes: 8_400, tokens: 60_400, kind: .thread, shared: true),
+        ]
+        let shown = await tool(phone).run(["threads"])
+        XCTAssertEqual(shown.status, ToolReply.ok)
+        XCTAssertTrue(shown.text.hasPrefix("threads: on, asked for with CLAUDE_CODE_TETHER_LIVE=1"), shown.text)
+        XCTAssertTrue(shown.text.contains("up to an hour after the last request; no delete; not zero data retention"), shown.text)
+        // What else on sends, and to whom, so the mind can say it to its person.
+        XCTAssertTrue(shown.text.contains("also sent: \(MessageThreads.alsoSent)\noff: \(MessageThreads.whenOff)\n"), shown.text)
+        for named in ["Anthropic", "Datadog", "feature flags", "public MCP registry", "account and organisation ids", "session's id", "plan"] {
+            XCTAssertTrue(MessageThreads.alsoSent.contains(named), named)
+        }
+        XCTAssertTrue(MessageThreads.alsoSent.contains("start-up settings"), "on's start-up fetch is unsaid")
+        for named in ["profile", "claude.ai connectors", "whole conversation"] {
+            XCTAssertTrue(MessageThreads.whenOff.contains(named), named)
+        }
+        XCTAssertTrue(shown.text.contains("judged by their uploads (inferred, never read)"), shown.text)
+        XCTAssertTrue(shown.text.contains("  400 s ago  whole conversation  21 KB for 14000 tokens\n"), shown.text)
+        XCTAssertTrue(shown.text.contains("  380 s ago  small upload: on a thread  3 KB for 14600 tokens\n"), shown.text)
+        XCTAssertTrue(shown.text.contains("  2 s ago  can't tell  upload not told (no read to count it from"), shown.text)
+        XCTAssertTrue(shown.text.contains("  0 s ago  small upload: on a thread  at most 8 KB for 60400 tokens"), shown.text)
+        XCTAssertTrue(shown.text.hasSuffix("small uploads: 3 of 5; the newest: small upload: on a thread\n"), shown.text)
+
+        phone.facts.threads = MessageThreads.Setting(on: true, variable: "CLAUDE_CODE_THREADS_WRONG_NAME")
+        phone.facts.sent = [ThreadSampler.Note(at: now - 1, bytes: 16_100, tokens: 9_800, kind: .whole)]
+        let dead = await tool(phone).run(["threads"])
+        XCTAssertTrue(dead.text.hasPrefix("threads: on, asked for with CLAUDE_CODE_THREADS_WRONG_NAME=1 (renamed on this phone)"), dead.text)
+        XCTAssertTrue(dead.text.hasSuffix("small uploads: none of these; the newest: whole conversation\n"), dead.text)
+
+        phone.facts.sent = []
+        let none = await tool(phone).run(["threads"])
+        XCTAssertTrue(none.text.contains("requests: none seen since this app launched"), none.text)
+        XCTAssertEqual(phone.threads, [], "showing changed the setting")
+    }
+
+    func testThreadsAreTurnedOffAndOnAndRenamedWithinTheReadersShape() async {
+        let phone = Phone()
+        let off = await tool(phone).run(["threads", "off"])
+        XCTAssertEqual(off.status, ToolReply.ok)
+        XCTAssertTrue(off.text.hasPrefix("threads: off"), off.text)
+        XCTAssertTrue(off.text.contains("off: \(MessageThreads.whenOff)\non would send: \(MessageThreads.alsoSent)\n"), off.text)
+        XCTAssertTrue(off.text.contains("from this turn's end"), off.text)
+        let renamed = await tool(phone).run(["threads", "variable", "CLAUDE_CODE_MESSAGE_THREADS"])
+        XCTAssertEqual(renamed.status, ToolReply.ok)
+        _ = await tool(phone).run(["threads", "on"])
+        _ = await tool(phone).run(["threads", "variable", "default"])
+        XCTAssertEqual(phone.threads, [
+            MessageThreads.Setting(on: false, variable: "CLAUDE_CODE_TETHER_LIVE"),
+            MessageThreads.Setting(on: false, variable: "CLAUDE_CODE_MESSAGE_THREADS"),
+            MessageThreads.Setting(on: true, variable: "CLAUDE_CODE_MESSAGE_THREADS"),
+            MessageThreads.Setting(on: true, variable: "CLAUDE_CODE_TETHER_LIVE"),
+        ])
+        for arguments in [["threads", "variable", "CLAUDE_CODE_OAUTH_TOKEN"], ["threads", "variable", "ANTHROPIC_BASE_URL"],
+                          ["threads", "variable", "HOME"], ["threads", "variable"], ["threads", "variable", "A", "B"],
+                          ["threads", "maybe"], ["threads", "on", "now"]] {
+            let reply = await tool(phone).run(arguments)
+            XCTAssertEqual(reply.status, ToolReply.usage, "\(arguments)")
+        }
+        XCTAssertEqual(phone.threads.count, 4, "a refused name changed the setting")
     }
 
     func testItShowsTheContextTheWindowAndTheThresholdOnOneScale() async {
@@ -63,6 +136,10 @@ final class ContextToolTests: XCTestCase {
         XCTAssertEqual(bare.status, ToolReply.usage)
         let unknown = await tool(phone).run(["shrink"])
         XCTAssertEqual(unknown.status, ToolReply.usage)
+        // The help says threads send telemetry naming the account, and sends the mind to the whole of it.
+        for named in ["Anthropic and Datadog its telemetry", "naming the person's account", "topo context threads says whole", "with what off still sends"] {
+            XCTAssertTrue(unknown.text.contains(named), named)
+        }
         XCTAssertTrue(phone.set.isEmpty)
     }
 

@@ -20,21 +20,23 @@ final class ModelHousekeepingTests: XCTestCase {
     // MARK: The sweep
 
     /// The store laid out as the phone has it: Parakeet under its id, the spotter in FluidAudio's
-    /// own cache, and the voice at `Models/pocket-tts` while its id is `pocket-tts-coreml`. What
-    /// the voice's earlier pack left at the root of its home goes, and so does every directory
-    /// under `Models/` that is no model's home; the voice itself survives.
-    func testTheSweepKeepsTheVoiceWhoseHomeIsNotItsId() throws {
+    /// own cache, and the voice activity detector at `Models/silero-vad` while its id is
+    /// `silero-vad-coreml`. What is loose at the root of its home goes, and so does every
+    /// directory under `Models/` that is no model's home — the Pocket voice's `Models/pocket-tts`
+    /// a build before Phonon left included; the detector itself survives.
+    func testTheSweepKeepsTheDetectorWhoseHomeIsNotItsId() throws {
         let (store, manifest) = try realStore()
-        let pocket = try XCTUnwrap(manifest.model(ModelManifest.pocket))
-        let home = store.directory(for: pocket)
-        XCTAssertNotEqual(home.lastPathComponent, pocket.id, "the case this test exists for")
-        XCTAssertEqual(home.deletingLastPathComponent(), store.root, "the voice's home is under Models/")
+        let vad = try XCTUnwrap(manifest.model(ModelManifest.vad))
+        let home = store.directory(for: vad)
+        XCTAssertNotEqual(home.lastPathComponent, vad.id, "the case this test exists for")
+        XCTAssertEqual(home.deletingLastPathComponent(), store.root, "the detector's home is under Models/")
 
         let strays = [
             home.appendingPathComponent("model.safetensors"),
             home.appendingPathComponent("config.json"),
             home.appendingPathComponent("v2/english/old.mlmodelc/weights/weight.bin"),
-            store.root.appendingPathComponent("pocket-tts-coreml/v2.1/english/constants_bin/eponine.bin"),
+            store.root.appendingPathComponent("silero-vad-coreml/silero-vad.mlmodelc/weights/weight.bin"),
+            store.root.appendingPathComponent("pocket-tts/v2.1/english/constants_bin/marius.safetensors"),
             store.root.appendingPathComponent("kokoro/model.bin"),
             store.root.appendingPathComponent(".DS_Store"),
         ]
@@ -50,7 +52,8 @@ final class ModelHousekeepingTests: XCTestCase {
         }
         for stray in strays { XCTAssertFalse(exists(stray), "\(stray.path) is gone") }
         XCTAssertFalse(exists(home.appendingPathComponent("v2")), "an emptied orphan folder goes with its files")
-        XCTAssertFalse(exists(store.root.appendingPathComponent("pocket-tts-coreml")))
+        XCTAssertFalse(exists(store.root.appendingPathComponent("silero-vad-coreml")))
+        XCTAssertFalse(exists(store.root.appendingPathComponent("pocket-tts")), "the Pocket voice's pack goes")
         XCTAssertFalse(exists(store.root.appendingPathComponent("kokoro")))
         XCTAssertEqual(try Set(fm.contentsOfDirectory(atPath: store.root.path)),
                        [ModelManifest.parakeet, home.lastPathComponent], "only the two homes under Models/ remain")
@@ -80,7 +83,7 @@ final class ModelHousekeepingTests: XCTestCase {
         try write(fakefs.appendingPathComponent("meta.db"))
         try write(fakefs.appendingPathComponent("data/bin/busybox"))
 
-        let rootfs = try filled(store, id: ModelManifest.rootfs, files: ["alpine-minirootfs-3.22.6-aarch64.tar.gz": "tarball"])
+        let rootfs = try filled(store, id: ModelManifest.rootfs, files: ["alpine-minirootfs-3.25.1-aarch64.tar.gz": "tarball"])
         let tarball = store.location(of: rootfs.files[0], in: rootfs)
         store.sweep(ModelManifest(models: voices.models + [rootfs]))
         XCTAssertTrue(store.isPresent(rootfs), "the rootfs was swept")
@@ -108,7 +111,7 @@ final class ModelHousekeepingTests: XCTestCase {
         XCTAssertEqual(store.directory(for: pinned), store.root.appendingPathComponent(ModelManifest.claudeCode, isDirectory: true))
         XCTAssertTrue(store.owns(pinned), "Claude Code's home is Topo's, under Models/")
 
-        // The shipped entry's id and path, with a file of the test's own in place of 226 MB.
+        // The shipped entry's id and path, with a file of the test's own in place of the whole binary.
         let claude = try filled(store, id: pinned.id, files: [pinned.files[0].path: "a binary"])
         let binary = store.location(of: claude.files[0], in: claude)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
@@ -254,14 +257,14 @@ final class ModelHousekeepingTests: XCTestCase {
             }),
         ]
         for (name, breaking) in breaks {
-            // The voice, partially downloaded in its real home.
+            // The detector, partially downloaded in its real home.
             let (store, manifest) = try realStore()
-            let pocket = try XCTUnwrap(manifest.model(ModelManifest.pocket))
-            try breaking(store, pocket)
-            XCTAssertFalse(store.isPresent(pocket), name)
-            let home = store.directory(for: pocket)
+            let vad = try XCTUnwrap(manifest.model(ModelManifest.vad))
+            try breaking(store, vad)
+            XCTAssertFalse(store.isPresent(vad), name)
+            let home = store.directory(for: vad)
             let orphans = [home.appendingPathComponent("model.safetensors"),
-                           home.appendingPathComponent("v2.1/english/constants_bin/alba.bin")]
+                           home.appendingPathComponent("silero-vad.mlmodelc/stray.bin")]
             try orphans.forEach(write)
             // An entry under its id, the same way.
             let root = base.appendingPathComponent("\(UUID().uuidString)/Models", isDirectory: true)
@@ -277,11 +280,11 @@ final class ModelHousekeepingTests: XCTestCase {
                          plain.directory(for: model).appendingPathComponent("Encoder.mlmodelc/stray.bin")]
             try loose.forEach(write)
 
-            XCTAssertEqual(store.sweep(manifest), [], "\(name): nothing of the voice's is removed")
+            XCTAssertEqual(store.sweep(manifest), [], "\(name): nothing of the detector's is removed")
             XCTAssertEqual(plain.sweep(ModelManifest(models: [model])), [], "\(name): nothing is removed")
 
             for orphan in orphans + loose + [resume] { XCTAssertTrue(exists(orphan), "\(name): \(orphan.path) stays") }
-            for file in pocket.files.dropFirst() { XCTAssertTrue(exists(store.location(of: file, in: pocket)), "\(name): \(file.path)") }
+            for file in vad.files.dropFirst() { XCTAssertTrue(exists(store.location(of: file, in: vad)), "\(name): \(file.path)") }
         }
     }
 
@@ -306,26 +309,57 @@ final class ModelHousekeepingTests: XCTestCase {
         for file in ctc.files { XCTAssertTrue(exists(store.location(of: file, in: ctc)), file.path) }
     }
 
-    /// The bundled manifest, over the homes the phone's store has, resolves the voice to
-    /// `Models/pocket-tts`, a home Topo owns and one that is not named after its id.
-    func testTheBundledManifestResolvesTheVoiceToItsHome() throws {
+    /// The bundled manifest, over the homes the phone's store has, resolves the detector to
+    /// `Models/silero-vad`, a home Topo owns and one that is not named after its id.
+    func testTheBundledManifestResolvesTheDetectorToItsHome() throws {
         let manifest = try ModelManifest.bundled()
         let store = ModelStore(root: base.appendingPathComponent("Models"),
-                               homes: [ModelManifest.pocket: ModelStore.pocketHome(under: base)])
-        let pocket = try XCTUnwrap(manifest.model(ModelManifest.pocket))
-        XCTAssertEqual(store.directory(for: pocket).path, base.appendingPathComponent("Models/pocket-tts").path)
-        XCTAssertTrue(store.owns(pocket))
+                               homes: [ModelManifest.vad: ModelStore.vadHome(under: base)])
+        let vad = try XCTUnwrap(manifest.model(ModelManifest.vad))
+        XCTAssertEqual(store.directory(for: vad).path, base.appendingPathComponent("Models/silero-vad").path)
+        XCTAssertTrue(store.owns(vad))
     }
 
     // MARK: The compile cache
 
-    /// A first launch with nothing recorded clears; a relaunch on the same install does not; a
-    /// new install does; a removal that fails records nothing, so the next launch tries again.
-    /// Every sibling of the cache survives every case.
-    func testTheCompileCacheIsClearedOncePerInstall() throws {
+    /// With no clear asked for, nothing is removed on any launch: a new install keeps the cache
+    /// and is recorded once, and a relaunch of it does nothing.
+    func testTheCompileCacheIsKeptAcrossInstalls() throws {
         let caches = base.appendingPathComponent("Library/Caches", isDirectory: true)
         let cache = CompileCache.directory(caches: caches, bundleIdentifier: "zone.hexagon.topo")
         XCTAssertEqual(cache.path, caches.appendingPathComponent("zone.hexagon.topo/com.apple.e5rt.e5bundlecache").path)
+        let suite = "topo-compile-cache-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try write(cache.appendingPathComponent("A/bundle.e5"))
+        var removals = 0
+        let launch = CompileCache(directory: cache, defaults: defaults) { url in
+            removals += 1
+            try FileManager.default.removeItem(at: url)
+        }
+
+        XCTAssertEqual(launch.launch(install: "A"), .kept, "a first launch with nothing recorded keeps the cache")
+        XCTAssertEqual(defaults.string(forKey: CompileCache.recorded), "A")
+        XCTAssertEqual(launch.launch(install: "A"), .sameInstall, "a relaunch of the same install keeps it too")
+        XCTAssertEqual(launch.launch(install: "B"), .kept, "a new install keeps the cache")
+        XCTAssertEqual(defaults.string(forKey: CompileCache.recorded), "B")
+        XCTAssertTrue(exists(cache.appendingPathComponent("A/bundle.e5")), "nothing was removed")
+        XCTAssertEqual(removals, 0, "no removal was asked for")
+    }
+
+    /// Every launch that keeps the cache says so, so a log read after any relaunch has the line,
+    /// and the first launch of an install says it was the first.
+    func testEveryLaunchThatKeepsTheCacheSaysSo() {
+        XCTAssertEqual(CompileCache.kept(install: "A", new: true), "compile cache: kept for install A (new install)")
+        XCTAssertEqual(CompileCache.kept(install: "A", new: false), "compile cache: kept for install A")
+    }
+
+    /// A clear asked for removes the cache at the next launch, new install or not, and only the
+    /// cache; the request goes once the directory is gone or was never there; a removal that
+    /// fails leaves the request standing, so the launch after tries again.
+    func testACompileCacheClearAskedForRunsAtTheNextLaunch() throws {
+        let caches = base.appendingPathComponent("Library/Caches", isDirectory: true)
+        let cache = CompileCache.directory(caches: caches, bundleIdentifier: "zone.hexagon.topo")
         let siblings = [caches.appendingPathComponent("zone.hexagon.topo/Cache.db"),
                         caches.appendingPathComponent("zone.hexagon.topo/fsCachedData/ABCD"),
                         caches.appendingPathComponent("zone.hexagon.topo/com.apple.e5rt.e5bundlecache.old/x"),
@@ -336,36 +370,41 @@ final class ModelHousekeepingTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         func generation(_ name: String) throws { try write(cache.appendingPathComponent("\(name)/bundle.e5")) }
-        let clear = CompileCache(directory: cache, defaults: defaults)
+        let launch = CompileCache(directory: cache, defaults: defaults)
 
         try generation("16th")
         try generation("17th")
-        XCTAssertEqual(clear.clear(install: "A"), .cleared, "a first launch with no key recorded clears")
-        XCTAssertFalse(exists(cache))
-        XCTAssertEqual(defaults.string(forKey: CompileCache.recorded), "A")
-
-        try generation("A")
-        XCTAssertEqual(clear.clear(install: "A"), .sameInstall, "a relaunch of the same install clears nothing")
-        XCTAssertTrue(exists(cache.appendingPathComponent("A/bundle.e5")))
+        XCTAssertEqual(launch.launch(install: "A"), .kept)
+        defaults.set(true, forKey: CompileCache.requested)
 
         struct Refused: Error {}
         let failing = CompileCache(directory: cache, defaults: defaults) { _ in throw Refused() }
-        guard case .failed = failing.clear(install: "B") else { return XCTFail("a refused removal is a failure") }
-        XCTAssertEqual(defaults.string(forKey: CompileCache.recorded), "A", "a failed removal is not remembered as done")
+        guard case .failed = failing.launch(install: "A") else { return XCTFail("a refused removal is a failure") }
+        XCTAssertTrue(defaults.bool(forKey: CompileCache.requested), "a failed removal leaves the request standing")
         XCTAssertTrue(exists(cache))
 
-        XCTAssertEqual(clear.clear(install: "B"), .cleared, "the next launch tries again, and a new install clears")
+        XCTAssertEqual(launch.launch(install: "A"), .cleared, "the next launch, the same install, clears")
         XCTAssertFalse(exists(cache))
-        XCTAssertEqual(defaults.string(forKey: CompileCache.recorded), "B")
+        XCTAssertFalse(defaults.bool(forKey: CompileCache.requested), "the request goes once it is done")
 
-        XCTAssertEqual(clear.clear(install: "C"), .absent, "a new install with no cache records its key")
-        XCTAssertEqual(defaults.string(forKey: CompileCache.recorded), "C")
+        try generation("A")
+        XCTAssertEqual(launch.launch(install: "A"), .sameInstall, "with the request gone, nothing is removed")
+        XCTAssertTrue(exists(cache.appendingPathComponent("A/bundle.e5")))
+
+        defaults.set(true, forKey: CompileCache.requested)
+        XCTAssertEqual(launch.launch(install: "B"), .cleared, "a request is honoured on a new install too")
+        XCTAssertEqual(defaults.string(forKey: CompileCache.recorded), "B")
+        XCTAssertFalse(exists(cache))
+
+        defaults.set(true, forKey: CompileCache.requested)
+        XCTAssertEqual(launch.launch(install: "B"), .absent, "a request with no cache there is done")
+        XCTAssertFalse(defaults.bool(forKey: CompileCache.requested))
 
         for sibling in siblings { XCTAssertTrue(exists(sibling), "\(sibling.path) is not the compile cache") }
     }
 
     /// The cache's own folder under Caches a link to somewhere else: nothing behind it is
-    /// removed, and the key is not recorded, so a later launch looks again.
+    /// removed, and the request stands, so a later launch looks again.
     func testACacheReachedThroughALinkIsNotCleared() throws {
         let caches = base.appendingPathComponent("Library/Caches", isDirectory: true)
         let elsewhere = base.appendingPathComponent("elsewhere", isDirectory: true)
@@ -379,11 +418,12 @@ final class ModelHousekeepingTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let clear = CompileCache(directory: CompileCache.directory(caches: caches, bundleIdentifier: "zone.hexagon.topo"),
                                  defaults: defaults)
+        defaults.set(true, forKey: CompileCache.requested)
 
-        guard case .failed = clear.clear(install: "A") else { return XCTFail("a cache behind a link is refused") }
+        guard case .failed = clear.launch(install: "A") else { return XCTFail("a cache behind a link is refused") }
         XCTAssertTrue(exists(behind), "nothing behind the link is removed")
         XCTAssertTrue(exists(precious))
-        XCTAssertNil(defaults.string(forKey: CompileCache.recorded), "nothing is recorded")
+        XCTAssertTrue(defaults.bool(forKey: CompileCache.requested), "the request stands")
     }
 
     /// The key the app runs with is read off this image and this bundle, and is the same on
@@ -397,8 +437,8 @@ final class ModelHousekeepingTests: XCTestCase {
     }
 
     /// A byte-identical build installed over itself has the same UUID and a new bundle
-    /// container, and is a new install: it clears. The same UUID at the same path is a relaunch,
-    /// and does not.
+    /// container, and is a new install: it is logged as kept. The same UUID at the same path is a
+    /// relaunch, and is not.
     func testTheSameBuildInstalledAgainIsANewInstall() throws {
         let cache = base.appendingPathComponent("Library/Caches/zone.hexagon.topo/com.apple.e5rt.e5bundlecache")
         let suite = "topo-install-key-\(UUID().uuidString)"
@@ -410,14 +450,12 @@ final class ModelHousekeepingTests: XCTestCase {
         let second = URL(fileURLWithPath: "/containers/Bundle/Application/0B1C2D3E-4F50-6172-8394-A5B6C7D8E9F0/Topo.app")
 
         try write(cache.appendingPathComponent("first/bundle.e5"))
-        XCTAssertEqual(clear.clear(install: CompileCache.installKey(image: image, bundle: first)), .cleared)
-        try write(cache.appendingPathComponent("first/bundle.e5"))
-        XCTAssertEqual(clear.clear(install: CompileCache.installKey(image: image, bundle: first)), .sameInstall,
+        XCTAssertEqual(clear.launch(install: CompileCache.installKey(image: image, bundle: first)), .kept)
+        XCTAssertEqual(clear.launch(install: CompileCache.installKey(image: image, bundle: first)), .sameInstall,
                        "the same build at the same path is a relaunch")
-        XCTAssertTrue(exists(cache))
-        XCTAssertEqual(clear.clear(install: CompileCache.installKey(image: image, bundle: second)), .cleared,
+        XCTAssertEqual(clear.launch(install: CompileCache.installKey(image: image, bundle: second)), .kept,
                        "the same build in a new bundle container is a new install")
-        XCTAssertFalse(exists(cache))
+        XCTAssertTrue(exists(cache))
     }
 
     /// The launch clears before either the ear or the voice exists, since a debug build's start
@@ -436,14 +474,14 @@ final class ModelHousekeepingTests: XCTestCase {
     // MARK: Helpers
 
     /// A store with the phone's homes under `base` and a manifest of three entries, every one
-    /// present: Parakeet under its id, the spotter in a library's cache, the voice in the home
-    /// FluidAudio names for it.
+    /// present: Parakeet under its id, the spotter in a library's cache, the voice activity
+    /// detector in the home FluidAudio names for it.
     private func realStore() throws -> (ModelStore, ModelManifest) {
         let root = base.appendingPathComponent("\(UUID().uuidString)/Models", isDirectory: true)
         let support = root.deletingLastPathComponent()
         let store = ModelStore(root: root, homes: [
             ModelManifest.ctc: support.appendingPathComponent("FluidAudio/Models/\(ModelManifest.ctc)", isDirectory: true),
-            ModelManifest.pocket: ModelStore.pocketHome(under: support),
+            ModelManifest.vad: ModelStore.vadHome(under: support),
         ])
         let parakeet = try filled(store, id: ModelManifest.parakeet, files: [
             "Encoder.mlmodelc/model.mil": "encoder graph",
@@ -454,13 +492,12 @@ final class ModelHousekeepingTests: XCTestCase {
             "AudioEncoder.mlmodelc/weights/weight.bin": "ctc weights",
             "tokenizer.json": "tokenizer",
         ])
-        let pocket = try filled(store, id: ModelManifest.pocket, files: [
-            "v2.1/english/cond_step.mlmodelc/weights/weight.bin": "conditioner",
-            "v2.1/english/cond_step.mlmodelc/model.mil": "conditioner graph",
-            "v2.1/english/constants_bin/eponine.bin": "eponine",
-            "v2.1/english/tokenizer.model": "tokenizer",
+        let vad = try filled(store, id: ModelManifest.vad, files: [
+            "silero-vad.mlmodelc/weights/weight.bin": "detector weights",
+            "silero-vad.mlmodelc/model.mil": "detector graph",
+            "silero-vad.mlmodelc/metadata.json": "metadata",
         ])
-        return (store, ModelManifest(models: [parakeet, ctc, pocket]))
+        return (store, ModelManifest(models: [parakeet, ctc, vad]))
     }
 
     /// A manifest entry for `files`, admitted into `store` the way the downloader admits each.

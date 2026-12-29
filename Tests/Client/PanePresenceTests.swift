@@ -116,4 +116,47 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(KeyboardInset.isUp(bottom: .nan, resting: 34))
         XCTAssertFalse(KeyboardInset.isUp(bottom: 336, resting: .infinity))
     }
+    // MARK: The way back to the newest turn
+
+    /// A transcript 3000 points tall, 580 of it seen at once; at its end the bottom of what is
+    /// seen is the content's, 3000.
+    private func jump(_ seenBottom: CGFloat, content: CGFloat = 3000, screens: CGFloat = 1) -> Bool {
+        JumpToLatest.shown(content: content, seenBottom: seenBottom, seen: 580, screens: screens)
+    }
+
+    /// Scrolled to the top of a long transcript, the way back is offered.
+    func testFarAboveTheEndTheWayBackIsOffered() {
+        XCTAssertTrue(jump(580), "at the top, 2420 points above the end")
+        XCTAssertTrue(jump(2419), "a point more than a screen above the end")
+    }
+
+    /// At the end, pulled past it, and less than a screen above it, it is not.
+    func testAtTheEndTheWayBackIsNotOffered() {
+        XCTAssertFalse(jump(3000), "at the end")
+        XCTAssertFalse(jump(3080), "pulled past the end")
+        XCTAssertFalse(jump(2420), "exactly a screen above the end")
+        XCTAssertFalse(jump(2680), "less than a screen above the end")
+    }
+
+    /// A transcript that fits what is seen has no end to be away from, however far it is pulled
+    /// down from its top; nor does one a little taller, pulled down further than it is long.
+    func testATranscriptThatFitsNeverOffersIt() {
+        XCTAssertFalse(jump(580, content: 500, screens: 0.25), "resting")
+        XCTAssertFalse(jump(280, content: 500, screens: 0.25), "pulled 300 points down from its top")
+        XCTAssertFalse(jump(280, content: 600, screens: 0.25), "20 points taller than seen, pulled 300 down")
+    }
+
+    /// With Reduce Motion on, the way back neither fades nor scrolls in motion: both happen at once.
+    func testUnderReduceMotionTheWayBackMovesAtOnce() {
+        XCTAssertFalse(JumpToLatest.moves(reduceMotion: true))
+        XCTAssertTrue(JumpToLatest.moves(reduceMotion: false))
+    }
+
+    /// The look's line moves it, and a number that is not one offers nothing.
+    func testTheLooksScreensAreTheLineAndANonNumberOffersNothing() {
+        XCTAssertTrue(jump(2680, screens: 0.5), "320 points above the end, over half a screen")
+        XCTAssertFalse(jump(580, screens: 5), "2420 points above it, under five screens")
+        XCTAssertFalse(JumpToLatest.shown(content: .nan, seenBottom: 580, seen: 580, screens: 1))
+        XCTAssertFalse(JumpToLatest.shown(content: 3000, seenBottom: .infinity, seen: 580, screens: 1))
+    }
 }

@@ -30,6 +30,17 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
     }
 }
 
+/// A prompt that stays up until its gate finishes, then grants.
+private struct HeldPrompt: Authorizer {
+    let name = "Reminders"
+    let gate: AsyncStream<Void>
+    func access() async -> Access { .undetermined }
+    func request() async -> Bool {
+        for await _ in gate {}
+        return true
+    }
+}
+
 @Suite struct PermissionBrokerTests {
     @Test func grantedGoesAheadWithNoPrompt() async {
         let fake = FakeAuthorizer(.granted)
@@ -100,6 +111,63 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
         }
         #expect(fake.prompts == 1)
     }
+
+    /// A call back late from a prompt that has gone, with another up since (the first ended with
+    /// the permission still undetermined), leaves the second up for the calls after it to wait on.
+    @Test func aLateWaiterOnOnePromptLeavesTheNextOneUp() async {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let broker = PermissionBroker()
+        let first = Task { false }
+        let caller = Task { await broker.admit(HeldPrompt(gate: gate)) }
+        while await broker.asking["Reminders"] == nil { await Task.yield() }
+
+        await broker.answered(first, for: "Reminders")
+        #expect(await broker.asking["Reminders"] != nil, "a late waiter let go of a prompt it never waited on")
+
+        open.finish()
+        #expect(await caller.value == nil)
+        #expect(await broker.asking["Reminders"] == nil, "a prompt answered was kept")
+    }
+
+    /// A widget's tap in the background asks nothing: a permission never asked is kept by name,
+    /// the call answered as needing Topo in front, and the same call outside it asks as before.
+    @Test func undeterminedUnderUnaskedPromptsNothingAndSaysSo() async throws {
+        let fake = FakeAuthorizer(.undetermined, name: "Alarms")
+        let unasked = Unasked()
+        let broker = PermissionBroker()
+        let reply = try #require(await PermissionBroker.$unasked.withValue(unasked) { await broker.admit(fake) })
+        #expect(reply.status == ToolReply.denied)
+        #expect(reply.text.contains("asks only with Topo in front"))
+        #expect(unasked.names == ["Alarms"])
+        #expect(fake.prompts == 0)
+        // Granted or refused already, there is nothing to ask, and the box stays empty.
+        let granted = Unasked()
+        #expect(await PermissionBroker.$unasked.withValue(granted) { await broker.admit(FakeAuthorizer(.granted)) } == nil)
+        #expect(granted.isEmpty)
+        // In front, the same call asks.
+        #expect(await broker.admit(fake) == nil)
+        #expect(fake.prompts == 1)
+    }
+}
+
+@Suite struct MacPermissionTests {
+    @Test func theMacsRefusalsNameTheMacsOwnSettings() async {
+        let broker = PermissionBroker(mac: true)
+        for (authorizer, word) in [(FakeAuthorizer(.denied, name: "Calendars"), "System Settings, under Privacy & Security › Calendars › Topo Hub"),
+                                   (FakeAuthorizer(.undetermined, answer: false), "Privacy & Security › Reminders › Topo Hub"),
+                                   (FakeAuthorizer(.restricted), "restricted on this Mac")] {
+            let reply = await broker.admit(authorizer)
+            #expect(reply?.status == ToolReply.denied)
+            #expect(reply?.text.contains(word) == true)
+            #expect(reply?.text.contains("phone") == false)
+        }
+        #expect(await broker.admit(FakeAuthorizer(.granted)) == nil)
+    }
+
+    @Test func thePhonesRefusalIsUnchanged() async {
+        let reply = await PermissionBroker().admit(FakeAuthorizer(.denied))
+        #expect(reply?.text.contains("on this phone") == true)
+    }
 }
 
 @Suite struct ArgumentsTests {
@@ -126,6 +194,16 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
         let inline = try Arguments(["--notes=--done", "--list", "-5"], options: ["notes", "list"], flags: ["done"])
         #expect(inline.options == ["notes": "--done", "list": "-5"])
         #expect(inline.flags.isEmpty)
+    }
+
+    /// An option given more than once keeps every value in `values`, in order, and its last in
+    /// `options`.
+    @Test func repeatedOptionKeepsEveryValue() throws {
+        let parsed = try Arguments(["Start?", "--action", "ok:OK", "--action=no:Not now", "--at", "x"], options: ["action", "at"])
+        #expect(parsed.values["action"] == ["ok:OK", "no:Not now"])
+        #expect(parsed.options["action"] == "no:Not now")
+        #expect(parsed.values["at"] == ["x"])
+        #expect(parsed.words == ["Start?"])
     }
 
     /// Codex on #214: an option one form takes, given to another, is refused rather than ignored.

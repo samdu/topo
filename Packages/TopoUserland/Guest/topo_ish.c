@@ -368,10 +368,11 @@ int topo_ish_spawn(const char *path, const char *const *argv, const char *const 
         goto fail;
     }
     int pid = task->pid;
-    // A guest task's thread, and every thread it forks, inherits the mask of the thread that
-    // starts it — here a GCD worker, which blocks SIGUSR1. SIGUSR1 is how iSH interrupts a task
-    // parked in a host call (a nanosleep, a read), so with it blocked a signal, SIGKILL included,
-    // never reaches a task that is not running guest code. The task is started with it open.
+    // A guest task's thread inherits the mask of the thread that starts it — here a GCD worker,
+    // which blocks SIGUSR1. SIGUSR1 is how iSH interrupts a task parked in a host call (a
+    // nanosleep, a read), so with it blocked a signal, SIGKILL included, never reaches a task that
+    // is not running guest code. The kernel opens it as each task thread starts; the task is
+    // started with it open as well, so none is missed before that.
     sigset_t usr1, mask;
     sigemptyset(&usr1);
     sigaddset(&usr1, SIGUSR1);
@@ -497,6 +498,81 @@ int topo_ish_signal_session(int sid, int sig) {
     }
     unlock(&pids_lock);
     return live;
+}
+
+int topo_ish_unstopped(void) {
+    if (!booted)
+        return _ENODEV;
+    // A task is parked at a group stop when it waits on its group's stopped condition
+    // (`handle_interrupt`); one that has not reached that wait yet is still running guest code or
+    // inside a system call.
+    lock(&pids_lock);
+    int unstopped = 0;
+    for (int id = 2; id <= MAX_PID; id++) {
+        struct task *task = pid_get_task_zombie(id);
+        if (task == NULL || task->zombie || task->exiting)
+            continue;
+        lock(&task->waiting_cond_lock);
+        bool parked = task->waiting_cond == &task->group->stopped_cond;
+        unlock(&task->waiting_cond_lock);
+        if (!parked)
+            unstopped++;
+    }
+    unlock(&pids_lock);
+    return unstopped;
+}
+
+int topo_ish_continue_all(void) {
+    if (!booted)
+        return _ENODEV;
+    // As Linux does at a SIGCONT, a stop signal still pending is discarded first: iSH's own
+    // SIGCONT only ends the group stop, and a SIGSTOP queued while a task was already parked (each
+    // pass of a stop sends one again) would stop it once more at its next system call.
+    lock(&pids_lock);
+    int live = 0;
+    for (int id = 2; id <= MAX_PID; id++) {
+        struct task *task = pid_get_task_zombie(id);
+        if (task == NULL || task->zombie || task->exiting)
+            continue;
+        live++;
+        if (task->sighand != NULL) {
+            lock(&task->sighand->lock);
+            struct sigqueue *sigqueue, *tmp;
+            list_for_each_entry_safe(&task->queue, sigqueue, tmp, queue) {
+                int sig = sigqueue->info.sig;
+                if (sig == SIGSTOP_ || sig == SIGTSTP_ || sig == SIGTTIN_ || sig == SIGTTOU_) {
+                    list_remove(&sigqueue->queue);
+                    free(sigqueue);
+                }
+            }
+            sigset_del(&task->pending, SIGSTOP_);
+            sigset_del(&task->pending, SIGTSTP_);
+            sigset_del(&task->pending, SIGTTIN_);
+            sigset_del(&task->pending, SIGTTOU_);
+            unlock(&task->sighand->lock);
+        }
+        signal_task(task, SIGCONT_);
+    }
+    unlock(&pids_lock);
+    return live;
+}
+
+int topo_ish_parked(void) {
+    if (!booted)
+        return _ENODEV;
+    lock(&pids_lock);
+    int parked = 0;
+    for (int id = 2; id <= MAX_PID; id++) {
+        struct task *task = pid_get_task_zombie(id);
+        if (task == NULL || task->zombie || task->exiting)
+            continue;
+        lock(&task->waiting_cond_lock);
+        if (task->waiting_cond == &task->group->stopped_cond)
+            parked++;
+        unlock(&task->waiting_cond_lock);
+    }
+    unlock(&pids_lock);
+    return parked;
 }
 
 int topo_ish_running(const int *pids, int count) {

@@ -1,4 +1,5 @@
 import BackgroundTasks
+import os
 import TopoUserland
 import XCTest
 
@@ -7,24 +8,31 @@ import XCTest
 final class ContinuedTurnTests: XCTestCase {
     @MainActor
     func testATurnsRequestFailsRatherThanQueuesAndCarriesTheFixedWords() throws {
-        guard #available(iOS 26, *) else { throw XCTSkip("BGContinuedProcessingTaskRequest is iOS 26 on") }
         let identifier = "\(ContinuedTurns.prefix).\(UUID().uuidString)"
         let request = ContinuedTurns.request(identifier: identifier)
         XCTAssertEqual(request.identifier, identifier)
         XCTAssertEqual(request.strategy, .fail, "a turn's task is worth having now or not at all")
         XCTAssertEqual(request.title, "Topo")
-        XCTAssertEqual(request.subtitle, "Working on a reply", "the pill is drawn on the lock screen: fixed words, never the turn's")
+        XCTAssertEqual(request.subtitle, "Still working. Tap to keep it going", "the pill is drawn on the lock screen: fixed words, never the turn's")
+    }
+
+    /// At expiry, or the person's cancel, the pill says the turn is stopping before the way out runs.
+    @MainActor
+    func testAtExpiryThePillSaysTheTurnIsStoppingBeforeTheWayOutRuns() throws {
+        let seen = OSAllocatedUnfairLock(initialState: [String]())
+        let expire = ContinuedTurnTask.expiration(retitle: { title, subtitle in seen.withLock { $0.append("\(title) — \(subtitle)") } },
+                                                  then: { seen.withLock { $0.append("the way out") } })
+        expire()
+        XCTAssertEqual(seen.withLock { $0 }, ["Topo — Stopping. Open Topo to carry on", "the way out"])
     }
 
     func testTheIdentifierIsUnderTheWildcardThePlistPermits() throws {
-        guard #available(iOS 26, *) else { throw XCTSkip("BGContinuedProcessingTaskRequest is iOS 26 on") }
         let permitted = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])
         XCTAssertTrue(permitted.contains("\(ContinuedTurns.prefix).*"), "\(permitted)")
     }
 
     @MainActor
     func testEachTurnRegistersItsOwnIdentifierAndSubmitsThatOne() throws {
-        guard #available(iOS 26, *) else { throw XCTSkip("BGContinuedProcessingTaskRequest is iOS 26 on") }
         let seen = Seen()
         let scheduler = ContinuedTurns.Scheduler(
             register: { identifier, _ in seen.registered.append(identifier); return true },
@@ -54,7 +62,6 @@ final class ContinuedTurnTests: XCTestCase {
 
     @MainActor
     func testARefusedRegistrationSubmitsNothing() throws {
-        guard #available(iOS 26, *) else { throw XCTSkip("BGContinuedProcessingTaskRequest is iOS 26 on") }
         let seen = Seen()
         let scheduler = ContinuedTurns.Scheduler(
             register: { _, _ in false },
@@ -68,7 +75,6 @@ final class ContinuedTurnTests: XCTestCase {
 
     @MainActor
     func testARefusedSubmissionIsLoggedAsRefused() throws {
-        guard #available(iOS 26, *) else { throw XCTSkip("BGContinuedProcessingTaskRequest is iOS 26 on") }
         let seen = Seen()
         let scheduler = ContinuedTurns.Scheduler(
             register: { _, _ in true },

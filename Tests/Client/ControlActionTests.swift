@@ -4,29 +4,6 @@ import XCTest
 
 @testable import Topo
 
-/// A tool the test scripts: what it answers and how long it takes, counting every call.
-private final class CountingTool: Tool, @unchecked Sendable {
-    let name: String
-    let summary = "a tool the test counts"
-    let usage = "anything"
-    private let lock = NSLock()
-    private var _calls: [[String]] = []
-    var reply = ToolReply.ok("done\n")
-    var delay: Duration?
-    var calls: [[String]] { lock.withLock { _calls } }
-
-    init(_ name: String) { self.name = name }
-
-    func run(_ arguments: [String]) async -> ToolReply {
-        lock.withLock { _calls.append(arguments) }
-        if let delay {
-            try? await Task.sleep(for: delay)
-            if Task.isCancelled { return PhoneTool.late }
-        }
-        return reply
-    }
-}
-
 /// `home` answering each call in turn with its scripted delay and reply.
 private final class ScriptedTool: Tool, @unchecked Sendable {
     let name = "home"

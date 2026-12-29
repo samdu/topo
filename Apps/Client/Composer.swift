@@ -36,6 +36,10 @@ struct Composer: View {
     /// `VoiceInput`'s, and a press on Stop is a stop (`MicPress`); this passes the press on and
     /// nothing else.
     var micPressed: (Bool, MicState) -> Void = { _, _ in }
+    /// Called when the microphone's long press of `VoiceInput.tapLimit` fires with the thumb still
+    /// down, within the press's 60 points: the release that follows is a hold, and without this
+    /// call a tap. SwiftUI's word for which the press was (`MicPress.hold`).
+    var micHeld: () -> Void = {}
     /// What the UI test decodes after a press (`VoiceInput.Report` as JSON), read from the
     /// microphone's accessibility value in a debug build only.
     var micReport: String?
@@ -48,12 +52,21 @@ struct Composer: View {
     /// (`ComposerPlan.lines`), and the row is no taller than it whatever it holds. Nil where
     /// nothing measured it, which is the look's lines alone and a row as tall as what it holds.
     var room: CGFloat?
+    /// The way back to the newest turn, while the chat offers it (`JumpToLatest`): a mark at rest
+    /// beside the way to the keyboard, pressed to scroll the transcript to its end. Nil draws
+    /// nothing, and so does the row, which has no room for it.
+    var jump: (@MainActor () -> Void)?
     @Environment(\.look) private var look
+    @Environment(\.composerMenu) private var menu
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// How tall one line of the field's words is, measured off the line the row is laid out
     /// round: what turns the room into a number of lines.
     @State private var textLine: CGFloat?
     /// The field takes the keyboard while the keyboard is asked for, and lets it go with it.
     @FocusState private var writing: Bool
+    /// Whether the way back was given a slot, which a pane too narrow for it beside the way to the
+    /// keyboard does not give it: one cut to nothing is no element for VoiceOver either.
+    @State private var jumpPlaced = false
 
     /// What the microphone is doing, and which of the five the glass draws for it. The chat
     /// screen reads four facts off `VoiceInput` and one off `Speaker`, and this decides what they
@@ -140,6 +153,7 @@ struct Composer: View {
                 send.drawn(as: .send)
             } else {
                 keyboard.drawn(as: .keyboard)
+                jumpMark.drawn(as: .jump)
             }
         }
         // A row held to the room is cut at its own edges: a mark or a line of type taller than
@@ -156,6 +170,8 @@ struct Composer: View {
         .padding(.bottom, foot)
         .animation(.easeInOut(duration: look.composer.duration), value: mic.appearance)
         .animation(.easeInOut(duration: look.composer.presenceDuration), value: presence)
+        .animation(JumpToLatest.moves(reduceMotion: reduceMotion) ? .easeInOut(duration: look.composer.duration) : nil,
+                   value: jump != nil)
         .onAppear { writing = draft.typing }
         .onChange(of: draft.typing) { _, wanted in writing = wanted }
         // A turn on its way closes the field, which takes the keyboard with it. The keyboard is
@@ -189,15 +205,37 @@ struct Composer: View {
     /// itself has taken that colour.
     private var ink: Color { mic.open ? look.composer.flank.openInk : look.composer.flank.ink }
 
-    /// The control for everything else, which opens nothing yet: in both forms, beside the well.
+    /// The control for everything else: in both forms, beside the well. It opens the system's
+    /// menu of what the screen offers (`ComposerMenu`, from the environment), one item for each
+    /// action the screen handed in, each under the mark the look names for it; a screen that
+    /// hands in nothing (a canvas) has a control with nothing to open.
     private var more: some View {
-        Button {} label: {
+        Menu {
+            if let attach = menu.attachFile {
+                Button("Attach a file", systemImage: look.composer.flank.file, action: attach)
+            }
+            if let choose = menu.choosePhoto {
+                Button("Choose a photo", systemImage: look.composer.flank.photo, action: choose)
+            }
+            if let take = menu.takePhoto {
+                Button("Take a photo", systemImage: look.composer.flank.camera, action: take)
+            }
+            if let share = menu.shareScreen {
+                Button("Share your screen", systemImage: look.composer.flank.screen, action: share)
+            }
+            if let show = menu.showThings {
+                Button("Show Things", systemImage: ChatBar.thingsMark, action: show)
+            }
+        } label: {
             // Laid out in the slot the plan gives it and no larger, so a mark larger than its
             // slot is cut at the slot's edge and stands over nothing.
             Cut { Image(systemName: look.composer.flank.more).font(look.composer.flank.font) }
                 .clipped()
                 .contentShape(Rectangle())
         }
+        // In the order written, top to bottom, whichever way the menu opens.
+        .menuOrder(.fixed)
+        .menuIndicator(.hidden)
         .accessibilityIdentifier("composer-more")
         .accessibilityLabel("More")
         .etched(look.composer.flank, ink: ink)
@@ -328,9 +366,9 @@ struct Composer: View {
         .opacity(besideOpacity)
     }
 
-    /// The system's glass where there is any, a material of the same shape below it. The tint
-    /// is the same value at nothing while the microphone is shut, so what happens when it opens
-    /// is an animation of one value and not a swap of one view for another.
+    /// The surface the look names (`look.composer.surface`), in the tint. The tint is the same value
+    /// at nothing while the microphone is shut, so what happens when it opens is an animation of one
+    /// value and not a swap of one view for another.
     ///
     /// Its corners are the geometry's: the short pane is the resting one scaled, so its radius is
     /// the resting radius at the same share as the well.
@@ -344,15 +382,33 @@ struct Composer: View {
         let tint = look.composer.tint.opacity(mic.open ? look.composer.tintOpacity : 0)
         switch look.composer.surface {
         case .glass:
-            if #available(iOS 26, *) {
-                Color.clear.glassEffect(.regular.tint(tint), in: shape)
-            } else {
-                shape.fill(.ultraThinMaterial).overlay(shape.fill(tint))
-            }
+            Color.clear.glassEffect(.regular.tint(tint), in: shape)
         case .material:
             shape.fill(.regularMaterial).overlay(shape.fill(tint))
         case .flat:
             shape.fill(tint)
+        }
+    }
+
+    /// The way back to the newest turn, at rest, beside the way to the keyboard: a mark etched into
+    /// the glass as the flanks' are, in the slot the plan gives it, and only while the chat offers
+    /// it. It comes and goes on the pane's own curve, and at once where motion is reduced.
+    @ViewBuilder private var jumpMark: some View {
+        if let press = jump {
+            Button(action: press) {
+                // The press is the whole slot the plan gives it, not the glyph's own few points.
+                Cut { Image(systemName: look.composer.flank.jump).font(look.composer.flank.font) }
+                    .clipped()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Jump to the newest message")
+            .accessibilityIdentifier("composer-jump")
+            .accessibilityHidden(!jumpPlaced)
+            .etched(look.composer.flank, ink: ink)
+            .opacity(besideOpacity)
+            .onGeometryChange(for: Bool.self) { $0.size.width > 0 } action: { jumpPlaced = $0 }
+            .transition(.opacity)
         }
     }
 
@@ -396,6 +452,12 @@ struct Composer: View {
             .onLongPressGesture(minimumDuration: 0, maximumDistance: 60) {} onPressingChanged: { down in
                 micPressed(down, mic)
             }
+            // Beside the down and the up, the hold: a standard long press, whose firing before the
+            // release is the whole of what makes the release a hold.
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: VoiceInput.tapLimit, maximumDistance: 60)
+                    .onEnded { _ in micHeld() }
+            )
             // The UI suites look this button up by its label, which is `VoiceInput`'s state in
             // words, or Stop while Topo is speaking.
             .accessibilityLabel(mic.label)
@@ -410,7 +472,7 @@ struct Composer: View {
 
 /// What each view of the pane is, which is what `ComposerRow` places it by.
 enum ComposerPart: LayoutValueKey {
-    case well, more, field, line, send, keyboard
+    case well, more, field, line, send, keyboard, jump
     static let defaultValue: ComposerPart? = nil
 }
 
@@ -437,6 +499,8 @@ struct ComposerRow: Layout {
             part(wanted, of: subviews)?.sizeThatFits(ProposedViewSize(width: slot, height: slot)).height ?? 0
         }
         let flank = composer.flank.slot
+        // The way back is no part of either: it is held to the pane the others make, and its
+        // coming and going moves nothing else.
         let marks = max(mark(.more, flank), row ? mark(.send, draft.slot) : mark(.keyboard, flank))
         guard row else {
             return .resting(composer, geometry: geometry, width: width, marks: marks, line: size(.line).height,
@@ -469,6 +533,12 @@ struct ComposerRow: Layout {
                                          proposal: ProposedViewSize(width: plan.sendSlot, height: draft.slot))
         part(.keyboard, of: subviews)?.place(at: at(plan.keyboard), anchor: .center,
                                              proposal: ProposedViewSize(width: plan.sendSlot, height: composer.flank.slot))
+        // The way back has a slot only where the trailing flank holds it beside the way to the
+        // keyboard, no taller than the pane; elsewhere it is cut to nothing at that mark's middle.
+        part(.jump, of: subviews)?.place(at: at(plan.jump ?? plan.keyboard), anchor: .center,
+                                         proposal: plan.jump == nil ? .zero
+                                             : ProposedViewSize(width: composer.flank.slot,
+                                                                height: min(composer.flank.slot, plan.size.height)))
         part(.field, of: subviews)?.place(at: at(plan.field.origin), anchor: .topLeading,
                                           proposal: ProposedViewSize(plan.field.size))
         part(.line, of: subviews)?.place(at: at(plan.field.origin), anchor: .topLeading, proposal: .unspecified)
@@ -670,8 +740,13 @@ struct ComposerPlan: Equatable, Sendable {
     /// narrow for the well and both of them, what the row has left for each.
     var moreSlot: CGFloat
     var sendSlot: CGFloat
+    /// The middle of the way back to the newest turn: at rest, in the outer half of the trailing
+    /// flank, where the send would be, its slot clear of the way to the keyboard as drawn (the
+    /// wider of its slot and the marks) and inside the pane; nil where the flank does not hold
+    /// both, and in the row.
+    var jump: CGPoint?
 
-    /// `wide` is the wider of the two marks as drawn.
+    /// `wide` is the wider of the control and the way to the keyboard as drawn.
     static func resting(_ composer: Look.Composer, geometry: ComposerGeometry, width: CGFloat,
                         marks: CGFloat, line: CGFloat, wide: CGFloat = 0) -> ComposerPlan {
         let height = max(geometry.well, marks) + 2 * geometry.verticalInset
@@ -684,6 +759,11 @@ struct ComposerPlan: Equatable, Sendable {
         // half the mark where that is wider, so a spacing wider than the pane puts neither off it.
         let half = min(max(composer.flank.slot, wide.isFinite ? wide : 0, 0), max(width, 0) / 2) / 2
         let keyboard = CGPoint(x: min(width - inner + flank / 4, width - half), y: middle.y)
+        let slot = max(composer.flank.slot, 0)
+        let beside = max(slot, wide.isFinite ? wide : 0) / 2
+        let outerX = width - outer - flank / 4
+        let jump = outerX - keyboard.x >= beside + slot / 2 && outerX + slot / 2 <= width
+            ? CGPoint(x: outerX, y: middle.y) : nil
         return ComposerPlan(size: CGSize(width: width, height: height),
                             well: CGRect(x: middle.x - geometry.well / 2, y: middle.y - geometry.well / 2,
                                          width: geometry.well, height: geometry.well),
@@ -691,7 +771,7 @@ struct ComposerPlan: Equatable, Sendable {
                             field: CGRect(x: keyboard.x, y: middle.y - line / 2, width: 0, height: line),
                             send: CGPoint(x: width - outer - flank / 4, y: middle.y),
                             keyboard: keyboard,
-                            moreSlot: composer.flank.slot, sendSlot: composer.flank.slot)
+                            moreSlot: composer.flank.slot, sendSlot: composer.flank.slot, jump: jump)
     }
 
     /// `marks` is the taller of the two controls and `line` the field at one line; `written`
@@ -921,6 +1001,33 @@ extension Look.Shadow {
         var faded = self
         faded.color = color.opacity(share)
         return faded
+    }
+}
+
+/// What the control for everything else offers, handed to the composer through the environment:
+/// each an action or nil where the screen has none for it, so the menu lists what the screen can
+/// do and a canvas lists nothing. The chat fills it from `ComposerAttachments`.
+struct ComposerMenu {
+    /// The phone's file picker.
+    var attachFile: (@MainActor () -> Void)?
+    /// The photo library's picker.
+    var choosePhoto: (@MainActor () -> Void)?
+    /// The camera, where the phone has one.
+    var takePhoto: (@MainActor () -> Void)?
+    /// The way to share the screen with Topo: the sheet holding the system's broadcast button.
+    var shareScreen: (@MainActor () -> Void)?
+    /// The way to the Things, where they are not beside the chat.
+    var showThings: (@MainActor () -> Void)?
+}
+
+private struct ComposerMenuKey: EnvironmentKey {
+    static let defaultValue = ComposerMenu()
+}
+
+extension EnvironmentValues {
+    var composerMenu: ComposerMenu {
+        get { self[ComposerMenuKey.self] }
+        set { self[ComposerMenuKey.self] = newValue }
     }
 }
 

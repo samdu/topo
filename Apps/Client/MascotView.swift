@@ -9,7 +9,8 @@ import UIKit
 /// link, which runs exactly while `conditions.animates` does.
 ///
 /// Drawn on the main thread: the port measured 3.2–4.5 ms a frame there, live at 60 Hz on an
-/// iPhone 15 Pro (experiments `topo-mascot-swift`), and this draws half as often. A debug build
+/// iPhone 15 Pro (experiments `topo-mascot-swift`), and this draws at 24 a second, 12 once he has
+/// rested. A debug build
 /// prints what the frames here cost, every `reportEvery` of them, as `[topo-debug] mascot: …`.
 @MainActor
 final class MascotDriver {
@@ -164,9 +165,6 @@ final class MascotDriver {
 
     /// The facing in force, as the engine draws it now.
     var facingInForce: String { engine.facing }
-
-    /// The head in force, as the engine was last handed it: 1 the smallest.
-    var headInForce: Double { engine.state.level }
     #endif
 }
 
@@ -191,8 +189,27 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
     private let sprite = CALayer()
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
-    private var interval = 1.0 / 30
-    /// What he stands for, before the walk is put on him for a glide.
+    /// What a frame lasts while he swims, while he works, while he idles, and once he has rested
+    /// `restAfter` seconds (`Look.Mascot.swimInterval`, `workInterval`, `frameInterval`,
+    /// `restInterval`, `restAfter`).
+    private var swimInterval = Look.Mascot().swimInterval
+    private var workInterval = Look.Mascot().workInterval
+    private var interval = Look.Mascot().frameInterval
+    private var restInterval = Look.Mascot().restInterval
+    private var restAfter = Look.Mascot().restAfter
+    /// The clock's reading when his rest began — idle, not swimming, no finger on him — and nil
+    /// while he does anything. The clock stops with the link, so a rest goes on across his being
+    /// hidden and he is not woken to the look's rate by coming back.
+    private var restingSince: Double?
+    /// What a frame lasts now: `swimInterval` while he swims or rights himself after a swim, `workInterval` while he wears a pose
+    /// of a turn's, `restInterval` once he has rested `restAfter`, `interval` otherwise.
+    private(set) var cadence = Look.Mascot().frameInterval
+    /// Which way his picture is turned: his head leads where he swims.
+    private(set) var lean = MascotLean()
+    /// Where his arms trailed in his own picture as his last swim ended, from where they come in
+    /// to straight behind him (90°) while he rights himself after it.
+    private var lastTrail: Double?
+    /// What he stands for, before the swim is put on him.
     private var input = TopoInput()
     /// What decides whether he is drawn, as SwiftUI tells it: the roam says whether he stands anywhere.
     private var told = MascotDriver.Conditions()
@@ -253,7 +270,7 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
         sprite.minificationFilter = .nearest
         // The layer is moved every frame; an implicit animation would smear what is pixels.
         sprite.actions = ["position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "frame": NSNull(),
-                          "opacity": NSNull()]
+                          "opacity": NSNull(), "transform": NSNull(), "anchorPoint": NSNull()]
         sprite.opacity = 0
         stage.masksToBounds = true
         stage.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull()]
@@ -268,9 +285,15 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
     /// and whether he is covered is judged against it before anything is drawn.
     /// `ready` is whether the transcript has been read once: until then he is not drawn.
     func apply(input: TopoInput, field: MascotField?, settings: MascotRoam.Settings, interval: Double,
+               swimInterval: Double = Look.Mascot().swimInterval, workInterval: Double = Look.Mascot().workInterval,
+               restInterval: Double = Look.Mascot().restInterval, restAfter: Double = Look.Mascot().restAfter,
                ready: Bool = true, conditions: MascotDriver.Conditions) {
         self.input = input
+        self.swimInterval = swimInterval
+        self.workInterval = workInterval
         self.interval = interval
+        self.restInterval = restInterval
+        self.restAfter = restAfter
         told = conditions
         var roam = roam ?? MascotRoam(settings, frame: interval)
         roam.use(settings)
@@ -288,10 +311,14 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
 
     /// His box where the roam has it now, in the canvas: what the roost holds.
     var spriteFrame: CGRect { roam?.picture ?? .zero }
-    /// The whole of the engine's picture as the layer draws it, round that box, in the canvas.
+    /// The whole of the engine's picture as the layer draws it, round that box, in the canvas, as
+    /// it stands upright: the lean turns it about his pivot inside the reach (`MascotSprite.pivot`).
     var drawnFrame: CGRect {
-        guard let parent = sprite.superlayer else { return sprite.frame }
-        return parent.convert(sprite.frame, to: layer)
+        let upright = CGRect(x: sprite.position.x - sprite.anchorPoint.x * sprite.bounds.width,
+                             y: sprite.position.y - sprite.anchorPoint.y * sprite.bounds.height,
+                             width: sprite.bounds.width, height: sprite.bounds.height)
+        guard let parent = sprite.superlayer else { return upright }
+        return parent.convert(upright, to: layer)
     }
     /// Whether he is drawn in the glass's stage rather than over the chat.
     var onGlassStage: Bool { sprite.superlayer != nil && sprite.superlayer === glass?.view?.layer }
@@ -407,8 +434,8 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
         sync()
     }
 
-    /// The roam's answer handed to what draws him: the walk while he glides and his own activity
-    /// otherwise, the driver told whether he stands anywhere, the layer put where he is and shown
+    /// The roam's answer handed to what draws him: the stroke's pose while he swims, his arms
+    /// trailing away from the way he goes, and his own activity otherwise, the driver told whether he stands anywhere, the layer put where he is and shown
     /// or not with it, and the link run exactly while something needs it. Nothing over him hides
     /// him: he is drawn above everything in the chat, and only the keyboard is above him.
     private func sync() {
@@ -417,19 +444,46 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
         conditions.onScreen = window != nil
         conditions.hidden = roam.hidden
         var worn = input
-        // The engine walks along its own shelf; where he is on the screen is the roam's, so the
-        // stroll goes nowhere and a glide is the walk worn in place. Holding a sign, he glides
-        // holding it: the words stay up for as long as he is handed them.
+        // Where he is on the screen is the roam's, so the engine's own stroll along its shelf goes
+        // nowhere, and a swim is the stroke's pose worn where the roam has him. Holding a sign, he
+        // swims holding it, upright: the words stay up for as long as he is handed them.
         worn.corner = 0
-        if roam.walking, worn.sign == nil {
-            worn.activity = "walk"
+        let swimming = roam.swimming && worn.sign == nil
+        // Arrived, he tips back upright still in the glide, his arms coming in from where they
+        // trailed to straight behind him, and takes up what he was doing once he is upright: no
+        // other pose is drawn turned.
+        let righting = !swimming && worn.sign == nil && lean.angle != 0
+        if swimming, let phase = roam.phase {
+            worn.activity = phase.rawValue
+            if let course = roam.course { worn.trail = lean.trail(course) }
+            lastTrail = worn.trail ?? lastTrail
+        } else if righting {
+            worn.activity = MascotSwim.Phase.trail.rawValue
+            worn.trail = lastTrail
         }
         if driver.input.activity != worn.activity || driver.input.model != worn.model
             || driver.input.tokens != worn.tokens || driver.input.sign != worn.sign || driver.input.corner != 0
-            || driver.input.facing != worn.facing {
+            || driver.input.facing != worn.facing || (worn.trail != nil && driver.input.trail != worn.trail) {
             driver.input = worn
         }
         driver.conditions = conditions
+        // His rest is the idle pose with no finger on him: a turn, a sign and a swim are each
+        // something else. Rested `restAfter` by the clock, his frames come at the rest's rate; a
+        // swim brings the swim's on the frame it is seen, a turn's pose the work's, and anything
+        // else the look's.
+        if worn.activity == "idle", !roam.dragging, !swimming, !righting {
+            restingSince = restingSince ?? clock
+        } else {
+            restingSince = nil
+        }
+        if swimming || righting {
+            cadence = swimInterval
+        } else if worn.activity != "idle", worn.sign == nil {
+            cadence = workInterval
+        } else {
+            cadence = restingSince.map { clock - $0 >= restAfter } == true ? max(restInterval, interval) : interval
+        }
+        if roam.hidden || roam.settings.reduceMotion || worn.sign != nil { lean.reset() }
         reschedule()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -440,13 +494,13 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
             if sprite.superlayer !== view.layer { view.layer.addSublayer(sprite) }
             stage.frame = bounds
             if let picture = roam.picture {
-                sprite.frame = MascotSprite.drawn(around: picture).offsetBy(dx: -rect.minX, dy: -rect.minY)
+                place(MascotSprite.drawn(around: picture).offsetBy(dx: -rect.minX, dy: -rect.minY))
             }
         } else {
             if sprite.superlayer !== stage { stage.addSublayer(sprite) }
             stage.frame = clip(roam) ?? bounds
             if let picture = roam.picture {
-                sprite.frame = MascotSprite.drawn(around: picture).offsetBy(dx: -stage.frame.minX, dy: -stage.frame.minY)
+                place(MascotSprite.drawn(around: picture).offsetBy(dx: -stage.frame.minX, dy: -stage.frame.minY))
             }
         }
         sprite.opacity = roam.hidden ? 0 : 1
@@ -458,10 +512,20 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
         report(roam)
     }
 
-    /// The glass's stage and where it is in the canvas, while he stands on the glass, not gliding
+    /// The layer put at `drawn`, his whole picture upright, and turned by the lean about his pivot.
+    private func place(_ drawn: CGRect) {
+        sprite.setAffineTransform(.identity)
+        sprite.anchorPoint = MascotSprite.pivot
+        sprite.bounds = CGRect(origin: .zero, size: drawn.size)
+        sprite.position = CGPoint(x: drawn.minX + MascotSprite.pivot.x * drawn.width,
+                                  y: drawn.minY + MascotSprite.pivot.y * drawn.height)
+        sprite.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(lean.angle)))
+    }
+
+    /// The glass's stage and where it is in the canvas, while he stands on the glass, not swimming
     /// and not in a finger, and SwiftUI has put the stage in the window.
     private func glassStage(_ roam: MascotRoam) -> (UIView, CGRect)? {
-        guard case .glass = roam.roost, !roam.walking, !roam.dragging, let field = roam.field,
+        guard case .glass = roam.roost, !roam.swimming, !roam.dragging, let field = roam.field,
               let view = glass?.view, view.window != nil, view.window === window,
               let rect = MascotPerch.glassStage(field, size: roam.settings.size, inset: roam.settings.perch,
                                                 reach: roam.settings.reach) else { return nil }
@@ -472,7 +536,7 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
     /// not in a finger, what is above the pane, so no pose is drawn on it; the whole canvas
     /// otherwise.
     private func clip(_ roam: MascotRoam) -> CGRect? {
-        guard case .glass = roam.roost, !roam.walking, !roam.dragging, let field = roam.field,
+        guard case .glass = roam.roost, !roam.swimming, !roam.dragging, let field = roam.field,
               let slot = MascotPerch.glassSlot(field)?.intersection(bounds), !slot.isNull else { return nil }
         return slot
     }
@@ -505,7 +569,7 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
         onReport(now)
     }
 
-    /// How many reports the debug report carries back: about seven seconds of a glide at 30
+    /// How many reports the debug report carries back: about twelve seconds of a glide at 24
     /// frames a second.
     private static let recentReports = 200
     private var sequence = 0
@@ -518,12 +582,14 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
         CATransaction.commit()
     }
 
-    /// The link runs while he animates, or while his roam has a glide or a decision waiting on the
-    /// clock, and not a frame longer: a Topo standing nowhere with nothing to decide asks for nothing.
+    /// The link runs while he animates, while his roam has a swim or a decision waiting on the
+    /// clock, or while he is still righting himself, and not a frame longer: a Topo standing nowhere with nothing to decide asks for nothing.
+    /// It asks for `cadence`, and the display gives the nearest rate it has in reach of it.
     private func reschedule() {
-        let wanted = driver.conditions.animates || (driver.conditions.present && (roam?.needsTime ?? false))
+        let wanted = driver.conditions.animates
+            || (driver.conditions.present && ((roam?.needsTime ?? false) || lean.angle != 0))
         if wanted {
-            let fps = Float(1 / interval)
+            let fps = Float(1 / cadence)
             if let link {
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: fps / 2, maximum: fps, preferred: fps)
                 return
@@ -548,13 +614,13 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
     /// him on by at most that much rather than by the whole of it; and the first callback after
     /// the link is made, which has no last timestamp, moves him one frame.
     func fire(at timestamp: CFTimeInterval) {
-        let dt = last == 0 ? interval : min(max(timestamp - last, 0), Self.stepCap(interval: interval))
+        let dt = last == 0 ? cadence : min(max(timestamp - last, 0), Self.stepCap(interval: cadence))
         last = timestamp
         step(dt)
     }
 
     /// The most one callback moves the clock: two frame intervals, or a tenth of a second where
-    /// that is shorter, so a frame or two dropped at 30 a second is still real time.
+    /// that is shorter, so a frame or two dropped at 24 a second is still real time.
     static func stepCap(interval: Double) -> Double { max(interval * 2, 0.1) }
 
     /// One frame, `dt` seconds on: the roam's clock and the engine moved on together.
@@ -567,6 +633,15 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
         #if DEBUG
         if let roam { MascotTrace.shared?.advanced(roam, at: clock) }
         #endif
+        // His head leads while he is under way; arrived, or balled with nowhere yet, he rights himself.
+        if let roam {
+            let swimming = roam.swimming && input.sign == nil
+            lean.step(dt, heading: swimming ? roam.course : nil)
+            // Righting himself, his arms come in to straight behind him as he comes upright.
+            if !swimming, lean.angle != 0, let trail = lastTrail {
+                lastTrail = MascotLean.righting(trail, dt)
+            }
+        }
         sync()
         driver.tick(dt)
     }
@@ -576,17 +651,20 @@ final class MascotCanvas: UIView, UIGestureRecognizerDelegate {
     /// his whole picture and the keyboard's top edge (the screen's foot where there is none), both
     /// as drawn — the presentation layers, in the screen — each run of moving frames with the still
     /// frame before it and the one after, so a suite can hold that he moves with the pane as the
-    /// keyboard carries it, frame by frame, from where he stood to where he stands.
+    /// keyboard carries it, frame by frame, from where he stood to where he stands. A tick that
+    /// lands between a move being laid out and Core Animation committing it samples nothing
+    /// (`CALayer.awaitsCommit`).
     private(set) var trail: [MascotRoam.Report.Drawn] = []
     private var trailMoving = false
     private var still: MascotRoam.Report.Drawn?
 
     private func sample() {
         guard let roam, case .glass = roam.roost, let window else { return }
+        let keyboard = KeyboardProbe.edge()
+        guard !sprite.awaitsCommit, keyboard?.awaitsCommit != true else { return }
         let drawn = sprite.presentation() ?? sprite
         let model = sprite.convert(sprite.bounds, to: nil)
         let shown = drawn.convert(drawn.bounds, to: nil)
-        let keyboard = KeyboardProbe.edge()
         let foot = window.frame.maxY
         let moving = abs(shown.minY - model.minY) > 0.5 || (keyboard.map { abs($0.drawn - $0.model) > 0.5 } ?? false)
         let now = MascotRoam.Report.Drawn(t: clock, top: Double(shown.minY + window.frame.minY),
@@ -628,7 +706,7 @@ extension MascotRoam {
         var frame: [Double]?
         var to: [Double]?
         var hidden: Bool
-        var walking: Bool
+        var swimming: Bool
         var covered: Bool
         var moves: Int
         var pane: [Double]?
@@ -705,7 +783,7 @@ extension MascotRoam {
     var report: Report {
         func numbers(_ rect: CGRect) -> [Double] { [rect.minX, rect.minY, rect.width, rect.height].map { Double($0) } }
         return Report(roost: roost.name, frame: picture.map(numbers), to: roost.frame.map(numbers),
-                      hidden: hidden, walking: walking, covered: covered, moves: moves,
+                      hidden: hidden, swimming: swimming, covered: covered, moves: moves,
                       pane: field?.pane.map(numbers), placement: settings.placement.rawValue, dragging: dragging,
                       drags: drags, pin: [Double(settings.pin.x), Double(settings.pin.y)],
                       well: field?.well.map(numbers), visible: field.map { numbers($0.visible) },
@@ -755,7 +833,7 @@ final class MascotTrace: @unchecked Sendable {
         var frame: CGRect?
         var to: CGRect?
         var covered: Bool?
-        var walking: Bool?
+        var swimming: Bool?
         var moves: Int?
         var decision: MascotRoost.Decision?
     }
@@ -763,7 +841,7 @@ final class MascotTrace: @unchecked Sendable {
     func observed(_ field: MascotField, at time: Double) { write(Line(t: time, field: field)) }
 
     func advanced(_ roam: MascotRoam, at time: Double) {
-        write(Line(t: time, frame: roam.picture, to: roam.roost.frame, covered: roam.covered, walking: roam.walking,
+        write(Line(t: time, frame: roam.picture, to: roam.roost.frame, covered: roam.covered, swimming: roam.swimming,
                    moves: roam.moves))
     }
 
@@ -780,19 +858,35 @@ final class MascotTrace: @unchecked Sendable {
 #endif
 
 #if DEBUG
+extension CALayer {
+    /// Whether this layer or one it is inside carries an animation Core Animation has not
+    /// committed yet: its `beginTime` is 0 until the commit gives it one, unless it was added with
+    /// one of its own, as neither the keyboard's nor the pane's is. The screen shows nothing of the
+    /// animation until then, and `presentation()` can answer with either end of it, a
+    /// different end for two layers animated together.
+    var awaitsCommit: Bool {
+        var layer: CALayer? = self
+        while let at = layer {
+            if (at.animationKeys() ?? []).contains(where: { at.animation(forKey: $0)?.beginTime == 0 }) { return true }
+            layer = at.superlayer
+        }
+        return false
+    }
+}
+
 /// The keyboard's top edge in the screen, as drawn and as laid out, for the glass's trail: the
 /// container UIKit slides the keyboard in with, in its text-effects window, read off its
-/// presentation layer.
+/// presentation layer; and whether its slide is still to be committed.
 @MainActor
 enum KeyboardProbe {
-    static func edge() -> (drawn: CGFloat, model: CGFloat)? {
+    static func edge() -> (drawn: CGFloat, model: CGFloat, awaitsCommit: Bool)? {
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
             for window in scene.windows {
                 guard let host = find(in: window) else { continue }
                 let drawn = host.layer.presentation() ?? host.layer
                 let shown = drawn.convert(drawn.bounds, to: nil).offsetBy(dx: 0, dy: window.frame.minY)
                 let laid = host.convert(host.bounds, to: nil).offsetBy(dx: 0, dy: window.frame.minY)
-                return (shown.minY, laid.minY)
+                return (shown.minY, laid.minY, host.layer.awaitsCommit)
             }
         }
         return nil
@@ -842,6 +936,10 @@ struct MascotOverChat: UIViewRepresentable {
     var field: MascotField?
     var settings: MascotRoam.Settings
     var interval: Double
+    var swimInterval = Look.Mascot().swimInterval
+    var workInterval = Look.Mascot().workInterval
+    var restInterval: Double
+    var restAfter: Double
     var ready = true
     var conditions: MascotDriver.Conditions
     var report: ((MascotRoam.Report) -> Void)?
@@ -858,8 +956,9 @@ struct MascotOverChat: UIViewRepresentable {
         canvas.fieldShown = fieldShown
         canvas.onFace = face
         canvas.onPin = pin
-        canvas.apply(input: input, field: field, settings: settings, interval: interval, ready: ready,
-                     conditions: conditions)
+        canvas.apply(input: input, field: field, settings: settings, interval: interval,
+                     swimInterval: swimInterval, workInterval: workInterval,
+                     restInterval: restInterval, restAfter: restAfter, ready: ready, conditions: conditions)
     }
 
     static func dismantleUIView(_ canvas: MascotCanvas, coordinator: ()) {
@@ -908,7 +1007,10 @@ struct MascotLayer: View {
     var pin: ((CGPoint) -> Void)?
     @Environment(\.look) private var look
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    /// Reduce Motion, or a launch asked to hold him (`--still-mascot`): a profiling run measures the
+    /// app with him standing still.
+    private var reduceMotion: Bool { accessibilityReduceMotion || MascotStill.asked }
 
     @State private var port = MascotGlassPort()
     #if DEBUG
@@ -947,10 +1049,12 @@ struct MascotLayer: View {
             let settings = MascotPerch.sliding(MascotRoam.Settings(look.mascot, perch: look.composer.perchInset,
                                                                    reduceMotion: reduceMotion,
                                                                    within: MascotSprite.reach(sign: state.sign)),
-                                               under: field, swim: look.mascot.swimSpeed)
+                                               under: field)
             ZStack(alignment: .topLeading) {
                 MascotOverChat(input: state.input, field: field, settings: settings,
-                               interval: look.mascot.frameInterval, ready: ready,
+                               interval: look.mascot.frameInterval, swimInterval: look.mascot.swimInterval,
+                               workInterval: look.mascot.workInterval, restInterval: look.mascot.restInterval,
+                               restAfter: look.mascot.restAfter, ready: ready,
                                conditions: .init(active: scenePhase == .active, opacity: opacity, covered: covered,
                                                  reduceMotion: reduceMotion),
                                report: reported, face: face, pin: pin, glass: port, fieldShown: fieldShown)
@@ -1008,5 +1112,10 @@ extension View {
             }
         }
     }
+}
+
+/// `--still-mascot` in the launch arguments: Topo is drawn once, as under Reduce Motion.
+enum MascotStill {
+    static let asked = ProcessInfo.processInfo.arguments.contains("--still-mascot")
 }
 #endif

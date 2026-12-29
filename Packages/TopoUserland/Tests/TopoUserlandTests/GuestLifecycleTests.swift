@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import TopoUserland
 
 /// The lifecycle between iOS and the session: the background task asked for on the way out, the
@@ -49,12 +50,12 @@ final class GuestLifecycleTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func make() -> (GuestLifecycle, GuestSession, ScriptedLauncher, ManualClock, FakeTime, Outcomes) {
+    private func make(now: @escaping @Sendable () -> Date = Date.init) -> (GuestLifecycle, GuestSession, ScriptedLauncher, ManualClock, FakeTime, Outcomes) {
         let launcher = ScriptedLauncher()
         let clock = ManualClock()
         let time = FakeTime()
         let session = GuestSession(launcher: launcher, store: SessionFile(url: directory.appendingPathComponent("s")),
-                                   sleep: clock.sleep)
+                                   now: now, sleep: clock.sleep)
         let outcomes = Outcomes()
         let lifecycle = GuestLifecycle(session: session, time: time, sleep: clock.sleep,
                                        report: { outcomes.all.append($0) })
@@ -99,6 +100,33 @@ final class GuestLifecycleTests: XCTestCase {
         var ends: [GuestSession.TurnEnd] = []
         for await update in turn { if case .ended(let end) = update { ends.append(end) } }
         XCTAssertEqual(ends, [.abandoned])
+    }
+
+    /// A cut's note says when the app left, which is when `didEnterBackground` was called, not the
+    /// tick later when the way out reads the grace.
+    func testACutsNoteSaysWhenTheAppLeftNotWhenTheWayOutBegan() async throws {
+        let left = Date(timeIntervalSince1970: 1_792_684_800)
+        let clockTime = OSAllocatedUnfairLock(initialState: left)
+        let (lifecycle, session, launcher, clock, time, _) = make(now: { clockTime.withLock { $0 } })
+        lifecycle.willEnterForeground()
+        await eventually("resident") { await session.currentPhase == .resident }
+        let process = try XCTUnwrap(launcher.last)
+        _ = try await session.send("long")
+        await eventually("written") { process.turns.count == 1 }
+        lifecycle.didEnterBackground()
+        // The way out reads the grace a second after leaving, and the turn is cut 15 s after that.
+        time.remaining = 28.2
+        await eventually("the first tick asleep") { await clock.pending == 2 }
+        clockTime.withLock { $0 = left.addingTimeInterval(1) }
+        await clock.advance(by: GraceBudget.firstTick)
+        await eventually("the teardown waiting on the turn") { await clock.pending == 2 }
+        clockTime.withLock { $0 = left.addingTimeInterval(16) }
+        await clock.advance(by: .milliseconds(15_200))
+        await eventually("the background task ended") { time.open.isEmpty }
+        let cut = try XCTUnwrap(CutFile(url: directory.appendingPathComponent(".guest-cut.json")).load())
+        XCTAssertEqual(cut.left, left, "the note's time is the way out's, a tick after the app left")
+        XCTAssertTrue(cut.turn)
+        XCTAssertTrue(cut.words.contains("and 16 seconds later"), cut.words)
     }
 
     func testComingBackWithinTheFirstTickEndsTheTaskAndEndsNothing() async throws {
@@ -790,5 +818,104 @@ final class GuestLifecycleTests: XCTestCase {
         XCTAssertEqual(task.completions, [true])
         XCTAssertTrue(time.begun.isEmpty)
         _ = clock
+    }
+
+    // MARK: - A conversation behind the lock
+
+    /// A conversation the app is carrying at `didEnterBackground` spares the background: no task
+    /// is asked for, no grace counted, nothing torn down, and the resident answers on.
+    func testAConversationSparesTheBackgroundUntilItEnds() async throws {
+        let (lifecycle, session, launcher, clock, time, outcomes) = make()
+        var asked: [Bool] = []
+        var on = true
+        lifecycle.conversing = { beginning in asked.append(beginning); return on }
+        lifecycle.willEnterForeground()
+        await eventually("resident") { await session.currentPhase == .resident }
+        let process = try XCTUnwrap(launcher.last)
+        let turn = try await session.send("long")
+        await eventually("written") { process.turns.count == 1 }
+        // The turn's own bound (`GuestSession.defaultTurnBound`, three minutes) sleeps beside
+        // everything below, so every count includes it.
+        await eventually("the turn's bound asleep") { await clock.pending == 1 }
+        lifecycle.didEnterBackground()
+        XCTAssertEqual(asked, [true], "the way out did not ask with the conversation free to begin")
+        XCTAssertEqual(outcomes.all, [.conversing])
+        XCTAssertTrue(time.begun.isEmpty, "a background task was asked for under a conversation")
+        await eventually("the backstop asleep") { await clock.pending == 2 }
+        await clock.advance(by: GraceBudget.firstTick + .seconds(20))
+        XCTAssertFalse(process.terminated, "the resident was ended under a conversation")
+
+        on = false
+        lifecycle.conversationEnded()
+        time.remaining = 28.2
+        await eventually("the first tick asleep") { await clock.pending == 3 }
+        await clock.advance(by: GraceBudget.firstTick)
+        // The turn's bound, the backstop's sleep and the teardown's wait: two are standing the
+        // moment the first tick is spent, so the count that says the teardown is waiting is three.
+        await eventually("the teardown waiting on the turn") { await clock.pending == 3 }
+        await clock.advance(by: .milliseconds(15_200))
+        await eventually("the background task ended") { time.open.isEmpty }
+        XCTAssertTrue(process.terminated, "the background the conversation spared never ran")
+        XCTAssertEqual(time.begun.count, 1)
+        var ends: [GuestSession.TurnEnd] = []
+        for await update in turn { if case .ended(let end) = update { ends.append(end) } }
+        XCTAssertEqual(ends, [.abandoned])
+        lifecycle.conversationEnded()
+        XCTAssertEqual(time.begun.count, 1, "a second end ran a second way out")
+    }
+
+    /// The end nobody told: the backstop asks again, as a read that begins nothing, and runs the
+    /// spared background once the answer is no.
+    func testTheBackstopRunsTheSparedBackgroundWhenTheConversationIsGoneUntold() async throws {
+        let (lifecycle, session, launcher, clock, time, outcomes) = make()
+        var asked: [Bool] = []
+        var on = true
+        lifecycle.conversing = { beginning in asked.append(beginning); return on }
+        lifecycle.willEnterForeground()
+        await eventually("resident") { await session.currentPhase == .resident }
+        let process = try XCTUnwrap(launcher.last)
+        _ = try await session.send("long")
+        await eventually("written") { process.turns.count == 1 }
+        // The turn's own bound sleeps beside everything below, so every count includes it.
+        await eventually("the turn's bound asleep") { await clock.pending == 1 }
+        lifecycle.didEnterBackground()
+        await eventually("the backstop asleep") { await clock.pending == 2 }
+        await clock.advance(by: GuestLifecycle.sparedCheck)
+        await eventually("asked again") { asked.count == 2 }
+        XCTAssertTrue(time.begun.isEmpty, "the backstop ran a background under a live conversation")
+        on = false
+        time.remaining = 28.2
+        await eventually("the backstop asleep again") { await clock.pending == 2 }
+        await clock.advance(by: GuestLifecycle.sparedCheck)
+        await eventually("the way out begun") { time.begun.count == 1 }
+        XCTAssertEqual(asked, [true, false, false], "the backstop asked as though a conversation could begin")
+        XCTAssertEqual(outcomes.all, [.conversing, .conversationGone])
+        // The backstop has returned: the turn's bound and the first tick.
+        await eventually("the first tick asleep") { await clock.pending == 2 }
+        await clock.advance(by: GraceBudget.firstTick)
+        await eventually("the teardown waiting on the turn") { await clock.pending == 2 }
+        await clock.advance(by: .milliseconds(15_200))
+        await eventually("the background task ended") { time.open.isEmpty }
+        XCTAssertTrue(process.terminated, "the resident outlived a conversation that had gone")
+    }
+
+    /// Coming to the front ends the spare: a late end runs nothing in front, and the next way out
+    /// is an ordinary one.
+    func testComingBackUnderAConversationLeavesNoSparedBackgroundBehind() async throws {
+        let (lifecycle, session, launcher, clock, time, _) = make()
+        var on = true
+        lifecycle.conversing = { _ in on }
+        lifecycle.willEnterForeground()
+        await eventually("resident") { await session.currentPhase == .resident }
+        let process = try XCTUnwrap(launcher.last)
+        lifecycle.didEnterBackground()
+        lifecycle.willEnterForeground()
+        on = false
+        lifecycle.conversationEnded()
+        await clock.advance(by: GuestLifecycle.sparedCheck)
+        XCTAssertTrue(time.begun.isEmpty, "an end heard in front ran a way out")
+        XCTAssertFalse(process.terminated)
+        lifecycle.didEnterBackground()
+        XCTAssertEqual(time.begun.count, 1, "the next way out was not an ordinary one")
     }
 }
