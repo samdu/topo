@@ -12,6 +12,7 @@ final class ThingQuestion: Identifiable {
     private let keys: ThingKeys
     private var waiting: [UUID: CheckedContinuation<String?, Never>] = [:]
     private var answered = false
+    private var given: String?
 
     init(slug: String, title: String, reach: ThingReach, keys: ThingKeys) {
         (self.slug, self.reach, self.keys) = (slug, reach, keys)
@@ -21,7 +22,7 @@ final class ThingQuestion: Identifiable {
     }
 
     func wait(_ one: CheckedContinuation<String?, Never>, as id: UUID) {
-        if answered { one.resume(returning: nil) } else { waiting[id] = one }
+        if answered { one.resume(returning: given) } else { waiting[id] = one }
     }
 
     /// Lets go of a request the page has called off. The question stands, since the person may be
@@ -37,7 +38,7 @@ final class ThingQuestion: Identifiable {
 
     func answer(_ key: String?) {
         guard !answered else { return }
-        answered = true
+        (answered, given) = (true, key)
         waiting.values.forEach { $0.resume(returning: key) }
         waiting = [:]
         ended(key)
