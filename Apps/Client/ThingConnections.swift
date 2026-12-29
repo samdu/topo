@@ -10,7 +10,7 @@ final class ThingQuestion: Identifiable {
     let reach: ThingReach
     var ended: (String?) -> Void = { _ in }
     private let keys: ThingKeys
-    private var waiting: [CheckedContinuation<String?, Never>] = []
+    private var waiting: [UUID: CheckedContinuation<String?, Never>] = [:]
     private var answered = false
 
     init(slug: String, title: String, reach: ThingReach, keys: ThingKeys) {
@@ -20,9 +20,13 @@ final class ThingQuestion: Identifiable {
         self.title = line.count > 40 ? line.prefix(39) + "…" : line
     }
 
-    func wait(_ one: CheckedContinuation<String?, Never>) {
-        if answered { one.resume(returning: nil) } else { waiting.append(one) }
+    func wait(_ one: CheckedContinuation<String?, Never>, as id: UUID) {
+        if answered { one.resume(returning: nil) } else { waiting[id] = one }
     }
+
+    /// Lets go of a request the page has called off. The question stands, since the person may be
+    /// part way through giving the key, and one given is kept for the next request.
+    func leave(_ id: UUID) { waiting.removeValue(forKey: id)?.resume(returning: nil) }
 
     /// Keeps the key for this Thing at this address, then answers with it.
     func give(_ key: String) throws {
@@ -34,8 +38,8 @@ final class ThingQuestion: Identifiable {
     func answer(_ key: String?) {
         guard !answered else { return }
         answered = true
-        waiting.forEach { $0.resume(returning: key) }
-        waiting = []
+        waiting.values.forEach { $0.resume(returning: key) }
+        waiting = [:]
         ended(key)
     }
 }
