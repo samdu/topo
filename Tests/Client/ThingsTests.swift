@@ -136,6 +136,68 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(data(in: vault), "[1,2]")
     }
 
+    func testTheShelfHasThePinnedFirstAndThenTheLastChanged() throws {
+        func at(_ day: Double) -> Date { Date(timeIntervalSince1970: day * 86400) }
+        let files = ["things/a/index.html": "", "things/b/index.html": "", "things/b/data.json": "[]", "things/c/index.html": "", "things/c/shelf.json": Thing.placed(pinned: false, archived: true),
+                     "things/d/index.html": "", "things/d/shelf.json": Thing.placed(pinned: true, archived: false), "things/e/index.html": "", "things/e/shelf.json": "[1]"]
+        let days = ["things/a/index.html": 5.0, "things/b/index.html": 1, "things/b/data.json": 6, "things/c/index.html": 4, "things/c/shelf.json": 9,
+                    "things/d/index.html": 2, "things/e/index.html": 5]
+        let read = Thing.read(texts(files), changed: Dictionary(uniqueKeysWithValues: days.map { (VaultPath($0.key)!, at($0.value)) }))
+        XCTAssertEqual(read.map(\.slug), ["d", "b", "a", "e", "c"])
+        XCTAssertEqual(read.map(\.pinned), [true, false, false, false, false])
+        XCTAssertEqual(read.map(\.archived), [false, false, false, false, true])
+        XCTAssertEqual(read[4].changed, at(4), "its place on the shelf is no change to it")
+        XCTAssertNil(read[4].source["shelf.json"], "nor a reason to load its page again")
+    }
+
+    /// Pinned and archived are in its folder, one leaves the other be, and a deleted one goes with
+    /// its keys and is not brought back by a sync.
+    func testAThingIsPinnedPutAwayAndDeleted() async throws {
+        let about = #"{"title": "A", "connects": [{"to": "https://one.example", "for": "x", "key": {"name": "k", "header": "X-Key"}}]}"#
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/thing.json": about, "things/b/index.html": "<p>"])
+        let memory = memory(vault)
+        await memory.sync()
+        func a() -> Thing? { memory.things.first { $0.slug == "a" } }
+        let pinned = await memory.place("a", pinned: true)
+        let archived = await memory.place("a", archived: true)
+        XCTAssertTrue(pinned && archived)
+        XCTAssertEqual(a()?.pinned, true)
+        XCTAssertEqual(a()?.archived, true)
+        let back = await memory.place("a", archived: false)
+        XCTAssertTrue(back)
+        XCTAssertEqual(a()?.archived, false)
+        XCTAssertEqual(a()?.pinned, true)
+        let none = await memory.place("none", pinned: true)
+        XCTAssertFalse(none)
+
+        nonisolated(unsafe) var gone: [String] = []
+        let keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { gone.append($0) })
+        let deleted = await memory.deleteThing("a", keys: keys)
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(gone, ["a https://one.example"])
+        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+        await memory.sync()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
+        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+    }
+
+    func testTheToolPutsAThingInItsPlace() async throws {
+        let one = try thing(["index.html": ""])
+        nonisolated(unsafe) var did: [String] = []
+        var tool = ThingTool(things: { [one] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()), agents: { _ in [] }, putBack: { _ in nil })
+        tool.place = { slug, pinned, archived in did.append("\(slug) \(pinned.map(String.init) ?? "-") \(archived.map(String.init) ?? "-")"); return true }
+        tool.delete = { did.append("delete \($0)"); return false }
+        for what in ["pin", "unpin", "archive", "unarchive"] {
+            let reply = await tool.run([what, "a"])
+            XCTAssertEqual(reply.status, 0, what)
+        }
+        let refused = await tool.run(["delete", "a"])
+        XCTAssertNotEqual(refused.status, 0)
+        let none = await tool.run(["delete", "b"])
+        XCTAssertNotEqual(none.status, 0)
+        XCTAssertEqual(did, ["a true -", "a false -", "a - true", "a - false", "delete a"])
+    }
+
     /// A page draws a picture from a folder of its own, is given its bytes, and is loaded again
     /// when the picture changes.
     func testAPageHasItsPicturesAndFolders() async throws {
@@ -694,19 +756,6 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(misused.status, ToolReply.usage)
     }
 
-    /// The brief is for whoever works on the Thing: with one the tool asks for none, and writing it
-    /// loads no page again.
-    func testABriefIsReadByTheToolAndLoadsNothingAgain() async throws {
-        let bare = try thing(["index.html": ""])
-        let briefed = try thing(["index.html": "", "AGENTS.md": "What to pack."])
-        XCTAssertEqual(bare.source, briefed.source)
-        XCTAssertFalse(try thing(["index.html": "", "AGENTS.md": " \n"]).isBriefed)
-        let tool = ThingTool(things: { [briefed] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()),
-                             agents: { _ in [] }, putBack: { _ in nil })
-        let list = await tool.run(["list"])
-        XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
-    }
-
     /// A turn answered with Topo in the background, or inactive as behind the lock: the reply does
     /// not say the Thing is open.
     func testAShowWithTopoOffTheScreenSaysSo() async throws {
@@ -725,6 +774,19 @@ final class ThingsTests: XCTestCase {
         let shown = await front.run(["show", "a"])
         XCTAssertTrue(shown.text.hasPrefix("open: "), shown.text)
         XCTAssertEqual(desk.open, "a")
+    }
+
+    /// The brief is for whoever works on the Thing: with one the tool asks for none, and writing it
+    /// loads no page again.
+    func testABriefIsReadByTheToolAndLoadsNothingAgain() async throws {
+        let bare = try thing(["index.html": ""])
+        let briefed = try thing(["index.html": "", "AGENTS.md": "What to pack."])
+        XCTAssertEqual(bare.source, briefed.source)
+        XCTAssertFalse(try thing(["index.html": "", "AGENTS.md": " \n"]).isBriefed)
+        let tool = ThingTool(things: { [briefed] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()),
+                             agents: { _ in [] }, putBack: { _ in nil })
+        let list = await tool.run(["list"])
+        XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
     }
 
     /// The hub may not open one on the phone: `thing` is no tool of a remote call's.

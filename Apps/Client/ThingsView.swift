@@ -11,6 +11,12 @@ struct ThingsView: View {
     /// The chat's buttons, where this bar holds them (`ChatControls`).
     var chat: ChatControls?
 
+    @State private var showsArchived = false
+    /// The one the person is asked about before it is deleted.
+    @State private var deleting: Thing?
+    @State private var refused = false
+    @Environment(\.thingRecords) private var records
+
     static let shelf = "things-shelf"
     static let toChat = "things-chat"
 
@@ -49,23 +55,81 @@ struct ThingsView: View {
             ContentUnavailableView("Nothing here yet", systemImage: "square.grid.2x2",
                                    description: Text("Ask Topo to make you a Thing: a packing list, a tracker, a page you like to keep an eye on."))
         } else {
-            List(things) { thing in
-                NavigationLink(value: thing.slug) {
-                    Label {
-                        VStack(alignment: .leading) {
-                            Text(thing.title)
-                            if let trouble = thing.trouble {
-                                Text("Can't be shown: \(trouble)").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    } icon: {
-                        // A name that is no symbol draws nothing, so the plain mark is under it.
-                        Image(systemName: UIImage(systemName: thing.symbol) == nil ? "square.dashed" : thing.symbol)
+            let archived = things.filter(\.archived)
+            List {
+                ForEach(things.filter { !$0.archived }, content: row)
+                if !archived.isEmpty {
+                    Section {
+                        DisclosureGroup("Archived", isExpanded: $showsArchived) { ForEach(archived, content: row) }
+                            .accessibilityIdentifier("things-archived")
                     }
                 }
             }
             .accessibilityIdentifier(Self.shelf)
+            .confirmationDialog("Delete \(deleting?.title ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+                                titleVisibility: .visible, presenting: deleting) { thing in
+                Button("Delete", role: .destructive) { change { await records.delete(thing.slug) } }
+                if !thing.archived { Button("Archive instead") { change { await records.place(thing.slug, nil, true) } } }
+            } message: { _ in
+                Text("This deletes what it has saved and the record of the work on it, on all your devices. It can't be undone.")
+            }
+            .alert("That didn't work", isPresented: $refused) {} message: { Text("The memory can't be written to right now. Try again in a moment.") }
         }
+    }
+
+    private func row(_ thing: Thing) -> some View {
+        NavigationLink(value: thing.slug) {
+            Label {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(thing.title)
+                        if let trouble = thing.trouble {
+                            Text("Can't be shown: \(trouble)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if thing.pinned {
+                        Spacer()
+                        Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                    }
+                }
+            } icon: {
+                // A name that is no symbol draws nothing, so the plain mark is under it.
+                Image(systemName: UIImage(systemName: thing.symbol) == nil ? "square.dashed" : thing.symbol)
+            }
+        }
+        .swipeActions(edge: .leading) { pin(thing).tint(Theme.primary) }
+        // No full swipe: what is nearest the edge is the one that cannot be undone.
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            delete(thing).tint(.red)
+            archive(thing)
+        }
+        .contextMenu {
+            pin(thing)
+            archive(thing)
+            delete(thing)
+        }
+        .accessibilityIdentifier("thing-\(thing.slug)")
+    }
+
+    private func pin(_ thing: Thing) -> some View {
+        Button(thing.pinned ? "Unpin" : "Pin", systemImage: thing.pinned ? "pin.slash" : "pin") {
+            change { await records.place(thing.slug, !thing.pinned, nil) }
+        }
+    }
+
+    private func archive(_ thing: Thing) -> some View {
+        Button(thing.archived ? "Put back" : "Archive", systemImage: thing.archived ? "tray.and.arrow.up" : "archivebox") {
+            change { await records.place(thing.slug, nil, !thing.archived) }
+        }
+    }
+
+    /// Not the destructive role, which takes the row off the list before the person has answered.
+    private func delete(_ thing: Thing) -> some View {
+        Button("Delete", systemImage: "trash") { deleting = thing }
+    }
+
+    private func change(_ work: @escaping @MainActor () async -> Bool) {
+        Task { if await !work() { refused = true } }
     }
 
     @ViewBuilder private func page(_ slug: String) -> some View {

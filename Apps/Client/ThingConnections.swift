@@ -1,4 +1,5 @@
 #if os(iOS)
+import TopoCore
 import SwiftUI
 import TopoCore
 

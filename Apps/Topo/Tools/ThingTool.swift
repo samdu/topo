@@ -17,6 +17,8 @@ struct ThingTool: Tool {
     var state: @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
     /// One of a Thing's files that is not text.
     var file: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
+    var place: @MainActor @Sendable (_ slug: String, _ pinned: Bool?, _ archived: Bool?) async -> Bool = { _, _, _ in false }
+    var delete: @MainActor @Sendable (_ slug: String) async -> Bool = { _ in false }
     var home: @Sendable () -> URL = { GuestResident.homeDirectory }
 
     let name = "thing"
@@ -31,6 +33,9 @@ struct ThingTool: Tool {
                                         when none is named: a PNG for each piece, to Read, and what does not fit
     topo thing look NAME                the page as the person has it open now, the whole of it, in the same way
     topo thing shelf                    show the shelf of all of them
+    topo thing pin NAME                 keep it above the rest of the shelf, which has the last changed first; unpin NAME takes that back
+    topo thing archive NAME             put it out of the way with its folder kept; unarchive NAME brings it back
+    topo thing delete NAME              delete its folder and all it has kept, on every device, for good
     topo thing agents NAME              the agents that worked on it: each one's id, when, and what for
     topo thing resume NAME ID           make that agent one you can go on with, by SendMessage to its ID
 
@@ -70,6 +75,17 @@ struct ThingTool: Tool {
                     return seen
                 } onCancel: { drawing.forEach { $0.cancel() } }
             }
+        case ("pin", 2), ("unpin", 2), ("archive", 2), ("unarchive", 2), ("delete", 2):
+            let (what, slug) = (arguments[0], arguments[1])
+            guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
+            guard !Task.isCancelled else { return PhoneTool.late }
+            let done = switch what {
+            case "pin", "unpin": await place(slug, what == "pin", nil)
+            case "archive", "unarchive": await place(slug, nil, what == "archive")
+            default: await delete(slug)
+            }
+            guard done else { return .failed("topo: the memory's folder could not be written to; it was not done\n") }
+            return .ok("done: \(what) \(slug)\n")
         case ("agents", 2), ("resume", 3):
             let slug = arguments[1]
             guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
@@ -84,9 +100,14 @@ struct ThingTool: Tool {
             if let why = await putBack(agent) { return .failed("topo: \(why)\n") }
             return .ok("ready: go on with it by SendMessage to \(agent.id)\n")
         default:
-            return .usage("topo: thing takes list, show NAME, draw NAME, look NAME, shelf, agents NAME or resume NAME ID\n\n\(usage)\n")
+            return .usage("topo: thing takes list, show NAME, draw NAME, look NAME, shelf, pin, unpin, archive, unarchive or delete NAME, agents NAME or resume NAME ID\n\n\(usage)\n")
         }
     }
+
+    /// Topo is behind another app, the lock or a panel of the system's, or on its way there, so what was asked for is there and nobody sees it yet.
+    static let later = "is not on the screen, since Topo is not in front on this device: it is what they see when they are next in Topo and go to the Things"
+
+    private func onScreen() async -> Bool { await state() == .active }
 
     // MARK: Pictures
 
@@ -139,9 +160,4 @@ struct ThingTool: Tool {
     private static func line(_ agent: ThingAgent) -> String {
         "\(agent.id)\t\(agent.changed.formatted(.iso8601))\t\(agent.isFork ? "a fork" : "new")\t\(agent.purpose)"
     }
-
-    /// Topo is behind another app, the lock or a panel of the system's, or on its way there, so what was asked for is there and nobody sees it yet.
-    static let later = "is not on the screen, since Topo is not in front on this device: it is what they see when they are next in Topo and go to the Things"
-
-    private func onScreen() async -> Bool { await state() == .active }
 }
