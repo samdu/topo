@@ -334,14 +334,17 @@ struct Takeover {
 /// the lease or the role record names another device or says viewer, and a demotion decided at launch leaves an outbox on disk. What was waiting
 /// goes into the log as a limb's turns and the login and the memory go; the surfaces and a
 /// connection's token go whether or not there was a login, since the app group and the keychain
-/// item are their own and outlive one. The epoch and the registered teardowns run whether or
-/// not there was a login, as the surfaces do.
+/// item are their own and outlive one. The epoch moves whether or not there was a login, and the
+/// registered teardowns run unless the login's end has run them already: at a launch nothing has,
+/// while the arrival a takeover's role change brings about follows the takeover's own teardowns.
 struct ViewerArrival {
     var moveEpoch: @MainActor () -> Void
     var forgetShares: @MainActor () -> Void
     var holdsLogin: @MainActor () -> Bool
     var demoteHarness: @MainActor () async -> Void
     var forgetMemory: @MainActor () -> Void
+    /// Whether the login's end has yet to run its teardowns (`LoginLife.standing`).
+    var loginStands: @MainActor () -> Bool
     var runTeardowns: @MainActor () -> Void
     var forgetSurfaces: @MainActor () -> Void
     var forgetConnections: @MainActor () -> Void
@@ -355,7 +358,7 @@ struct ViewerArrival {
             await demoteHarness()
             forgetMemory()
         }
-        runTeardowns()
+        if loginStands() { runTeardowns() }
         forgetSurfaces()
         forgetConnections()
         if held { forgetLogin() }

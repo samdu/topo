@@ -17,6 +17,9 @@
 #      and --suites naming topo_ui or all, run it whole.
 #      --suites and --lane override the choice, for a head whose `test` job names a status this
 #      choice left out (the two read different diffs once main has moved under the branch).
+#      --suites also takes `launch`, the app opened once, which no path selects, `all` leaves
+#      out and `test` never asks for: publish-topo.sh --prototype reads its status. A run of
+#      it, alone or with `topo_unit`, goes ahead of the others in the line (step 3).
 #      With `topo_ui` and its microphone part chosen it asks whether this shell holds the microphone grant the audio
 #      lane needs, and exits 2 at once when it does not, as a shell started over ssh never
 #      does, unless this Mac is kept out (step 3): such a run is started in a session of its own
@@ -49,7 +52,9 @@
 #      or for a suite's name, so a run is never sent away from a line that is moving. The wait for a slot
 #      is in the order the runs began: a run that has to wait takes a ticket in
 #      ~/Library/Caches/topo-validate/queue, named for the microsecond the run began (since
-#      this Mac started) and its pid, and only the run whose ticket is first asks for a slot. A
+#      this Mac started) and its pid, and only the run whose ticket is first asks for a slot. A run
+#      of `launch`, alone or with `topo_unit`, comes before every other: its ticket is named in
+#      seconds, which sorts first. A
 #      ticket whose process is gone holds nobody. The wait for a suite's name here is in the
 #      same line: a ticket names the suites its run still has to run here, and holds a run
 #      behind it up only while one of those names is free. A run that has just let a slot go
@@ -62,7 +67,7 @@
 #      With another Mac named (TOPO_VALIDATE_HOSTS="thicc-boi", or a line of
 #      ~/Library/Caches/topo-validate/hosts while the variable is not set, which is what
 #      scripts/validate-host.sh writes, read again at each look; neither by default)
-#      `topo_unit`, `others` and `scripts` go there first, over ssh, and here only when it is busy or
+#      `topo_unit`, `others`, `scripts` and `launch` go there first, over ssh, and here only when it is busy or
 #      cannot be used: the commit is pushed to a repository of the Mac's own
 #      (~/Library/Caches/topo-validate/repo.git there), checked out in a validation
 #      worktree there under its lock (one such worktree, or two where validate-host.sh lent
@@ -162,7 +167,7 @@ HOLD_SIM_BOUND="${HOLD_SIM_BOUND:-120}"   # seconds each simctl call a hold make
 # scripts/tests/validate-and-push-test.sh holds this to.
 HOLD_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-27-3"
 # When this run began, in microseconds: its place in the line for a slot, whenever it gets
-# there. By the clock that counts from this Mac's start and is never set, so no correction of
+# there (a prototype's is cut to seconds below, which puts it first). By the clock that counts from this Mac's start and is never set, so no correction of
 # the time of day puts a later run first; a ticket from before a restart is of a pid long gone.
 arrived="$(perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%.0f", clock_gettime(CLOCK_MONOTONIC) * 1e6')"
 [[ "$arrived" =~ ^[0-9]{1,16}$ ]] || { echo "error: could not read this Mac's clock for a place in the line." >&2; exit 2; }
@@ -176,6 +181,9 @@ POST_RETRY="${POST_RETRY:-3}"   # seconds before a status is posted again, times
 SUITES=(topo_unit topo_ui others scripts)
 # What `--suites all` runs: `others` runs the tests `scripts` is.
 EVERY=(topo_unit topo_ui others)
+# What --suites may name: those, and `launch`, which no path selects and `all` leaves out: the
+# app opened once, for a prototype build (docs/process.md, *A prototype build*).
+NAMED=("${SUITES[@]}" launch)
 
 push=yes
 after_verdict=no
@@ -382,10 +390,14 @@ if [ "$hold" = no ]; then
       chosen=()
       for suite in $suites_arg; do
         case " ${chosen[*]-} " in *" $suite "*) continue ;; esac
-        case " ${SUITES[*]} " in *" $suite "*) chosen+=("$suite") ;; *) die "no such suite '$suite': one of ${SUITES[*]}, all or none." ;; esac
+        case " ${NAMED[*]} " in *" $suite "*) chosen+=("$suite") ;; *) die "no such suite '$suite': one of ${NAMED[*]}, all or none." ;; esac
       done
       ;;
   esac
+  # A run of `launch`, alone or with topo_unit, is a prototype's, for somebody waiting to try it,
+  # and goes ahead of every run that is not: its place is its arrival in seconds, which sorts before any in
+  # microseconds, for every copy of this script that reads the line. No running suite is stopped.
+  case "${chosen[*]-}" in launch | "launch topo_unit" | "topo_unit launch") arrived=$((10#$arrived / 1000000)) ;; esac
   [ -z "$lane_arg" ] || lane="$lane_arg"
   # The full lane, or topo_ui named by hand, runs the part: --suites runs what it names whole.
   [ "$lane" = fast ] || mic=yes
@@ -800,7 +812,7 @@ run_on() {
 
 # The line for a slot: a ticket a run, in $cache/queue, named for the microsecond the run
 # began ($arrived) and its pid, of one width each, so the names' order under LC_ALL=C is the
-# order the runs began in for every reader. It holds the pid, when that began and who it is,
+# order the runs began in for every reader, but that a prototype's (`launch`, alone or with topo_unit) comes first. It holds the pid, when that began and who it is,
 # and a validation's has a fourth line: the names of the suites it still has to run here
 # ($wants). A run's ticket has one name for the run's life, and the file is there only while
 # the run is waiting to run a suite here, for a slot or for a suite's name: it is out while a
@@ -909,7 +921,7 @@ ahead() {
 # only the run at its head, or one that finds it empty, asks for a slot's lock, without
 # waiting and again every LOCK_POLL, still holding the line's lock it read the line under
 # (queue_in). A run that arrived within one look of another can still take a slot out of turn;
-# otherwise the order is arrival's. The slot's lock is on descriptor 7
+# otherwise the order is the tickets': arrival's, a prototype's run first. The slot's lock is on descriptor 7
 # until the suite it is taken for has ended (release_slot), dropped by the kernel when this
 # script dies. One with an orphan in its checkout is not taken.
 slot=""
@@ -1609,7 +1621,7 @@ if [ "${#chosen[@]}" -gt 0 ] && [ -z "${carried-}" ]; then
     if [ "$suite" = topo_ui ]; then remaining="${remaining/ topo_ui:quiet / }"; remaining="${remaining/ topo_ui:mic / }"; fi
     remaining="${remaining/ $suite / }"
     # A suite here lets its slot go as it ends, back in the line first, in its own place, when
-    # another is still to run: nobody who began later is first in the moment between.
+    # another is still to run: nobody behind it is first in the moment between.
     if [ "$here" = yes ]; then
       wants=""
       for candidate in $remaining; do

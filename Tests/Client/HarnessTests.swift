@@ -2987,6 +2987,33 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(phone.failure, "the pass completed and its failure stands")
     }
 
+    /// A limb's turn: the first pass cannot reach iCloud and puts its line up; the next asks the
+    /// brain, and another device takes the lease meanwhile. iCloud answered that pass, and the
+    /// other device answers the turn, so the line comes down.
+    func testAPassDisplacedByAnotherDeviceTakesDownTheLastPassesFailure() async throws {
+        let store = InMemoryRecordDatabase()
+        let db = FailingDatabase(store)
+        let hubLease = PrimaryLease(database: store, device: DeviceID("hub"), endpoint: nil, probe: NoSocketProbe(),
+                                    sleep: parked)
+        let transport = ScriptedTransport((200, reply("second brain")))
+        transport.duringRequest = { _ = try? await hubLease.acquire() }
+        let phone = harness(db, defaults: makeDefaults(), transport: transport)
+        _ = try await TurnLog(database: store).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+
+        await db.refuseReads(true, with: CKError(.networkUnavailable))
+        await phone.answerPending()
+        XCTAssertEqual(phone.failure?.source, .pass, "control: the first pass put no failure up")
+        await db.refuseReads(false)
+        await phone.answerPending()
+
+        XCTAssertEqual(transport.sent.count, 1, "control: the second pass did not reach the brain")
+        let hubHolds = await hubLease.isPrimary()
+        XCTAssertTrue(hubHolds, "control: the pass was not displaced")
+        let read = try await log(store).map(\.text)
+        XCTAssertEqual(read, ["bins?"], "a displaced pass wrote its reply")
+        XCTAssertNil(phone.failure, "another device answers and the red line stands")
+    }
+
     /// A pass that fails while a turn's words are still on the line puts its line up over the
     /// turn's; the next pass completes with nothing to answer, its retry of the line held by the
     /// backoff, and the line stays up: the words are still owed.
