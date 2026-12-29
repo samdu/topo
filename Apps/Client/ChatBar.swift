@@ -106,8 +106,8 @@ enum ChatBar {
         }
     }
 
-    /// The model's control: it opens the slider and shuts it again, and says the model chosen as
-    /// its value.
+    /// The model's control: it opens the slider and shuts it again, and says the model chosen in
+    /// its label.
     struct ModelButton: View {
         /// What the look calls the model chosen.
         var chosen: String
@@ -130,8 +130,8 @@ enum ChatBar {
                 }
             }
             .accessibilityIdentifier(ChatBar.model)
-            .accessibilityLabel(open ? "Close the model slider" : "Choose the model")
-            .accessibilityValue(chosen)
+            // The model is in the label and not a value of its own, which a bar button with a title drops.
+            .accessibilityLabel("\(open ? "Close the model slider" : "Choose the model"), \(chosen)")
             .barControl(look.bar)
         }
     }
