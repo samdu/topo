@@ -767,7 +767,7 @@ public actor VaultMirror {
     public func agents(of slug: String) async throws -> [ThingAgent] {
         guard let folder = ThingAgent.folder(of: slug) else { return [] }
         return try await coordinatedRead(url(of: folder)) { url in
-            guard let descriptor = self.openFolder(of: url.appendingPathComponent("any")) else { return [] }
+            guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any")) else { return [] }
             defer { close(descriptor) }
             let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? []
             return names.compactMap { name -> ThingAgent? in
@@ -798,7 +798,7 @@ public actor VaultMirror {
     public func keep(_ agent: ThingAgent, transcript: Data) async throws -> Bool {
         guard let folder = ThingAgent.folder(of: agent.slug), ThingAgent.isID(agent.id) else { return false }
         return try await Self.coordinated(url(of: folder), reading: false, options: 0, asking: asking) { url, cancellation in
-            guard let thing = self.openFolder(of: url) else { return false }
+            guard let thing = try self.openFolder(of: url) else { return false }
             close(thing)
             guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any"), creating: true, check: cancellation.check) else { return false }
             defer { close(descriptor) }
