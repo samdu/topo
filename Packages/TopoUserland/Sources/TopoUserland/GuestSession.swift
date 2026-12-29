@@ -389,6 +389,11 @@ public actor GuestSession {
         var strayResult: StreamEvent.TurnResult?
         /// How many background tasks it last said it had running.
         var backgroundTasks = 0
+        /// Whether it is in a turn of its own, answering a background task's notice, or in the
+        /// person's before its echo; and the words of that turn so far.
+        var speaking = false
+        var own = ReplyWords()
+        var ownMessage: String?
         /// The cut it was told of at its launch, cleared from disk once it has begun.
         var told: Cut?
         /// Whether it has answered the launch's `initialize`.
@@ -435,6 +440,15 @@ public actor GuestSession {
             self.number = number
         }
     }
+
+    /// The words of a turn Claude Code ran of its own, under the id of its last message.
+    public struct OwnWords: Equatable, Sendable {
+        public var id: String
+        public var text: String
+        public init(id: String, text: String) { (self.id, self.text) = (id, text) }
+    }
+
+    private var ownWords: [OwnWords] = []
 
     /// `cuts` is where a cut is kept for the next process, beside `store` unless given.
     public init(launcher: any ResidentLauncher, store: SessionFile, cuts: CutFile? = nil, freezer: (any GuestFreezer)? = nil,
@@ -555,6 +569,7 @@ public actor GuestSession {
         cuts.clear()
         freshNext = true
         conversation += 1
+        ownWords = []
         holds += 1
         log("the conversation is forgotten; nothing starts until the sign-out has taken away what it held")
         let termination = await endForgotten()
@@ -803,7 +818,7 @@ public actor GuestSession {
         while true {
             switch phase {
             case .resident(let resident):
-                guard resident.turn == nil, inForeground, isStale(resident) else { return resident }
+                guard resident.turn == nil, inForeground, isDue(resident) else { return resident }
                 renewIfStale()
             case .idle:
                 throw Refusal.notResident
@@ -880,11 +895,19 @@ public actor GuestSession {
             || resident.threads != threads || resident.conversation != conversation
     }
 
+    /// Whether `resident` is to be replaced now. A change of model, threshold or threads waits for
+    /// the agents it has at work, and for what it says of them, since they end with it; without its
+    /// memory, or in a conversation that was forgotten, it does not go on.
+    private func isDue(_ resident: Resident) -> Bool {
+        isStale(resident) && (resident.memory != memory || resident.conversation != conversation
+            || (resident.backgroundTasks == 0 && !resident.speaking))
+    }
+
     /// Replaces a stale resident process, but only while it is idle and the app is in front: a
     /// turn in flight finishes first (`finish` asks again once it has), and in the background
     /// the process is being ended anyway.
     private func renewIfStale() {
-        guard inForeground, case .resident(let resident) = phase, resident.turn == nil, isStale(resident) else { return }
+        guard inForeground, case .resident(let resident) = phase, resident.turn == nil, isDue(resident) else { return }
         _ = end(resident, reason: "a change of model, memory, threshold, threads or conversation", restart: true)
     }
 
@@ -997,8 +1020,13 @@ public actor GuestSession {
             default:
                 break
             }
+            if !own { hearOwn(event, from: resident) }
             guard let turn = resident.turn else {
-                if case .result(let result) = event { resident.strayResult = result }
+                if case .result(let result) = event {
+                    resident.strayResult = result
+                    // A change that waited for this turn is made now that it has ended.
+                    Task { await self.renewIfStale() }
+                }
                 continue
             }
             // Another input's echo is no event of this turn's.
@@ -1028,6 +1056,34 @@ public actor GuestSession {
                 finish(turn, of: resident, with: result.isError ? .failed(.result(result)) : .answered(result))
             }
         }
+    }
+
+    /// A line of no turn of the person's, or of one not echoed yet: the words of a turn Claude Code
+    /// runs of its own are kept at its result for `takeOwnWords`, and those before an echo go,
+    /// since what follows the last `system/init` is the person's turn.
+    private func hearOwn(_ event: StreamEvent, from resident: Resident) {
+        switch event {
+        case .started:
+            (resident.speaking, resident.own, resident.ownMessage) = (true, ReplyWords(), nil)
+        case .text(let text, let message) where resident.speaking:
+            resident.own.append(text, of: message)
+            resident.ownMessage = message
+        case .received(let id) where id == resident.turn?.id:
+            resident.speaking = false
+        case .result(let result) where resident.speaking:
+            resident.speaking = false
+            let text = resident.own.text
+            guard !result.isError, !text.isEmpty, resident.conversation == conversation else { return }
+            ownWords.append(OwnWords(id: resident.ownMessage ?? UUID().uuidString.lowercased(), text: text))
+        default:
+            break
+        }
+    }
+
+    /// What Claude Code has said in turns of its own since this was last asked, oldest first.
+    public func takeOwnWords() -> [OwnWords] {
+        defer { ownWords = [] }
+        return ownWords
     }
 
     /// Keeps the session `resident` names as the one the next process resumes — unless its

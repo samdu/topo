@@ -564,6 +564,10 @@ struct ResidentConversation: GuestConversation {
         await GuestResident.shared.session?.residentPID
     }
 
+    func takeOwnWords() async -> [GuestSession.OwnWords] {
+        await GuestResident.shared.session?.takeOwnWords() ?? []
+    }
+
     func send(_ text: String, id: String) async throws -> AsyncStream<GuestSession.TurnUpdate> {
         let session = try await session()
         // A move of the memory may have come since `ready()`: the turn waits for one running, and

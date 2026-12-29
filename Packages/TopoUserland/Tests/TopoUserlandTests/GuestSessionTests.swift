@@ -338,6 +338,48 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(turn.events, expected, "the turn's events are not its own lines alone")
         XCTAssertEqual(turn.events.filter { if case .started = $0 { true } else { false } }.count, 1)
         XCTAssertTrue(lines.all.contains { $0.hasPrefix("a turn of Claude Code's own ended before") })
+        // What it said of the notice is kept as its own, once, and the person's reply is not.
+        let own = await session.takeOwnWords()
+        XCTAssertEqual(own, [.init(id: "msg_011CgHaREmPfDpvmfasCPrww", text: "Background task completed successfully.")])
+        let again = await session.takeOwnWords()
+        XCTAssertEqual(again, [])
+    }
+
+    /// With no turn of the person's at all, the same words are kept; an error's are not, and a
+    /// sign-out takes what is left.
+    func testWhatItSaysUnaskedIsKeptUntilASignOut() async throws {
+        let (session, process) = try await resident()
+        answer(process, "Your tracker is ready.")
+        await eventually("kept") { await !session.takeOwnWords().isEmpty }
+        answer(process, "Said to the last login.")
+        try await Task.sleep(for: .milliseconds(50))
+        _ = await session.forgetSession()
+        let left = await session.takeOwnWords()
+        XCTAssertEqual(left, [])
+    }
+
+    /// A change of model with an agent at work waits for it, and for what is said of it.
+    func testAChangeOfModelWaitsForAnAgentAtWork() async throws {
+        let (session, process) = try await resident()
+        let (_, done) = collect(try await session.send("make me a tracker"))
+        await eventually("written") { process.turns.count == 1 }
+        process.emit(Lines.`init`("S1"))
+        process.emit(#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a"}]}"#)
+        process.emit(Lines.result("under way", session: "S1"))
+        await done.value
+        await session.use(model: "claude-opus-5")
+        try await session.ready()
+        XCTAssertEqual(launcher.processes.count, 1, "the agent was ended with its process")
+        process.emit(#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#)
+        process.emit(Lines.`init`("S1"))
+        await session.use(model: "claude-fable-5-1")
+        try await session.ready()
+        XCTAssertEqual(launcher.processes.count, 1, "it was ended before it could say what the agent did")
+        process.emit(Lines.text("Your tracker is ready."))
+        process.emit(Lines.result("Your tracker is ready.", session: "S1"))
+        await eventually("replaced once it had said so") { self.launcher.processes.count == 2 }
+        let own = await session.takeOwnWords()
+        XCTAssertEqual(own.map(\.text), ["Your tracker is ready."])
     }
 
     /// The same order in miniature, and a result before any echo: the turn is not ended by it, and

@@ -191,6 +191,15 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
 
     func residentPID() async -> Int32? { lock.withLock { pid } }
 
+    private var own: [GuestSession.OwnWords] = []
+
+    /// The guest says something in a turn of its own.
+    func says(_ text: String, id: String) { lock.withLock { own.append(.init(id: id, text: text)) } }
+
+    func takeOwnWords() async -> [GuestSession.OwnWords] {
+        lock.withLock { defer { own = [] }; return own }
+    }
+
     /// The process the guest says is resident from now on.
     func resident(_ pid: Int32) { lock.withLock { self.pid = pid } }
 

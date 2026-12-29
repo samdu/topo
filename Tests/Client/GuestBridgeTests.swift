@@ -136,6 +136,27 @@ final class GuestBridgeTests: XCTestCase {
                        [SpokenMark.marked("where are my keys?"), "thanks", SpokenMark.typed(literal)])
     }
 
+    /// What the guest says unasked is in the log once, the launch after a crash included, and the
+    /// guest is not told its own words back; nothing to report is no message.
+    func testWhatTheGuestSaysUnaskedReachesTheLogOnce() async throws {
+        let db = InMemoryRecordDatabase()
+        let (first, bridge, guest) = try await launch(db, .reply("It's under way."))
+        _ = try await first.run("make me a tracker", model: .sonnet)
+        guest.says("Nothing to report.", id: "m1")
+        guest.says("Your tracker is ready.", id: "m2")
+        let kept = await bridge.unasked()
+        XCTAssertEqual(kept?.text, "Your tracker is ready.")
+        // The app dies before the words are written: the ledger has them.
+        let (second, _, next) = try await launch(db, .reply("You're welcome."))
+        _ = try await second.answerPending(model: .sonnet)
+        let none = try await second.answerPending(model: .sonnet)
+        XCTAssertNil(none)
+        _ = try await second.run("thanks", model: .sonnet)
+        let logged = try await log(db)
+        XCTAssertEqual(logged.map(\.text), ["make me a tracker", "It's under way.", "Your tracker is ready.", "thanks", "You're welcome."])
+        XCTAssertEqual(next.inputs, ["thanks"], "the guest was told its own words")
+    }
+
     // MARK: - Compaction
 
     /// `/compact` is not a turn: the ledger on disk is the same bytes after it, nothing reaches

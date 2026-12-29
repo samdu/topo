@@ -2063,7 +2063,8 @@ final class Harness {
     private func passHasWork(by read: Transcript?) async -> Bool {
         guard runner != nil, let read, read.isComplete else { return true }
         if TurnRunner.awaitsReply(read, skipping: await brain.unresolved()) { return true }
-        return await brain.owed() != nil
+        if await brain.owed() != nil { return true }
+        return TurnRunner.hasRoomForUnasked(read) ? await brain.unasked() != nil : false
     }
 
     /// Asks the answering loop for a pass now, and returns once that pass has run: a silent push

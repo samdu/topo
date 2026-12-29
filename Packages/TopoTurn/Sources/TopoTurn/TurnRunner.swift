@@ -634,6 +634,7 @@ public actor TurnRunner {
             // the turn it belongs to, and nothing else would ever write it.
             let unresolved = await brain.unresolved(), owes = await brain.owed() != nil
             if Self.awaitsReply(seen, skipping: unresolved) || owes { break }
+            if Self.hasRoomForUnasked(seen), await brain.unasked() != nil { break }
             guard let coming else { return nil }
             switch await coming() {
             case .saved(let ref):
@@ -685,7 +686,9 @@ public actor TurnRunner {
             (transcript, fetched, asked) = try await probe(try await log.feed(), through: through)
         }
         let unresolved = await brain.unresolved()
-        guard transcript.isComplete, Self.awaitsReply(transcript, skipping: unresolved) else { return settled }
+        guard transcript.isComplete, Self.awaitsReply(transcript, skipping: unresolved) else {
+            return try await sayUnasked(continuing: transcript) ?? settled
+        }
         let nonce = Self.replyNonce(for: transcript.heads)
         // A head this device's brain heard before it was saved, and that reached the log some
         // other way (a limb's write, a crash before the bind): its reply is the one heard.
@@ -833,6 +836,38 @@ public actor TurnRunner {
         }
         await brain.landed(turn, nonce: owed.nonce)
         return turn
+    }
+
+    /// Writes the oldest words the brain said unasked, continuing `transcript`, and returns their
+    /// turn; nil when there are none, or when a head of the log is the person's: words that
+    /// continued from it would read as its reply, so they wait until it has one.
+    private func sayUnasked(continuing transcript: Transcript) async throws -> Turn? {
+        guard Self.hasRoomForUnasked(transcript), let words = await brain.unasked() else { return nil }
+        if let there = try await log.turn(appendedUnder: words.nonce) {
+            await brain.landed(there, nonce: words.nonce)
+            return nil
+        }
+        try Task.checkCancellation()
+        let turn: Turn?
+        do {
+            turn = try await writer.append(.assistant, words.text, continuing: transcript, nonce: words.nonce,
+                                           justRead: true, renewing: lease)
+        } catch TurnLogError.incompleteTranscript {
+            // The log moved since it was read: the next pass reads it again.
+            return nil
+        }
+        guard let turn else {
+            standing = .elsewhere
+            throw TurnRunnerError.displaced
+        }
+        await brain.landed(turn, nonce: words.nonce)
+        return turn
+    }
+
+    /// Whether words nobody asked for can go at the end of `transcript`: it has turns, and none of
+    /// its heads is the person's.
+    public static func hasRoomForUnasked(_ transcript: Transcript) -> Bool {
+        !transcript.heads.isEmpty && !awaitsReply(transcript)
     }
 
     /// True when a head of the transcript is the person's, and not one of `skipping`: words

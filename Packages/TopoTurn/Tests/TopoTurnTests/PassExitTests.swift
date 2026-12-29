@@ -187,6 +187,44 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         await lease.abandon()
     }
 
+    /// What the brain says unasked goes at the end of the log, once, and asks the brain nothing.
+    @Test func wordsSaidUnaskedGoAtTheEndOfTheLogOnce() async throws {
+        let store = InMemoryRecordDatabase()
+        let log = TurnLog(database: store)
+        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        let a1 = try await log.writer(for: DeviceID("pad")).append(.assistant, "a1", parents: [p1.ref])
+        let brain = ScriptedBrain(.success("never"))
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
+        let said = try #require(try await runner.answerPending(model: .sonnet))
+        #expect(said.role == .assistant && said.text == "Your tracker is ready." && said.parents == [a1.ref])
+        #expect(brain.landedNonces == ["unasked/m1"])
+        // The acknowledgement lost: found by its nonce and written no second time.
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(brain.says == nil)
+        #expect(try await log.read().ordered.map(\.text) == ["q1", "a1", "Your tracker is ready."])
+        #expect(brain.requests.isEmpty)
+        await lease.abandon()
+    }
+
+    /// The person's words waiting for a reply get it first: unasked words after them would read as it.
+    @Test func wordsSaidUnaskedWaitForTheReplyThePersonIsOwed() async throws {
+        let store = InMemoryRecordDatabase()
+        let log = TurnLog(database: store)
+        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        let brain = ScriptedBrain(.failure(Refused()), .success("a1"))
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
+        _ = try? await runner.answerPending(model: .sonnet)
+        #expect(try await log.read().ordered.map(\.text) == ["q1"], "said over a question with no reply")
+        let reply = try #require(try await runner.answerPending(model: .sonnet))
+        #expect(reply.text == "a1" && reply.parents == [p1.ref])
+        let said = try #require(try await runner.answerPending(model: .sonnet))
+        #expect(said.parents == [reply.ref])
+        await lease.abandon()
+    }
+
     /// The log's fetch by ID fails once the renewal has landed: the pass throws, the brain unasked.
     @Test func aProbeThatFailsAfterTheRenewalAsksTheBrainNothing() async throws {
         let store = InMemoryRecordDatabase()

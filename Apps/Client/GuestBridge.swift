@@ -34,10 +34,16 @@ protocol GuestConversation: Sendable {
     /// one nobody listens to any more included, and no process being ended — and answers whether
     /// the last process ended was confirmed gone, so that its transcript is final.
     func settle() async -> Bool
+    /// What the guest has said in turns of its own since this was last asked (`GuestSession.takeOwnWords`).
+    func takeOwnWords() async -> [GuestSession.OwnWords]
     /// Forgets the conversation: the next process starts a fresh session.
     func forget() async
     /// Where the guest stands, for the diagnostics screen.
     func status() async -> String
+}
+
+extension GuestConversation {
+    func takeOwnWords() async -> [GuestSession.OwnWords] { [] }
 }
 
 enum GuestBridgeError: Error, Equatable, CustomStringConvertible {
@@ -161,6 +167,14 @@ struct GuestLedger: Codable, Equatable, Sendable {
     /// words said under one are not given ahead of a read that would show their turn there.
     var settled: [String]?
     static let settledLimit = 32
+
+    /// What the guest said with nobody waiting for it that the log does not hold yet, oldest first.
+    var unasked: [Unasked]?
+
+    struct Unasked: Codable, Equatable, Sendable {
+        var nonce: String
+        var text: String
+    }
 
     /// An input given to the guest whose reply is not in the log yet.
     struct Pending: Codable, Equatable, Sendable {
@@ -656,6 +670,13 @@ actor GuestBridge: Brain {
         // Unread, the ledger stays as it is on disk; the reply is in the log under its nonce, and
         // the record is reconciled against it once the ledger can be read.
         guard readLedger() else { return }
+        if let index = ledger.unasked?.firstIndex(where: { $0.nonce == nonce }) {
+            // Its own words, so it is not told them.
+            ledger.seen.insert([reply.ref])
+            ledger.unasked?.remove(at: index)
+            try? save()
+            return
+        }
         let waiting = ledger.early?.firstIndex { $0.bound?.nonce == nonce }
         let held = ledger.pending?.nonce == nonce ? ledger.pending : nil
         guard let pending = held ?? waiting.flatMap({ ledger.early?[$0].bound }) else { return }
@@ -724,6 +745,21 @@ actor GuestBridge: Brain {
             break
         }
         return nil
+    }
+
+    /// The words are the guest's from a turn of its own, kept in the ledger from here, since the
+    /// session gives them once. Words that say there is nothing to say are no message.
+    func unasked() async -> UnaskedWords? {
+        guard readLedger() else { return nil }
+        let login = self.login
+        let said = await conversation.takeOwnWords().filter { !Inbox.isNothing($0.text) }
+        // Said to the last login, they are not this one's.
+        guard self.login == login else { return nil }
+        if !said.isEmpty {
+            ledger.unasked = (ledger.unasked ?? []) + said.map { .init(nonce: "unasked/\($0.id)", text: $0.text) }
+            try? save()
+        }
+        return ledger.unasked?.first.map { UnaskedWords(nonce: $0.nonce, text: $0.text) }
     }
 
     func use(model: ClaudeModel) async {
