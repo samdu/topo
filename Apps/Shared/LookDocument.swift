@@ -151,6 +151,15 @@ enum LookDocument {
         r.object("reading") { reading(&look.reading, $0) }
         r.object("setup") { setup(&look.setup, $0) }
         r.object("work") { work(&look.work, $0) }
+        r.object("things") { things(&look.things, $0) }
+    }
+
+    private static func things(_ value: inout Look.Things, _ r: Reader) {
+        r.bounded("dividerLength", &value.dividerLength, in: 16...200)
+        r.bounded("dividerThickness", &value.dividerThickness, in: 1...24)
+        r.bounded("dividerTouch", &value.dividerTouch, in: 28...80)
+        r.colour("dividerInk", &value.dividerInk)
+        r.colour("dividerLine", &value.dividerLine)
     }
 
     private static func work(_ value: inout Look.Work, _ r: Reader) {

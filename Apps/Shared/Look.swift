@@ -83,6 +83,8 @@ struct Look: Equatable, Sendable, CustomReflectable {
         var setup = Setup()
         /// The row under a person's turn saying what the guest did before it answered.
         var work = Work()
+        /// The Things beside the chat.
+        var things = Things()
 
         init(_ screen: Screen = .current) {
             transcript = Transcript(screen)
@@ -990,6 +992,17 @@ extension Look {
         var track = Theme.primary.opacity(0.25)
         /// A part that failed is drawn in the colour a failure is said in.
         var troubleInk = Theme.signal
+    }
+
+    /// The line and its handle where the Things and the chat meet, dragged to give one the other's room.
+    struct Things: Equatable, Sendable {
+        var dividerLength: CGFloat = 64
+        var dividerThickness: CGFloat = 6
+        /// How far across the handle answers a finger, which is wider than it is drawn.
+        var dividerTouch: CGFloat = 64
+        var dividerInk = Theme.textMuted
+        /// The hairline the handle stands on.
+        var dividerLine = Theme.border
     }
 
     /// The controls at the leading edge of the navigation bar, the mute and the model, each an
