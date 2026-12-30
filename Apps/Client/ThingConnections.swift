@@ -139,7 +139,7 @@ struct ThingConnections: View {
         } header: {
             Text("Connects to")
         } footer: {
-            Text(trouble ?? "\(thing.title) gets what it shows from here. A key goes only to the address it is under.")
+            Text(trouble ?? "\(thing.title) can use other addresses too. A key goes only to the address it is under.")
         }
         .onAppear(perform: read)
     }

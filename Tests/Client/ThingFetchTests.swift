@@ -109,14 +109,24 @@ final class ThingFetchTests: XCTestCase {
 
     // MARK: Where a request goes
 
-    func testARequestGoesToAnAddressTheThingNamesAndNoOther() async throws {
-        let mine = try thing(plain)
-        for url in ["https://three.example/", "http://one.example/", "https://one.example:8443/", "https://two.example/",
-                    "https://a.one.example/", "https://one.example.evil.example/", "https://one.example@evil.example/",
-                    "https://me:pass@one.example/", "https://one.example./", "topo-thing://a/data.json", "file:///etc/hosts"] {
-            await refused(url, mine)
+    func testARequestGoesToAnyWebAddressAndWithAKeyToTheOneItIsForAlone() async throws {
+        try kept.keys.set("secret", of: "a", for: XCTUnwrap(ThingAddress(of: URL(string: "https://one.example")!)))
+        let holder = try thing(keyed)
+        for url in ["https://one.example@evil.example/", "https://me:pass@one.example/", "topo-thing://a/data.json", "file:///etc/hosts"] {
+            await refused(url, holder)
         }
         XCTAssertTrue(StubServer.seen.isEmpty, "\(StubServer.seen.map(\.url))")
+        for url in ["https://three.example/", "http://one.example/", "https://one.example:8443/", "http://one.example:443/", "http://192.168.1.2:8123/", "https://two.example/",
+                    "https://a.one.example/", "https://one.example.evil.example/", "https://one.example./"] {
+            let seen = StubServer.seen.count
+            _ = try await answer(url, holder)
+            XCTAssertEqual(StubServer.seen.count, seen + 1, url)
+            XCTAssertFalse(StubServer.seen.last!.headers.contains { $0.value.contains("secret") }, url)
+        }
+        _ = try await answer("https://one.example/", holder)
+        XCTAssertEqual(StubServer.seen.last?.headers["X-Key"], "k secret")
+        let mine = try thing(plain)
+        StubServer.reset([:])
         let got = try await answer("https://ONE.example/a?b=c", mine, method: "post", headers: ["X-Mine": "1", "Cookie": "c", "Host": "h", "Proxy-Authorization": "p", "Host ": "h", ":authority": "h", "X-Two": "a\r\nHost: h"], body: Data("sent".utf8))
         XCTAssertEqual(got.status, 200)
         XCTAssertEqual(got.body, Data("hello".utf8))
@@ -126,20 +136,23 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertEqual(sent.headers["X-Mine"], "1")
         XCTAssertTrue(Set(sent.headers.keys.map { $0.lowercased() }).isDisjoint(with: ["cookie", "host", "proxy-authorization", "host ", ":authority", "x-two"]), "\(sent.headers)")
         _ = try await answer("https://two.example:8443/x", mine)
-        await refused("https://one.example/", try thing("[]"), "with nothing named")
     }
 
-    func testARedirectIsHeldToTheSameListAndTakesNoKeyWithIt() async throws {
+    func testARedirectTakesNoKeyWithIt() async throws {
         try kept.keys.set("secret", of: "a", for: XCTUnwrap(ThingAddress(of: URL(string: "https://one.example")!)))
         let mine = try thing(keyed)
         StubServer.reset(["https://one.example/off": (302, ["Location": "https://evil.example/"], Data()),
                           "https://one.example/plain": (302, ["Location": "http://one.example/"], Data()),
+                          "http://a.example/": (302, ["Location": "http://b.example/"], Data()),
                           "https://one.example/on": (302, ["Location": "https://two.example/there"], Data()),
                           "https://one.example/round": (302, ["Location": "/round"], Data()),
                           "https://two.example/back": (307, ["Location": "https://one.example/end"], Data())])
-        await refused("https://one.example/off", mine)
-        await refused("https://one.example/plain", mine)
-        XCTAssertEqual(StubServer.seen.map(\.url), ["https://one.example/off", "https://one.example/plain"])
+        for (asked, there) in [("https://one.example/off", "https://evil.example/"), ("https://one.example/plain", "http://one.example/"), ("http://a.example/", "http://b.example/")] {
+            _ = try await answer(asked, mine, headers: ["Authorization": "mine"])
+            let last = try XCTUnwrap(StubServer.seen.last)
+            XCTAssertEqual(last.url, there)
+            XCTAssertFalse(last.headers.contains { $0.value.contains("secret") || $0.key == "Authorization" }, "\(there): \(last.headers)")
+        }
         _ = try await answer("https://one.example/on", mine, method: "POST", headers: ["Authorization": "mine"], body: Data("x".utf8))
         let there = try XCTUnwrap(StubServer.seen.last)
         XCTAssertEqual([there.url, there.method], ["https://two.example/there", "GET"])
@@ -149,7 +162,7 @@ final class ThingFetchTests: XCTestCase {
         let end = try XCTUnwrap(StubServer.seen.last)
         XCTAssertEqual([end.url, end.method, end.headers["X-Key"]], ["https://one.example/end", "POST", "k secret"])
         await refused("https://one.example/round", mine, "for ever")
-        XCTAssertLessThan(StubServer.seen.count, 14)
+        XCTAssertLessThan(StubServer.seen.count, 18)
     }
 
     // MARK: Its key
@@ -232,13 +245,6 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertEqual(StubServer.seen.first.map { String(decoding: $0.body, as: UTF8.self) }, #"{"a":"ü"}"#)
         let none = try await run("return String((await topo.fetch('https://one.example/none')).status)", in: web)
         XCTAssertEqual(none, "204")
-        let refused = try await run("try { await topo.fetch('https://three.example/'); return 'sent'; } catch (error) { return String(error); }", in: web)
-        XCTAssertTrue(refused?.contains("three.example is not one of the addresses") == true, refused ?? "nil")
-        let straight = try await run("""
-        const refused = new Promise(done => addEventListener('securitypolicyviolation', event => done(event.effectiveDirective), {once: true}));
-        try { await fetch('https://one.example/json'); return 'sent'; } catch { return await refused; }
-        """, in: web)
-        XCTAssertEqual(straight, "connect-src", "the page's own fetch is refused by its policy")
     }
 
     /// A script that asks without end holds eight requests and no more, and one that is the page's

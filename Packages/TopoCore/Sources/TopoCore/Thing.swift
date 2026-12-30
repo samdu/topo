@@ -22,7 +22,7 @@ public struct Thing: Identifiable, Equatable, Sendable {
     public var symbol: String
     /// The live page it shows, for one that is not a page of its own.
     public var address: URL?
-    /// The addresses a page of its own may ask through `topo.fetch`, and no other.
+    /// The addresses a page of its own is for asking, and the only ones a key goes to.
     public var reaches: [ThingReach] = []
     /// The folder's own text files, by their path in it.
     public var files: [String: String]
@@ -125,8 +125,8 @@ public struct Thing: Identifiable, Equatable, Sendable {
             if let title = (read["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { thing.title = title }
             if let symbol = read["symbol"] as? String, !symbol.isEmpty { thing.symbol = symbol }
             if let url = read["url"], !(url is NSNull) {
-                guard let address = (url as? String).flatMap({ URL(string: $0) }), address.scheme?.lowercased() == "https", address.host() != nil else {
-                    thing.trouble = "the url in \(Self.about) is not an https address"
+                guard let address = (url as? String).flatMap({ URL(string: $0) }), ["http", "https"].contains(address.scheme?.lowercased()), address.host() != nil else {
+                    thing.trouble = "the url in \(Self.about) is not an http or https address"
                     return thing
                 }
                 thing.address = address
@@ -168,7 +168,7 @@ public struct ThingAddress: Hashable, Sendable {
     }
 }
 
-/// An address a Thing's page may ask: what for, in Topo's words, and the key it takes, if it does.
+/// An address a Thing's page asks: what for, in Topo's words, and the key it takes, if it does.
 public struct ThingReach: Equatable, Sendable {
     /// Names the key and the header it goes in. The key itself is the person's to give, and is in
     /// `ThingKeys`, never in the memory.
