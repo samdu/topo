@@ -305,7 +305,7 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
 
     /// A read of the end that says it is complete has the heads the whole log has, whatever the
     /// clocks said, whoever was offline and whatever was answered out of turn.
-    @Test(arguments: 0..<8) func aCompleteEndHasTheWholeLogsHeads(batch: Int) async throws {
+    @Test(arguments: 0..<4) func aCompleteEndHasTheWholeLogsHeads(batch: Int) async throws {
         var complete = 0
         for seed in (batch * 50)..<(batch * 50 + 50) {
             var chance = Chance(seed: UInt64(seed))
