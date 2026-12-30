@@ -42,7 +42,8 @@ struct ThingTool: Tool {
     }
 
     private static func line(_ thing: Thing) -> String {
-        let what = thing.trouble.map { "cannot be shown: \($0)" } ?? thing.address?.absoluteString ?? "a page of its own"
+        let what = thing.trouble.map { "cannot be shown: \($0)" } ?? thing.address?.absoluteString
+            ?? (thing.reaches.isEmpty ? "a page of its own" : "a page of its own, connected to " + thing.reaches.map(\.address.text).joined(separator: ", "))
         return "\(thing.slug)\t\(thing.title)\t\(what)"
     }
 }
