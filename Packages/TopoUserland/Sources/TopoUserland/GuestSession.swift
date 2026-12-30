@@ -907,9 +907,11 @@ public actor GuestSession {
             || resident.threads != threads || resident.conversation != conversation
     }
 
-    /// How long a process whose agent has ended is given to begin its report. Claude Code begins
-    /// one within milliseconds, of an agent that was stopped too. There is none of an agent that
-    /// ended while a tool of the person's turn ran: that turn is told of it.
+    /// How long a process is given to begin a turn of its own once an agent of its has ended, and
+    /// again after each such turn, since another may follow. Claude Code began one within 20 ms on a
+    /// Linux host, of an agent that was stopped too; how long it takes in the phone's guest is not
+    /// measured. There is none of an agent that ended while a tool of the person's turn ran: that
+    /// turn is told of it.
     static let reportGrace: Duration = .seconds(2)
 
     /// Whether `resident` is to be replaced now. A change of model, threshold or threads waits for

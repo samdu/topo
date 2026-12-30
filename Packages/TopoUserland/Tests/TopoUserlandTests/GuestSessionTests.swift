@@ -417,7 +417,7 @@ final class GuestSessionTests: XCTestCase {
         }
     }
 
-    /// Two notices that waited together, as 2.1.358 answered them: an agent and a command end while
+    /// Two notices that waited together, as 2.1.358 answered them, cut to the lines a session reads: an agent and a command end while
     /// the person is answered, the first notice's turn says nothing, and the next tells of both. The
     /// change waits for the words.
     func testAChangeOfModelWaitsThroughAReportThatSaysNothing() async throws {
