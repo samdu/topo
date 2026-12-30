@@ -109,6 +109,14 @@ enum ThingsPlan: Equatable {
         return held(share + step, of: end - start).map { $0 / (end - start) }
     }
 
+    /// What is between the line and where the two were last fitted to it, which is drawn over with
+    /// nothing until they are again.
+    func gap(from line: CGFloat, to fitted: CGFloat, in bounds: CGRect) -> CGRect {
+        let (start, length) = (min(line, fitted), showsBoth ? abs(line - fitted) : 0)
+        return self == .beside ? CGRect(x: start, y: bounds.minY, width: length, height: bounds.height)
+            : CGRect(x: bounds.minX, y: start, width: bounds.width, height: length)
+    }
+
     private func extent(of bounds: CGRect) -> (CGFloat, CGFloat) {
         self == .beside ? (bounds.minX, bounds.maxX) : (bounds.minY, bounds.maxY)
     }
@@ -133,6 +141,11 @@ extension ThingsDesk {
     /// middle. A device part folded has them meet at its crease, and open again as they were.
     func share(for plan: ThingsPlan, folded: Bool) -> CGFloat? {
         folded ? nil : shares[plan.key].map { CGFloat($0) }
+    }
+
+    /// The share the two are fitted to, which a finger on the line leaves behind.
+    func fitted(for plan: ThingsPlan, folded: Bool) -> CGFloat? {
+        folded ? nil : (drawn ?? shares)[plan.key].map { CGFloat($0) }
     }
 }
 
@@ -188,10 +201,10 @@ struct ThingsBeside<Chat: View>: View {
     }
 }
 
-/// The two halves and the line between them. It alone reads where the line is, so a drag lays the
-/// halves out again at each step and runs nothing else of theirs: they are made by the view above,
-/// and are the same values from one step to the next.
-private struct ThingsSplit<Things: View, Chat: View>: View {
+/// The two halves and the line between them. It alone reads where the line is, so a step of a drag
+/// moves the line and runs nothing of the halves: they are made by the view above, and are the same
+/// values from one step to the next.
+struct ThingsSplit<Things: View, Chat: View>: View {
     var plan: ThingsPlan
     var fold: CGRect?
     var folded: Bool
@@ -209,9 +222,14 @@ private struct ThingsSplit<Things: View, Chat: View>: View {
 
     var body: some View {
         ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: desk.share(for: plan, folded: folded),
-                     writing: desk.chatIsWritten) {
+                     fitted: desk.fitted(for: plan, folded: folded), writing: desk.chatIsWritten) {
             things
             chat
+            Rectangle()
+                .fill(.background)
+                .ignoresSafeArea(.container, edges: plan == .beside ? .vertical : .horizontal)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             if plan.showsBoth {
                 ThingsDivider(plan: plan, bounds: bounds, fold: fold, folded: folded, desk: desk)
                     // Turned under a finger, it is another line and the drag is over: an iPad has them
@@ -236,6 +254,7 @@ private struct ThingsHalves: Layout {
     var fold: CGRect?
     var chatFirst: Bool
     var share: CGFloat?
+    var fitted: CGFloat?
     var writing: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -244,13 +263,15 @@ private struct ThingsHalves: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let fold = fold?.offsetBy(dx: bounds.minX, dy: bounds.minY)
-        let frames = plan.frames(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
+        let frames = plan.frames(in: bounds, fold: fold, chatFirst: chatFirst, share: fitted, writing: writing)
         for (view, frame) in zip(subviews, [frames.things, frames.chat]) {
             view.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
         }
-        guard subviews.count > 2 else { return }
         let meet = plan.boundary(in: bounds, fold: fold, chatFirst: chatFirst, share: share, writing: writing)
-        subviews[2].place(at: plan == .beside ? CGPoint(x: meet, y: bounds.midY) : CGPoint(x: bounds.midX, y: meet),
+        let gap = plan.gap(from: meet, to: plan.boundary(in: bounds, fold: fold, chatFirst: chatFirst, share: fitted, writing: writing), in: bounds)
+        subviews[2].place(at: gap.origin, proposal: ProposedViewSize(gap.size))
+        guard subviews.count > 3 else { return }
+        subviews[3].place(at: plan == .beside ? CGPoint(x: meet, y: bounds.midY) : CGPoint(x: bounds.midX, y: meet),
                           anchor: .center, proposal: .unspecified)
     }
 }
@@ -287,6 +308,9 @@ private struct ThingsDivider: View {
             .frame(width: across ? touch : bounds.width, height: across ? bounds.height : touch)
             .contentShape(DividerReach(across: across, handle: max(length, touch)))
             .gesture(drag)
+            // A drag the system calls off ends with no word but this.
+            .onChange(of: from == nil) { _, isOver in if isOver { desk.endDrag() } }
+            .onDisappear { desk.endDrag() }
             .onTapGesture(count: 2) { desk.shares[plan.key] = nil }
             .allowsHitTesting(movable)
             .accessibilityElement()
@@ -321,7 +345,7 @@ private struct ThingsDivider: View {
                 // A drag under way as the device folds, or as a keyboard takes the room, sets nothing.
                 guard !folded, plan.hasRoom(in: bounds) else { return }
                 let moved = plan == .beside ? value.translation.width : value.translation.height
-                desk.shares[plan.key] = plan.share(at: (from ?? meet) + moved, in: bounds, fold: fold, chatFirst: desk.chatFirst).map { Double($0) }
+                desk.drag(plan.key, to: plan.share(at: (from ?? meet) + moved, in: bounds, fold: fold, chatFirst: desk.chatFirst).map { Double($0) })
             }
     }
 
