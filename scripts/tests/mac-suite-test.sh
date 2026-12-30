@@ -114,7 +114,7 @@ case "$*" in
   -version) [ ! -e "${DEVELOPER_DIR:-/nonexistent}/broken" ] || exit 1
     if [ -n "${DEVELOPER_DIR-}" ]; then echo "Xcode $(plutil -extract CFBundleShortVersionString raw -o - "$DEVELOPER_DIR/../version.plist")"; else echo "Xcode ${FAKE_XCODE:-'"$pin"'}"; fi; echo "Build version 1" ;;
   build-for-testing*) echo "${DEVELOPER_DIR-selected}" >> "$CALLS.developer"; exit 0 ;;
-  -showBuildSettings*) echo "[{\"target\":\"Topo\",\"buildSettings\":{\"TARGET_BUILD_DIR\":\"$PRODUCTS\",\"FULL_PRODUCT_NAME\":\"${FAKE_PRODUCT:-Topo.app}\"}}]" ;;
+  -showBuildSettings*) echo "[{\"target\":\"TopoWidgets\",\"buildSettings\":{\"TARGET_BUILD_DIR\":\"$PRODUCTS\",\"FULL_PRODUCT_NAME\":\"TopoWidgets.appex\"}},{\"target\":\"Topo\",\"buildSettings\":{\"TARGET_BUILD_DIR\":\"$PRODUCTS\",\"FULL_PRODUCT_NAME\":\"${FAKE_PRODUCT:-Topo.app}\"}}]" ;;
   *test-without-building*-only-testing:TopoUITests*)
     # What the app did with its container under the tests: downloaded Claude Code over the one
     # placed, lost it, or left a folder that cannot be read.
@@ -194,7 +194,7 @@ fake "$work/bin/xcrun" '
 case "$1 $2" in
   "simctl list") [ -z "${FAKE_NO_RUNTIMES-}" ] || { echo "{\"devices\":{}}"; exit 0; }; stale=""; for pid in ${FAKE_LEFT_PIDS-}; do stale="$stale{\"name\":\"topo-validate-unit-$pid\",\"udid\":\"LEFT-$pid\",\"deviceTypeIdentifier\":\"type.iPhone\"},"; done; echo "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-3\":[$stale{\"name\":\"iPhone 1\",\"deviceTypeIdentifier\":\"type.iPhone\"}],\"com.apple.CoreSimulator.SimRuntime.watchOS-27-3\":[{\"name\":\"Apple Watch 1\",\"deviceTypeIdentifier\":\"type.Watch\"}]}}" ;;
   "simctl create") echo "UDID-$3" ;;
-  "simctl get_app_container") case "${FAKE_NO_CONTAINER-}" in "") ;; after) ! grep -q "^xcodebuild test-without-building" "$CALLS" || exit 2 ;; *) exit 2 ;; esac; mkdir -p "$CALLS.container"; echo "$CALLS.container" ;;
+  "simctl get_app_container") case "${FAKE_NO_CONTAINER-}" in "") ;; last) [ "$(grep -c "^xcrun simctl get_app_container" "$CALLS")" -lt 3 ] || exit 2 ;; *) exit 2 ;; esac; mkdir -p "$CALLS.container"; echo "$CALLS.container" ;;
 esac'
 # The scripts' own tests are not this test's to run again: each is a fake that passes.
 mkdir -p "$tree/scripts/tests"
@@ -400,7 +400,7 @@ is "the quiet part: the target is required of its results" "$(calls "ci-require-
 is "the quiet part: the microphone's class is required out of them" "$(calls "ci-require-tests.sh absent $RESULTS_DIR/Topo-ui-quiet.xcresult TopoUITests/MicrophonePressTests\$")" 1
 is "the quiet part: nothing is required by name" "$(calls 'ci-require-tests.sh named')" 0
 is "the quiet part: its simulator is deleted" "$(calls 'xcrun simctl delete')" "$(calls 'xcrun simctl create')"
-is "the quiet part: the app's data container is read on its own simulator" "$(sed -n '/^xcodebuild test-without-building/,$p' "$CALLS" | grep -c "^xcrun simctl get_app_container UDID-topo-validate-ui-[0-9]* zone.hexagon.topo data$")" 2
+is "the quiet part: the app's data container is read on its own simulator" "$(grep -c "^xcrun simctl get_app_container UDID-topo-validate-ui-[0-9]* zone.hexagon.topo data$" "$CALLS")" 3
 is "the quiet part: the container is read after the tests and before the simulator goes" \
   "$(grep -E '^xcrun simctl (get_app_container|shutdown|delete)|^xcodebuild test-without-building' "$CALLS" | cut -d' ' -f1-3 | tr '\n' '|')" \
   "xcrun simctl get_app_container|xcodebuild test-without-building -project|xcrun simctl get_app_container|xcrun simctl get_app_container|xcrun simctl shutdown|xcrun simctl delete|"
@@ -462,7 +462,7 @@ models every-file-named "1:topo_ui:quiet=failure " \
 models empty-homes "0:topo_ui:quiet=success " "No ear or voice model" "$support/Voice/phonon-40m-en/" "$support/FluidAudio/Models/"
 models the-guests-downloads "0:topo_ui:quiet=success " "" "$support/Models/claude-code/claude" "$support/Models/alpine-bash/.verified.json"
 models elsewhere-in-the-container "0:topo_ui:quiet=success " "" "$support/notes.json" "Library/Caches/x"
-FAKE_NO_CONTAINER=after models no-container "1:topo_ui:quiet=failure " "could not be read"
+FAKE_NO_CONTAINER=last models no-container "1:topo_ui:quiet=failure " "could not be read"
 UNREADABLE="$support/Voice/phonon-40m-en" models a-home-not-listable "1:topo_ui:quiet=failure " "could not be read|Voice/phonon-40m-en" "$support/Voice/phonon-40m-en/c.bin"
 UNREADABLE="$support/Voice/phonon-40m-en/mimi" models a-folder-in-a-home-not-listable "1:topo_ui:quiet=failure " "could not be read|Voice/phonon-40m-en/mimi|$support/Voice/phonon-40m-en/c.bin" \
   "$support/Voice/phonon-40m-en/c.bin" "$support/Voice/phonon-40m-en/mimi/d.bin"
