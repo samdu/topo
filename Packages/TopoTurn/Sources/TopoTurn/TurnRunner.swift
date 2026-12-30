@@ -515,7 +515,12 @@ public actor TurnRunner {
     private func lookedAhead(_ nonce: String) async throws -> LeaseOutcome? {
         guard order.ran.isEmpty || order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0,
               !away, !(await lease.isPrimary()), !(await brain.began(nonce: nonce)) else { return nil }
-        if let holder = try await lease.look() { return .held(by: holder) }
+        do {
+            if let holder = try await lease.look() { return .held(by: holder) }
+        } catch {
+            if !(error is CancellationError) { away = true }
+            throw error
+        }
         return await lease.lastReadIsOwn ? nil : .vacant(await lease.lastRead)
     }
 
