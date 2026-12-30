@@ -637,6 +637,41 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertEqual(text("Phone.md", in: device.obsidianVault), "the phone's", "the folder before is left whole")
     }
 
+    /// A folder picked straight from Topo's own storage, other than the one that is set, takes what this
+    /// device has and changes it for every device; the folder before is left whole.
+    func testAnotherFolderChosenFromToposStorageIsTheOneForAll() async throws {
+        let device = makeDevice(), other = second(device)
+        let database = InMemoryRecordDatabase()
+        try await write("eggs", to: groceries, in: database, as: hub, at: t0)
+        let phone = memory(database, on: device), pad = memory(database, on: other, as: DeviceID("pad"))
+        await phone.sync()
+        _ = await phone.keepInICloudDrive(device.obsidianVault)
+        await pad.sync()
+        let chosen = await pad.keepInICloudDrive(device.iCloudDriveRoot)
+        XCTAssertNil(chosen)
+        let made = try XCTUnwrap(pad.home.folder)
+        XCTAssertEqual(text("Groceries.md", in: made), "eggs")
+        XCTAssertEqual(text("Groceries.md", in: device.obsidianVault), "eggs")
+        let said = try await MemoryStore(database: database).place()
+        XCTAssertEqual(said, VaultHome.place(of: made, ubiquityRoot: device.ubiquityRoot))
+    }
+
+    /// What another device wrote and could not be kept is said, and the pass's own work stands.
+    func testAVersionThatCannotBeKeptIsSaid() async throws {
+        let device = makeDevice()
+        let nowhere = device.root.appendingPathComponent("nowhere")
+        let memory = memory(InMemoryRecordDatabase(), on: device, versions: { [t0] url in
+            url.lastPathComponent == "Groceries.md" ? [ConflictVersion(url: nowhere, date: t0, device: "iPad") {}] : []
+        })
+        await memory.sync()
+        _ = await memory.keepInICloudDrive(device.obsidianVault)
+        put("from the phone", at: "Groceries.md", in: device.obsidianVault)
+        await memory.sync()
+        XCTAssertEqual(memory.lastError?.message.contains("Groceries.md"), true)
+        XCTAssertNotNil(memory.lastSync)
+        XCTAssertEqual(memory.conflicts, [])
+    }
+
     /// A folder iCloud has not brought whole says nothing of what it holds, and nothing goes into it.
     func testAFolderNotAllHereIsNotMovedInto() async throws {
         let device = makeDevice()
