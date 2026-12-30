@@ -339,7 +339,8 @@ private struct ThingsDivider: View {
             .frame(width: across ? touch : bounds.width, height: across ? bounds.height : touch)
             .contentShape(DividerReach(across: across, handle: max(length, touch)))
             .gesture(drag)
-            // A drag the system calls off ends with no word but this.
+            // A drag the system calls off ends with no word but this, and one over between two updates
+            // of this view with none but `onEnded`.
             .onChange(of: from == nil) { _, isOver in if isOver { desk.endDrag() } }
             .onDisappear { desk.endDrag() }
             .onTapGesture(count: 2) { desk.shares[plan.key] = nil }
@@ -378,6 +379,7 @@ private struct ThingsDivider: View {
                 let moved = plan == .beside ? value.translation.width : value.translation.height
                 desk.drag(plan.key, to: plan.share(at: (from ?? meet) + moved, in: bounds, fold: fold, chatFirst: desk.chatFirst).map { Double($0) })
             }
+            .onEnded { _ in desk.endDrag() }
     }
 
     private func step(_ by: CGFloat) {
