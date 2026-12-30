@@ -1003,20 +1003,18 @@ import TopoCoreTesting
         try await inTemporaryDirectory { directory in
             let w = try await store.writer(for: hub)
             try await w.write("from the hub", to: note, continuing: store.read(), at: t0)
-            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            let watch = CoordinationWatch()
+            let mirror = VaultMirror(directory: directory, store: store, device: phone, asking: watch.asking)
             try await mirror.sync(at: t0 + 1)
             let before = read(".topo/mirror.json", in: directory)
             let second = VaultPath("people/helen.md")!
             try await w.write("# Helen", to: second, continuing: store.read(), at: t0 + 2)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
-            holder.take()
+            watch.holdNextWrite(with: holder)
             let sync = Task { try await mirror.sync(at: t0 + 3) }
-            // Waited for rather than slept on: the file lands whenever the pass gets there, and
-            // the save behind it waits for the holder however long that takes.
-            let helen = directory.appendingPathComponent("people/helen.md")
-            #expect(await eventually { (try? String(contentsOf: helen, encoding: .utf8)) == "# Helen" },
-                    "the file went down first")
+            #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
+            #expect(read("people/helen.md", in: directory) == "# Helen", "the file went down first")
             #expect(read(".topo/mirror.json", in: directory) == before, "and the save is waiting for them")
             holder.release()
 
@@ -1043,7 +1041,7 @@ import TopoCoreTesting
             try await w.write("# Helen", to: second, continuing: store.read(), at: t0 + 2)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
-            holder.take()
+            watch.holdNextWrite(with: holder)
             let sync = Task { try await mirror.sync(at: t0 + 3) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             sync.cancel()
@@ -1053,6 +1051,185 @@ import TopoCoreTesting
             #expect(read(".topo/mirror.json", in: directory) == before,
                     "a pass that stopped wrote a baseline for what it did not finish")
             #expect(read("people/helen.md", in: directory) == "# Helen", "what it did write stands")
+        }
+    }
+
+    /// A sync that does all its work and stops as its baseline is written: the app ended, the hub
+    /// killed. The mirror has synced before, so only the write of the baseline is held.
+    private func stoppedSync(_ mirror: VaultMirror, _ watch: CoordinationWatch, in directory: URL, at now: Date) async throws {
+        let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
+        watch.holdNextWrite(with: holder)
+        let sync = Task { try await mirror.sync(at: now) }
+        #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
+        sync.cancel()
+        holder.release()
+        await #expect(throws: CancellationError.self) { try await sync.value }
+    }
+
+    /// What a stopped pass sent is no new edit at the next: the text another device has made of
+    /// it since stands, and nothing is a conflict.
+    @Test func anEditSentByAPassThatStoppedIsNotSentAgainOverANewerOne() async throws {
+        try await inTemporaryDirectory { here in
+            try await inTemporaryDirectory { there in
+                let theirs = VaultMirror(directory: there, store: store, device: phone)
+                let watch = CoordinationWatch()
+                let mine = VaultMirror(directory: here, store: store, device: hub, asking: watch.asking)
+                try write("milk", to: "list.md", in: here)
+                try await mine.sync(at: t0)
+                try await theirs.sync(at: t0 + 1)
+
+                try write("milk, eggs", to: "list.md", in: here)
+                try await stoppedSync(mine, watch, in: here, at: t0 + 2)
+                try await theirs.sync(at: t0 + 3)
+                #expect(read("list.md", in: there) == "milk, eggs")
+                try write("milk, eggs, bread", to: "list.md", in: there)
+                try await theirs.sync(at: t0 + 4)
+
+                try await VaultMirror(directory: here, store: store, device: hub).sync(at: t0 + 5)
+                #expect(read("list.md", in: here) == "milk, eggs, bread")
+                #expect(try await store.read().isForked(VaultPath("list.md")!) == false)
+                #expect(try await store.read().files.count == 1)
+            }
+        }
+    }
+
+    /// The same for a deletion: a file made again elsewhere since is not taken away.
+    @Test func aDeletionSentByAPassThatStoppedIsNotSentAgain() async throws {
+        try await inTemporaryDirectory { here in
+            try await inTemporaryDirectory { there in
+                let theirs = VaultMirror(directory: there, store: store, device: phone)
+                let watch = CoordinationWatch()
+                let mine = VaultMirror(directory: here, store: store, device: hub, asking: watch.asking)
+                try write("milk", to: "list.md", in: here)
+                try await mine.sync(at: t0)
+                try await theirs.sync(at: t0 + 1)
+
+                try FileManager.default.removeItem(at: here.appendingPathComponent("list.md"))
+                try await stoppedSync(mine, watch, in: here, at: t0 + 2)
+                try await theirs.sync(at: t0 + 3)
+                #expect(read("list.md", in: there) == nil)
+                try write("bread", to: "list.md", in: there)
+                try await theirs.sync(at: t0 + 4)
+
+                try await VaultMirror(directory: here, store: store, device: hub).sync(at: t0 + 5)
+                #expect(read("list.md", in: here) == "bread")
+                #expect(try await store.read().isForked(VaultPath("list.md")!) == false)
+            }
+        }
+    }
+
+    /// A first sync that stopped leaves files and no baseline. What was changed or deleted
+    /// elsewhere before the next is not brought back from them.
+    @Test func aFirstSyncThatStoppedBringsNothingOldBack() async throws {
+        try await inTemporaryDirectory { here in
+            try await inTemporaryDirectory { there in
+                let theirs = VaultMirror(directory: there, store: store, device: phone)
+                for name in ["same.md", "changed.md", "deleted.md"] { try write("old", to: name, in: there) }
+                try await theirs.sync(at: t0)
+                try await VaultMirror(directory: here, store: store, device: hub).sync(at: t0 + 1)
+                // What stopping before the first baseline leaves.
+                try FileManager.default.removeItem(at: here.appendingPathComponent(".topo"))
+                #expect(read("changed.md", in: here) == "old")
+
+                try write("new", to: "changed.md", in: there)
+                try FileManager.default.removeItem(at: there.appendingPathComponent("deleted.md"))
+                try await theirs.sync(at: t0 + 2)
+                try write("mine", to: "added.md", in: here)
+
+                try await VaultMirror(directory: here, store: store, device: hub).sync(at: t0 + 3)
+                try await theirs.sync(at: t0 + 4)
+                for folder in [here, there] {
+                    #expect(read("same.md", in: folder) == "old")
+                    #expect(read("changed.md", in: folder) == "new")
+                    #expect(read("deleted.md", in: folder) == nil)
+                    #expect(read("added.md", in: folder) == "mine")
+                }
+                #expect(try await store.read().files.count == 3)
+            }
+        }
+    }
+
+    /// The same for text a stopped pass had written into the folder and not for its own.
+    @Test func anEditReceivedByAPassThatStoppedIsNotSentBack() async throws {
+        try await inTemporaryDirectory { here in
+            try await inTemporaryDirectory { there in
+                let watch = CoordinationWatch()
+                let mine = VaultMirror(directory: here, store: store, device: hub, asking: watch.asking)
+                let theirs = VaultMirror(directory: there, store: store, device: phone)
+                try write("one", to: "list.md", in: there)
+                try await theirs.sync(at: t0)
+                try await mine.sync(at: t0 + 1)
+                try write("two", to: "list.md", in: there)
+                try await theirs.sync(at: t0 + 2)
+                try await stoppedSync(mine, watch, in: here, at: t0 + 3)
+                #expect(read("list.md", in: here) == "two")
+                try write("three", to: "list.md", in: there)
+                try await theirs.sync(at: t0 + 4)
+
+                try await VaultMirror(directory: here, store: store, device: hub).sync(at: t0 + 5)
+                #expect(read("list.md", in: here) == "three")
+                #expect(try await store.read().isForked(VaultPath("list.md")!) == false)
+            }
+        }
+    }
+
+    /// The whole folder taken away under a mirror that goes on running, in Files, in Finder or by
+    /// a command, is not every note in it deleted: the next sync fills it again.
+    @Test func theFolderTakenAwayWholeIsFilledAgainAndDeletesNothing() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            for name in ["a.md", "b.md", "people/helen.md"] { try write(name, to: name, in: directory) }
+            try await mirror.sync(at: t0)
+            try FileManager.default.removeItem(at: directory)
+            try await mirror.sync(at: t0 + 1)
+            #expect(try await store.read().files.count == 3)
+            for name in ["a.md", "b.md", "people/helen.md"] { #expect(read(name, in: directory) == name) }
+        }
+    }
+
+    /// A link put where the folder was is to a folder somebody else keeps, another mirror's it
+    /// may be: nothing is read from it, written to it or taken for a deletion.
+    @Test func aLinkWhereTheFolderWasIsNotSynced() async throws {
+        try await inTemporaryDirectory { directory in
+            try await inTemporaryDirectory { theirs in
+                let mirror = VaultMirror(directory: directory, store: store, device: phone)
+                try write("mine", to: "a.md", in: directory)
+                try await mirror.sync(at: t0)
+                try write("theirs", to: "b.md", in: theirs)
+                try FileManager.default.removeItem(at: directory)
+                try FileManager.default.createSymbolicLink(atPath: directory.path(percentEncoded: false).trimmingSlash,
+                                                           withDestinationPath: theirs.path(percentEncoded: false))
+                await #expect(throws: (any Error).self) { try await mirror.sync(at: t0 + 1) }
+                #expect(try await store.read().files.keys.map(\.string) == ["a.md"])
+                #expect(read("a.md", in: theirs) == nil)
+                #expect(read(".topo/mirror.json", in: theirs) == nil)
+                #expect(read("b.md", in: theirs) == "theirs")
+            }
+        }
+    }
+
+    /// Putting a note back to what it said before, or a deleted one back where it was, is an edit
+    /// like any other wherever the folder had been shown what it replaces.
+    @Test func aNotePutBackToAnOlderTextIsAnEdit() async throws {
+        try await inTemporaryDirectory { here in
+            try await inTemporaryDirectory { there in
+                let mine = VaultMirror(directory: here, store: store, device: hub)
+                let theirs = VaultMirror(directory: there, store: store, device: phone)
+                try write("one", to: "list.md", in: here)
+                try write("one", to: "gone.md", in: here)
+                try await mine.sync(at: t0)
+                try write("two", to: "list.md", in: here)
+                try FileManager.default.removeItem(at: here.appendingPathComponent("gone.md"))
+                try await mine.sync(at: t0 + 1)
+                try await mine.sync(at: t0 + 1)
+                try write("one", to: "list.md", in: here)
+                try write("one", to: "gone.md", in: here)
+                // A new mirror each time, as each launch has.
+                try await VaultMirror(directory: here, store: store, device: hub).sync(at: t0 + 2)
+                try await theirs.sync(at: t0 + 3)
+                #expect(read("list.md", in: there) == "one")
+                #expect(read("gone.md", in: there) == "one")
+            }
         }
     }
 
@@ -1254,10 +1431,21 @@ actor InterruptedQueryDatabase: ForwardingDatabase {
 final class CoordinationWatch: @unchecked Sendable {
     private let lock = NSLock()
     private var writes: [(path: String, at: ContinuousClock.Instant)] = []
+    private var coming: CoordinatedHolder?
+
+    /// Has `holder` take its file as a write of it is about to be asked for, so that the reads of
+    /// it a pass makes earlier go through and the write waits.
+    func holdNextWrite(with holder: CoordinatedHolder) { lock.withLock { coming = holder } }
 
     var asking: @Sendable (URL, Bool) -> Void {
         { [self] url, reading in
             guard !reading else { return }
+            let holder: CoordinatedHolder? = lock.withLock {
+                guard let next = coming, next.url.standardizedFileURL.path == url.standardizedFileURL.path else { return nil }
+                coming = nil
+                return next
+            }
+            holder?.take()
             let now = ContinuousClock.now
             lock.withLock { writes.append((url.standardizedFileURL.path, now)) }
         }
@@ -1265,9 +1453,9 @@ final class CoordinationWatch: @unchecked Sendable {
 
     func parked(behind holder: CoordinatedHolder) async -> Bool {
         let held = holder.url.standardizedFileURL.path
-        guard let taken = holder.takenAt else { return false }
         return await eventually {
-            self.lock.withLock {
+            guard let taken = holder.takenAt else { return false }
+            return self.lock.withLock {
                 self.writes.contains { $0.at >= taken && ($0.path == held || $0.path.hasPrefix(held + "/")) }
             }
         }
@@ -1519,4 +1707,8 @@ actor Gate {
             #expect(left.isEmpty, "the mirror's own scratch accumulates in the person's vault: \(left)")
         }
     }
+}
+
+private extension String {
+    var trimmingSlash: String { count > 1 && hasSuffix("/") ? String(dropLast()) : self }
 }

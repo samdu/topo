@@ -372,6 +372,8 @@ public enum MemoryError: Error, Sendable {
     case damagedNote(RecordID)
     /// A file in the mirror directory is not at a path a vault can hold.
     case notAVaultPath(String)
+    /// A link stands where the mirror's folder goes, so what it leads to is not this mirror's.
+    case linkedVault
     /// A setting was being written from more than one place at once and
     /// this writer kept losing. Nothing was applied.
     case settingContended(RecordID)
