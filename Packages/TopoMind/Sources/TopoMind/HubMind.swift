@@ -268,7 +268,7 @@ public actor HubMind {
         self.fetch = fetch
         self.model = model
         self.poll = poll
-        self.answeringPoll = answeringPoll ?? min(poll, HubMind.standardAnsweringPoll)
+        self.answeringPoll = answeringPoll ?? (poll < HubMind.standardPoll ? poll : HubMind.standardAnsweringPoll)
         self.holdBound = TimeInterval(holdBound.components.seconds) + TimeInterval(holdBound.components.attoseconds) / 1e18
         self.holdCheck = holdCheck
         self.comingBound = comingBound
@@ -276,11 +276,13 @@ public actor HubMind {
         self.observe = observe
     }
 
-    /// Ten seconds: the poll while this Mac does not hold the lease (a phone does, or it lapsed). A
+    /// Three seconds: the poll while this Mac does not hold the lease (a phone does, or it lapsed),
+    /// inside the four a phone leaves a Mac to start the mind (`ClaimOrder.step`), so one that is
+    /// awake finds the turn in its place with no nudge and no push. A
     /// pass with nothing waiting is one request, the zone's change feed, and touches nothing else
     /// (`TurnRunner.answerPending`). While it holds the lease the poll is `standardAnsweringPoll`;
     /// on the LAN a phone's nudge starts a pass at once.
-    public static let standardPoll: Duration = .seconds(10)
+    public static let standardPoll: Duration = .seconds(3)
 
     /// Five seconds: the poll while this Mac holds the lease, which off the LAN, with the push at
     /// APNs' low priority, is how a turn is found. A pass with nothing waiting is one request (the
@@ -676,7 +678,9 @@ public actor HubMind {
         requested = .start
         await publish()
         while current(g) {
-            await wait(g, for: againAfterNudge > 0 ? .seconds(1) : (await lease.isPrimary() ? answeringPoll : poll))
+            // A second Mac's own place in the order comes between polls (`TurnRunner.claimsIn`).
+            let place = await runner.claimsIn.map { Duration.seconds(max($0, 0.05)) } ?? poll
+            await wait(g, for: againAfterNudge > 0 ? .seconds(1) : (await lease.isPrimary() ? answeringPoll : min(poll, place)))
             guard current(g) else { return }
             let source = requested ?? (againAfterNudge > 0 ? .nudge : .poll)
             requested = nil

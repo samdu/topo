@@ -35,7 +35,7 @@ What the code writes and asks for, and so what each environment's schema has to 
 | topo | `Alert` | `hub` String, `title` String, `body` String, `at` Date/Time, `sequence` Int64 | `sequence` queryable, sortable |
 | topo | `ReplyAlert` | `hub` String, `title` String, `body` String, `at` Date/Time, `sequence` Int64 | `sequence` queryable, sortable |
 | topo | `NudgeKey` | `hub` String, `identity` String, `secret` String, `port` Int64, `publicEndpoint` String, `mintedAt` Date/Time | |
-| topo | `Device` | `name` String, `kind` String, `publicKey` String, `endpoints` List\<String>, `pairedWith` List\<String>, `registeredAt` Date/Time, `seenAt` Date/Time | |
+| topo | `Device` | `name` String, `kind` String, `publicKey` String, `endpoints` List\<String>, `pairedWith` List\<String>, `registeredAt` Date/Time, `seenAt` Date/Time, `signedIn` Int(64) | |
 | topo | `NoticeAnswer` | `notice` String, `outcome` String, `button` String, `sender` String, `device` String, `at` Date/Time, `nonce` String, `done` Int64, `marker` String, `status` String, `sequence` Int64 | `sequence` queryable, sortable |
 | topo | `Surface` | `slot` String, `document` String, `revision` Int64, `updated` Date/Time, `runner` String, `imageNames` List\<String>, `images` List\<Asset>, `cleared` Int64 | `updated` queryable, sortable |
 | board | `Card` | `device` String, `sequence` Int64, `card` String, `owner` String, `body` String, `state` String, `parents` List\<String>, `at` Date/Time, `nonce` String | `device` queryable; `sequence` queryable, sortable |

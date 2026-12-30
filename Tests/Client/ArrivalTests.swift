@@ -20,9 +20,10 @@ final class ArrivalTests: XCTestCase {
         guard case .primary = try await lease.acquire() else { return XCTFail("claim") }
     }
 
-    private func register(_ database: InMemoryRecordDatabase, _ id: DeviceID, _ kind: Device.Kind, seen: Date = Date()) async throws {
+    private func register(_ database: InMemoryRecordDatabase, _ id: DeviceID, _ kind: Device.Kind, seen: Date = Date(),
+                          signedIn: Bool? = true) async throws {
         _ = try await DeviceDirectory(database: database).register(Device(
-            id: id, name: "x", kind: kind, publicKey: "", registeredAt: seen, seenAt: seen))
+            id: id, name: "x", kind: kind, publicKey: "", registeredAt: seen, seenAt: seen, signedIn: signedIn))
     }
 
     private func others(_ database: any RecordDatabase) async -> Bool? {
@@ -48,6 +49,46 @@ final class ArrivalTests: XCTestCase {
         try await lease(leased, holder: DeviceID("mac-test"))
         let held = await others(leased)
         XCTAssertEqual(held, true)
+    }
+
+    /// Two devices never signed in to Claude. Mutant: each counting the other, so both show a chat
+    /// nothing answers and neither offers the sign-in.
+    func testADeviceNotSignedInCouldAnswerNothingAndDoesNotCount() async throws {
+        let db = InMemoryRecordDatabase()
+        let pad = DeviceID("ios-pad")
+        try await register(db, pad, .pad, signedIn: false)
+        let unsigned = await others(db)
+        XCTAssertEqual(unsigned, false)
+        // It ran the mind before its login ended.
+        try await lease(db, holder: pad)
+        let leased = await others(db)
+        XCTAssertEqual(leased, false)
+        try await register(db, pad, .pad, signedIn: true)
+        let signed = await others(db)
+        XCTAssertEqual(signed, true)
+        // A Mac does not say, and counts.
+        let macs = InMemoryRecordDatabase()
+        try await register(macs, DeviceID("mac-test"), .mac, signedIn: nil)
+        let mac = await others(macs)
+        XCTAssertEqual(mac, true)
+    }
+
+    /// Mutant: the record written once a day whatever the login did since.
+    func testADevicesRecordFollowsItsLogin() async throws {
+        let db = InMemoryRecordDatabase()
+        var login = false
+        func keep() async -> Bool? {
+            await DeviceRecord.keep(database: db, device: me, ensureZone: {}, signedIn: { login })
+            return try? await DeviceDirectory(database: db).device(me)?.signedIn
+        }
+        let before = await keep()
+        XCTAssertEqual(before, false)
+        login = true
+        let after = await keep()
+        XCTAssertEqual(after, true)
+        login = false
+        let ended = await keep()
+        XCTAssertEqual(ended, false)
     }
 
     func testALookWritesNothingAndIsKept() async throws {

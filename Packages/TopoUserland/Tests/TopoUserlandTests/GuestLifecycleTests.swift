@@ -102,6 +102,31 @@ final class GuestLifecycleTests: XCTestCase {
         XCTAssertEqual(ends, [.abandoned])
     }
 
+    /// A turn left for another device is given to the guest as the app leaves. Mutant: the session
+    /// told of the background first, which freezes it, and then takes no turn.
+    func testAWayOutWaitsForATurnBeingHandedToTheGuest() async throws {
+        let (lifecycle, session, launcher, clock, time, outcomes) = make()
+        lifecycle.willEnterForeground()
+        await eventually("resident") { await session.currentPhase == .resident }
+        let process = try XCTUnwrap(launcher.last)
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        lifecycle.handingOff = {
+            Task { @MainActor in
+                for await _ in gate { break }
+                _ = lifecycle.turnBegan()
+                _ = try? await session.send("bins?")
+            }
+        }
+        lifecycle.didEnterBackground()
+        XCTAssertEqual(time.open.count, 1, "no background time was asked for")
+        await clock.advance(by: GraceBudget.firstTick)
+        XCTAssertTrue(outcomes.all.isEmpty, "the guest was put away with a turn on its way")
+        open.yield()
+        await eventually("written") { process.turns.count == 1 }
+        XCTAssertFalse(process.terminated)
+        XCTAssertEqual(time.open.count, 1)
+    }
+
     /// A cut's note says when the app left, which is when `didEnterBackground` was called, not the
     /// tick later when the way out reads the grace.
     func testACutsNoteSaysWhenTheAppLeftNotWhenTheWayOutBegan() async throws {
