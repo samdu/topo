@@ -17,7 +17,8 @@ import Foundation
 /// a note just written on this phone, before iCloud has taken it up — and asking for one throws;
 /// `.downloaded` is a local copy that is merely out of date, which reads as text either way and
 /// which the next pass sees the newer of. Waiting on any of those is a wait that answers nothing
-/// about a file that is perfectly readable.
+/// about a file that is perfectly readable. A stale copy is asked for and not waited on: what another
+/// device wrote comes here no other way, and a pass soon after reads it.
 enum VaultDownloads {
     /// How long the files a pass asked for are waited for. A bound, because the wait is a pass of
     /// the mirror not running and the next cue is seconds away.
@@ -54,7 +55,8 @@ enum VaultDownloads {
     /// The walk is the same shape as the mirror's: hidden names are somebody else's business and
     /// are not descended into, and what is at a name is read from its own resource values rather
     /// than assumed from the walk.
-    static func pending(in folder: URL,
+    /// `baseline` takes in the mirror's own folder too, which a move reads.
+    static func pending(in folder: URL, baseline: Bool = false, as wanted: URLUbiquitousItemDownloadingStatus = .notDownloaded,
                         status: @Sendable (URL) -> URLUbiquitousItemDownloadingStatus? = Self.status) -> [String] {
         var out: [String] = []
         let base = plainPath(folder)
@@ -65,13 +67,13 @@ enum VaultDownloads {
             let name = found.lastPathComponent
             let values = try? found.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
             if name.hasPrefix(".") {
-                if values?.isDirectory == true { walk.skipDescendants() }
+                if values?.isDirectory == true, !(baseline && name == ".topo") { walk.skipDescendants() }
                 continue
             }
             // A folder is a way down, never bytes to wait for, and anything that is not a plain
             // file is not this folder's file either.
             guard values?.isDirectory != true, values?.isRegularFile == true else { continue }
-            guard status(found) == .notDownloaded else { continue }
+            guard status(found) == wanted else { continue }
             let full = plainPath(found)
             guard full.hasPrefix(base + "/") else { continue }
             out.append(String(full.dropFirst(base.count + 1)))
@@ -80,13 +82,16 @@ enum VaultDownloads {
     }
 
     /// Asks iCloud Drive for everything `pending` found and waits for it, up to the bound.
-    static func warm(_ folder: URL, timeout: Duration = Self.timeout,
+    static func warm(_ folder: URL, timeout: Duration = Self.timeout, baseline: Bool = false,
                      status: @escaping @Sendable (URL) -> URLUbiquitousItemDownloadingStatus? = Self.status,
                      startDownload: @Sendable (URL) throws -> Void = { try FileManager.default.startDownloadingUbiquitousItem(at: $0) },
                      now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
                      sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) async -> Report {
         var report = Report()
-        report.asked = pending(in: folder, status: status)
+        for stale in pending(in: folder, baseline: baseline, as: .downloaded, status: status) {
+            try? startDownload(folder.appending(path: stale))
+        }
+        report.asked = pending(in: folder, baseline: baseline, status: status)
         guard !report.asked.isEmpty else { return report }
         var outstanding: [String: URL] = [:]
         for relative in report.asked {

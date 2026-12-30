@@ -124,7 +124,7 @@ final class PlacesTests: XCTestCase {
     func testTheMemoryReadsThePlacesAfterEachSyncAndForgetsThemAtSignOut() async throws {
         let database = InMemoryRecordDatabase()
         let memory = Memory(directory: makeDirectory(), store: MemoryStore(database: database), device: DeviceID("phone"),
-                            isSignedIn: { true }, ensureZone: {})
+                            ensureZone: {})
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         try await write("eggs", to: "Groceries.md", in: database, at: t0)
         await memory.sync()

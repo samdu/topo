@@ -13,15 +13,13 @@ import TopoCore
 /// failure anywhere in it leaves the home where it was and the destination holding whatever
 /// partial copy was made, which the next attempt writes over file by file.
 ///
-/// After the commit the source is emptied of what was carried, as cleanup. A removal that will not
+/// After the commit the source is emptied of what was carried, as cleanup, where it is the app's own
+/// folder. One in iCloud Drive is copied and left as it is, since other devices work in it. A removal that will not
 /// go is reported and never rolled back: the home has moved, and the old copy standing is
 /// something for the person to be told about rather than a reason to put their memory back.
 ///
 /// What is taken away is what this carried, name by name, and then the folders under the source
-/// that are left empty — never anything this did not put there. The source folder itself goes only
-/// when the caller says it is the app's own and it ends up empty: on the way back the source is a
-/// folder in the person's iCloud Drive that they made and picked, with their Obsidian settings in
-/// it, and a move is not a reason to take that away.
+/// that are left empty, then the source folder if it is, and never anything this did not put there.
 enum VaultMigration {
     struct Outcome: Sendable {
         var transfer: VaultTransfer.Outcome
@@ -33,8 +31,6 @@ enum VaultMigration {
         /// there when the memory has entirely gone, and the control offered for it would be a
         /// control that deletes the person's own files.
         var left: [String] = []
-        /// Whether the source folder itself is gone.
-        var sourceRemoved = false
     }
 
     /// Carries the vault from `source` to `destination` and commits the home in between.
@@ -42,35 +38,33 @@ enum VaultMigration {
     /// `commit` is what makes the move real and is called once, after every file has been
     /// verified: it throws, and the move is off, with the home where it was.
     static func move(from source: URL, to destination: URL, device: DeviceID, at now: Date,
-                     removingSourceFolder: Bool,
+                     level: Bool = false, emptying: Bool,
                      commit: @escaping @Sendable () throws -> Void) async throws -> Outcome {
         try await coordinated(source: source, destination: destination) { source, destination in
-            let transfer = try VaultTransfer.copy(from: source, to: destination, device: device, at: now)
+            let transfer = try VaultTransfer.copy(from: source, to: destination, device: device, at: now, level: level)
             // The commit. Everything above can be done again; nothing above has changed the
             // source or said where the vault is.
             try commit()
             var outcome = Outcome(transfer: transfer)
-            (outcome.left, outcome.sourceRemoved) = empty(source, of: carried(transfer),
-                                                          removingFolder: removingSourceFolder)
+            if emptying { outcome.left = empty(source, of: carried(transfer)) }
             return outcome
         }
     }
 
-    /// The names a transfer carried, which are the only names a cleanup takes away.
+    /// The names a transfer carried, or left behind as the destination's already, which are the only
+    /// names a cleanup takes away.
     static func carried(_ transfer: VaultTransfer.Outcome) -> [String] {
-        var names = Set(transfer.copied + transfer.identical + transfer.conflicted.keys)
+        var names = Set(transfer.copied + transfer.identical + transfer.known + transfer.conflicted.keys)
         if transfer.baseline { names.insert(VaultTransfer.baselineName) }
         return names.sorted()
     }
 
     /// Takes away the names a transfer carried, then the folders that are now empty, then the
-    /// source folder itself if it is empty and the caller says it is the app's own. Answers which
-    /// of those names are still there.
+    /// source folder itself if it is empty. Answers which of those names are still there.
     ///
     /// The same call the retry makes, so what "Remove the old copy" does is exactly what the move
     /// did and no more: it never takes away a name this did not put there.
-    static func empty(_ source: URL, of names: [String],
-                      removingFolder: Bool) -> (left: [String], removed: Bool) {
+    static func empty(_ source: URL, of names: [String]) -> [String] {
         let disk = FileManager.default
         for relative in names {
             let file = relative.split(separator: "/").reduce(source) { $0.appendingPathComponent(String($1)) }
@@ -91,22 +85,18 @@ enum VaultMigration {
             let file = $0.split(separator: "/").reduce(source) { $0.appendingPathComponent(String($1)) }
             return disk.fileExists(atPath: file.path(percentEncoded: false))
         }.sorted()
-        var removed = false
-        if left.isEmpty, removingFolder,
+        if left.isEmpty,
            ((try? disk.contentsOfDirectory(atPath: source.path(percentEncoded: false))) ?? []).isEmpty {
-            removed = (try? disk.removeItem(at: source)) != nil
+            try? disk.removeItem(at: source)
         }
-        return (left, removed)
+        return left
     }
 
     /// The retry behind "Remove the old copy": the same cleanup, coordinated on the folder it
     /// touches, and never a rollback — the home moved at the commit and this is only what the
     /// move could not take away going.
-    static func emptyAgain(_ source: URL, of names: [String],
-                           removingFolder: Bool) async throws -> (left: [String], removed: Bool) {
-        try await coordinatedWrite(source) { source in
-            empty(source, of: names, removingFolder: removingFolder)
-        }
+    static func emptyAgain(_ source: URL, of names: [String]) async throws -> [String] {
+        try await coordinatedWrite(source) { source in empty(source, of: names) }
     }
 
     private static func coordinatedWrite<T: Sendable>(

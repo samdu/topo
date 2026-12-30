@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 struct MemoryView: View {
     @Environment(Memory.self) private var memory
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("memoryOfferAnswered") private var offerAnswered = false
+    /// A folder picked that is not the one the other devices are in, and that one.
+    @State private var parting: (picked: URL, from: VaultPlace)?
     @State private var picking = false
     @State private var confirmingComeHome = false
 
@@ -21,33 +22,37 @@ struct MemoryView: View {
                         .textSelection(.enabled)
                         .foregroundStyle(isLost ? .red : .primary)
                     if isLost {
-                        Text("Pick the folder again, or keep the memory on this iPhone. Nothing "
-                             + "syncs until one of those.")
+                        Text("Pick the folder again, or keep the memory on this \(Memory.thisDevice). "
+                             + "Topo has no memory here until one of those.")
                             .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let elsewhere = memory.elsewhere {
+                        Text("Your other devices keep it in \(elsewhere.name). Choose that folder here "
+                             + "and this \(Memory.thisDevice) has the same memory and Things.")
+                            .font(.footnote)
                     }
                 } header: {
                     Text("Where the memory lives")
                 }
 
                 Section {
-                    Button("Keep memory in Obsidian…") { picking = true }
-                        .disabled(memory.moving)
+                    Button(memory.elsewhere == nil ? "Keep memory in iCloud Drive…" : "Choose the folder…") { picking = true }
+                        .disabled(memory.isMoving)
                     if memory.home.folder != nil || isLost {
-                        Button("Keep memory on this iPhone") {
+                        Button("Keep memory on this \(Memory.thisDevice)") {
                             confirmingComeHome = true
                         }
-                        .disabled(memory.moving)
+                        .disabled(memory.isMoving)
                     }
-                    if memory.moving {
+                    if memory.isMoving {
                         HStack(spacing: 8) {
                             ProgressView()
                             Text("Moving the memory…").font(.footnote)
                         }
                     }
                 } footer: {
-                    Text("Obsidian opens a vault in iCloud Drive, on this phone and on your Macs. "
-                         + "The memory itself does not move: the revisions stay in your iCloud, "
-                         + "and only the folder they are mirrored into changes.")
+                    Text("In iCloud Drive, every device you choose the folder on has the same memory "
+                         + "and Things, and Obsidian opens it. Topo keeps no history of edits there.")
                 }
 
                 if let error = memory.moveError {
@@ -60,7 +65,7 @@ struct MemoryView: View {
 
                 if let stranded = memory.stranded {
                     Section {
-                        Text("The old copy is still \(stranded.isLocal ? "on this iPhone" : "in iCloud Drive").")
+                        Text("The old copy is still on this \(Memory.thisDevice).")
                             .font(.footnote)
                         Text(stranded.names.prefix(10).joined(separator: ", "))
                             .font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -80,27 +85,37 @@ struct MemoryView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .sheet(isPresented: $picking) {
-                FolderPicker(startingAt: VaultHome.obsidianDirectory()) { url in
+                FolderPicker(startingAt: memory.elsewhere.flatMap { VaultHome.folder(at: $0) } ?? VaultHome.obsidianDirectory()) { url in
                     guard let url else { return }
                     // The card has been answered either way once the picker has been through.
-                    offerAnswered = true
-                    Task { await memory.keepInICloudDrive(url) }
+                    if let offer = memory.offer { memory.answer(offer) }
+                    Task {
+                        if let from = await memory.parts(url) { parting = (url, from) } else { await memory.keepInICloudDrive(url) }
+                    }
                 }
             }
-            .confirmationDialog("Keep memory on this iPhone?", isPresented: $confirmingComeHome,
+            .confirmationDialog("Use a different folder?", isPresented: Binding(get: { parting != nil }, set: { if !$0 { parting = nil } }),
+                                titleVisibility: .visible, presenting: parting) { parting in
+                Button("Use \(parting.picked.lastPathComponent)") { Task { await memory.keepInICloudDrive(parting.picked) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { parting in
+                Text("Your other devices keep the memory in \(parting.from.name). Your Mac moves to the folder you chose, "
+                     + "and each other device has to be given it.")
+            }
+            .confirmationDialog("Keep memory on this \(Memory.thisDevice)?", isPresented: $confirmingComeHome,
                                 titleVisibility: .visible) {
-                Button("Keep memory on this iPhone") { Task { await memory.keepOnThisPhone() } }
+                Button("Keep memory on this \(Memory.thisDevice)") { Task { await memory.keepOnThisPhone() } }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                // A lost home has no folder to read, so nothing is carried out of it: the
-                // revisions are in the person's iCloud and the folder fills from them.
+                // A lost home has no folder to read, so nothing is carried out of it, and the store
+                // has the memory as it was before it went there.
                 Text(isLost
                      ? "The folder Topo was given cannot be reached, so nothing is carried out "
-                        + "of it. Your memory is in your iCloud and fills Topo's own folder "
-                        + "again; whatever is in the folder that cannot be reached stays where "
-                        + "it is, in your iCloud Drive."
-                     : "The files come back into Topo's own folder, where Files shows them. "
-                        + "Obsidian stops seeing them.")
+                        + "of it. Topo starts from your memory as it was before it moved to iCloud "
+                        + "Drive; anything newer is in that folder still."
+                     : "A copy comes into Topo's own folder on this \(Memory.thisDevice), and the two go "
+                        + "their own ways from there. The folder in iCloud Drive stays as it is, for "
+                        + "your other devices and Obsidian.")
             }
         }
     }
@@ -111,17 +126,15 @@ struct MemoryView: View {
     }
 }
 
-/// The card above the composer, once: the mind saying its memory could live where Obsidian opens
-/// it. The phone harness has no tools, so this is a line in the chat rather than something the
-/// model does.
+/// The card above the composer, once for each thing it asks (`Memory.Offer`).
 struct MemoryOfferCard: View {
+    var offer: Memory.Offer
     var choose: () -> Void
     var notNow: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Your memory can live in iCloud Drive, where Obsidian opens it")
-                .font(.footnote)
+            Text(words).font(.footnote)
             HStack(spacing: 12) {
                 Button("Choose folder", action: choose).buttonStyle(.borderedProminent)
                 Button("Not now", action: notNow).buttonStyle(.bordered)
@@ -132,6 +145,17 @@ struct MemoryOfferCard: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.thinMaterial)
+    }
+
+    private var words: String {
+        switch offer {
+        case .join(let place):
+            "Your memory and Things are in \(place.name). Choose that folder to have them on this \(Memory.thisDevice)."
+        case .share(let others):
+            "You have Topo on \(ListFormatter.localizedString(byJoining: others)) too. Keep your memory and Things in iCloud Drive and every device has them."
+        case .obsidian:
+            "Your memory can live in iCloud Drive, where Obsidian opens it"
+        }
     }
 }
 

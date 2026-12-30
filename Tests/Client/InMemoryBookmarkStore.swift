@@ -9,10 +9,14 @@ final class InMemoryBookmarkStore: VaultBookmarkStore, @unchecked Sendable {
     /// fails: the home has not moved, so the files stay where they were.
     var refuseSave: (any Swift.Error)?
 
+    /// Run in a save before it is made, for a test that stops a move at its commit.
+    var saving: (@Sendable () -> Void)?
+
     init(_ bookmark: Data? = nil) { self.bookmark = bookmark }
 
     func load() throws -> Data? { lock.withLock { bookmark } }
     func save(_ bookmark: Data) throws {
+        saving?()
         if let refuseSave { throw refuseSave }
         lock.withLock { self.bookmark = bookmark }
     }

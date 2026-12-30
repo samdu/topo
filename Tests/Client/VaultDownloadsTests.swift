@@ -108,6 +108,28 @@ final class VaultDownloadsTests: XCTestCase {
         XCTAssertEqual(report.waiting, [])
     }
 
+    /// What another device wrote over a file that is here comes only when it is asked for, and no pass
+    /// waits for it. The mirror's own folder is a move's to ask for.
+    func testAStaleCopyIsAskedForAndNotWaitedOn() async {
+        let folder = makeFolder()
+        write("# Today", to: "notes/today.md", in: folder)
+        write("{}", to: ".topo/mirror.json", in: folder)
+        for (baseline, expected) in [(false, ["today.md"]), (true, ["mirror.json", "today.md"])] {
+            let asked = Names()
+            let report = await VaultDownloads.warm(folder, baseline: baseline, status: { _ in .downloaded },
+                                                   startDownload: { asked.add($0.lastPathComponent) }, now: { .now }, sleep: { _ in XCTFail("it waited") })
+            XCTAssertEqual(asked.all.sorted(), expected)
+            XCTAssertTrue(report.isEmpty)
+        }
+    }
+
+    private final class Names: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: [String] = []
+        func add(_ name: String) { lock.withLock { held.append(name) } }
+        var all: [String] { lock.withLock { held } }
+    }
+
     /// The wait has an end. A file iCloud Drive never delivers is left for the next pass, not a
     /// pass that never returns.
     func testAFileThatNeverArrivesEndsTheWaitAtTheBound() async {

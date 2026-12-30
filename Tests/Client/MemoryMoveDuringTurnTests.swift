@@ -84,7 +84,7 @@ final class MemoryMoveDuringTurnTests: XCTestCase {
         try await store.writer(for: hub).write("eggs", to: VaultPath("Groceries.md")!, continuing: store.read(), at: t0)
         let prefix = ubiquity.standardizedFileURL.path
         let memory = Memory(directory: local, store: MemoryStore(database: database), device: phone,
-                            isSignedIn: { true }, bookmarks: InMemoryBookmarkStore(), ubiquityRoot: ubiquity,
+                            bookmarks: InMemoryBookmarkStore(), ubiquityRoot: ubiquity,
                             isUbiquitous: { $0.standardizedFileURL.path.hasPrefix(prefix) },
                             warm: { _ in VaultDownloads.Report() }, ensureZone: {}, now: { [t0] in t0 })
         await memory.sync()
@@ -109,7 +109,7 @@ final class MemoryMoveDuringTurnTests: XCTestCase {
         // The person moves the memory into iCloud Drive while the turn runs.
         let move = Task { await memory.keepInICloudDrive(obsidian) }
         try await Task.sleep(for: .seconds(1))
-        XCTAssertTrue(memory.moving, "the move did not begin")
+        XCTAssertTrue(memory.isMoving, "the move did not begin")
         XCTAssertEqual(memory.home, .local, "the move committed while a turn was in flight")
         XCTAssertEqual(text("Groceries.md", in: local), "eggs", "the move emptied the folder a turn's mount reaches")
 

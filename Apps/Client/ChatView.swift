@@ -90,9 +90,6 @@ struct ChatView: View {
     @State private var showMemory = false
     /// The sheet the `+` puts up to share the screen from, holding the system's own button.
     @State private var showScreenShare = false
-    /// The offer card's answer, once and for good: Choose folder or Not now. It is the chat's
-    /// rather than the sheet's, because the card it answers is drawn here.
-    @AppStorage("memoryOfferAnswered") private var memoryOfferAnswered = false
     #if DEBUG
     /// The last spoken turn's nonce, for the badge's debug report.
     @State private var spokenNonce: String?
@@ -211,14 +208,13 @@ struct ChatView: View {
                                                                  installing: !standingSetup.isEmpty))
                 }
             } card: {
-                // Once, and only while the memory is still in this app's own folder and has
-                // more than a handful in it. Not now is for good: no nag, no timer.
-                if memory.offersICloudDrive(answered: memoryOfferAnswered) {
-                    MemoryOfferCard(choose: {
-                        memoryOfferAnswered = true
+                // Each once (`Memory.Offer`). Not now is for good: no nag, no timer.
+                if let offer = memory.offer {
+                    MemoryOfferCard(offer: offer, choose: {
+                        memory.answer(offer)
                         showMemory = true
                     }, notNow: {
-                        memoryOfferAnswered = true
+                        memory.answer(offer)
                     })
                     .mascotObstacle()
                 }

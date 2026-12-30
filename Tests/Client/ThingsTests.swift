@@ -96,10 +96,10 @@ final class ThingsTests: XCTestCase {
 
     // MARK: Keeping
 
-    private func memory(_ directory: URL, signedIn: @escaping @Sendable () -> Bool = { true },
+    private func memory(_ directory: URL,
                         ensureZone: @escaping @Sendable () async throws -> Void = {}, login: LoginLife? = nil) -> Memory {
         Memory(directory: directory, store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"),
-               isSignedIn: signedIn, ensureZone: ensureZone, login: login ?? LoginLife())
+               ensureZone: ensureZone, login: login ?? LoginLife())
     }
 
     private func folder(_ files: [String: String]) throws -> URL {
@@ -432,15 +432,16 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(answers, [.gone], "answered once")
     }
 
-    /// A login found gone, with no sign-out made here, takes the Things as it takes the folder.
-    func testALoginFoundGoneLeavesNoThing() async throws {
+    /// The Things are the person's and not the login's: a device never signed in to Claude shows them,
+    /// and one they signed out of does not until they sign in there again.
+    func testThingsNeedNoClaudeLogin() async throws {
         let vault = try folder(["things/a/index.html": "<p>"])
-        let login = Flag()
-        login.isOn = true
-        let memory = memory(vault, signedIn: { login.isOn })
+        let memory = memory(vault)
+        MemoryWake.follow(signedIn: false, memory: memory)
+        defer { MemoryWake.remove() }
         await memory.sync()
-        XCTAssertEqual(memory.things.count, 1)
-        login.isOn = false
+        XCTAssertEqual(memory.things.map(\.slug), ["a"])
+        memory.forget()
         await memory.sync()
         XCTAssertEqual(memory.things, [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.path))

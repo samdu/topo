@@ -538,7 +538,7 @@ final class ComposerGeometryTests: XCTestCase {
                         .background { mark("line", drawn) }
                 }
             } card: {
-                if card { MemoryOfferCard(choose: {}, notNow: {}).background { mark("card", drawn) } }
+                if card { MemoryOfferCard(offer: .obsidian, choose: {}, notNow: {}).background { mark("card", drawn) } }
             } pane: { room in
                 Composer(draft: Draft(text: .constant(words), typing: .constant(true), row: true), room: room)
                     .overlayPreferenceValue(ComposerFrames.Pane.self) { pane in
@@ -614,7 +614,7 @@ final class ComposerGeometryTests: XCTestCase {
                     .background { frame("line", drawn) }
             }
         } card: {
-            if card { MemoryOfferCard(choose: {}, notNow: {}).background { frame("card", drawn) } }
+            if card { MemoryOfferCard(offer: .obsidian, choose: {}, notNow: {}).background { frame("card", drawn) } }
         } pane: { room in
             Composer(draft: Draft(text: .constant(words), typing: .constant(false), row: row), room: room,
                      jump: jump ? {} : nil)

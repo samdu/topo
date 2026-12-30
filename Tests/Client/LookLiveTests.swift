@@ -23,10 +23,9 @@ final class LookLiveTests: XCTestCase {
         return url.appendingPathComponent("Vault", isDirectory: true)
     }
 
-    private func memory(_ database: any RecordDatabase, at directory: URL,
-                        signedIn: @escaping @Sendable () -> Bool = { true }) -> Memory {
+    private func memory(_ database: any RecordDatabase, at directory: URL) -> Memory {
         Memory(directory: directory, store: MemoryStore(database: database), device: phone,
-               isSignedIn: signedIn, ensureZone: {})
+               ensureZone: {})
     }
 
     /// Written the way the mind writes it: a revision of a note in the vault, made on another
@@ -172,7 +171,7 @@ final class LookLiveTests: XCTestCase {
         let database = InMemoryRecordDatabase()
         let ubiquityPath = ubiquity.standardizedFileURL.path
         let memory = Memory(directory: local, store: MemoryStore(database: database), device: phone,
-                            isSignedIn: { true }, bookmarks: InMemoryBookmarkStore(),
+                            bookmarks: InMemoryBookmarkStore(),
                             ubiquityRoot: ubiquity,
                             isUbiquitous: { $0.standardizedFileURL.path.hasPrefix(ubiquityPath) },
                             warm: { _ in VaultDownloads.Report() }, ensureZone: {}, now: { [t0] in t0 })
@@ -210,11 +209,12 @@ final class LookLiveTests: XCTestCase {
         XCTAssertEqual(memory.lookReading.state, .absent)
     }
 
-    /// A pass that ran against no login writes no look either: the folder it would have read is
-    /// one it has just taken away.
-    func testACueWithNoLoginLeavesTheCompiledLook() async throws {
+    /// A cue after a sign-out writes no look either: the folder it would have read is one it has
+    /// just taken away.
+    func testACueAfterASignOutLeavesTheCompiledLook() async throws {
         let database = InMemoryRecordDatabase()
-        let memory = memory(database, at: makeDirectory(), signedIn: { false })
+        let memory = memory(database, at: makeDirectory())
+        memory.forget()
         try await write(LookFixture.full, to: path, in: database)
 
         await memory.sync()

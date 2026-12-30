@@ -358,7 +358,7 @@ public struct VaultRemote: Hashable, Sendable {
     }
 }
 
-/// Where the person's phone keeps the memory's folder, said by the phone for the person's Mac to
+/// Where the memory's folder is, said by the device that put it there for the person's others to
 /// find it: a grant of a folder is one device's own, and a Mac needs only the path.
 public enum VaultPlace: Hashable, Sendable {
     /// In the phone's own container, which no other device reaches.
@@ -385,6 +385,14 @@ public enum VaultPlace: Hashable, Sendable {
               let place = Self.iCloudDrive(at: url.dropFirst(Self.scheme.count).split(separator: "/", omittingEmptySubsequences: false).map(String.init))
         else { return nil }
         self = place
+    }
+
+    /// How it is said to a person.
+    public var name: String {
+        switch self {
+        case .phone: "one device's own storage"
+        case .iCloudDrive(let path): "iCloud Drive › Obsidian › \(path[2])"
+        }
     }
 
     var url: String {

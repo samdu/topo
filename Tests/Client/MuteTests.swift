@@ -83,7 +83,7 @@ final class MuteTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let memory = Memory(directory: folder, store: MemoryStore(database: db), device: DeviceID("phone"),
-                            isSignedIn: { true }, ensureZone: {})
+                            ensureZone: {})
         let connections = Connections(store: InMemoryConnectionStore(), leftBehind: .isolated(),
                                       clearControlSecrets: {})
 
