@@ -90,48 +90,7 @@ struct TranscriptView: View {
     var body: some View {
         let drawing = self.drawing(laid)
         return ScrollViewReader { proxy in
-            ScrollView {
-                // The draft's row is outside the lazy stack, so it is always made: over a
-                // transcript taller than the screen, a row inside a lazy stack scrolled to it
-                // loads, grows the stack, is scrolled out, unloads and shrinks it again inside
-                // one layout pass, which never ends and freezes the app.
-                VStack(alignment: .leading, spacing: look.transcript.spacing) {
-                    LazyVStack(alignment: .leading, spacing: look.transcript.spacing) {
-                        if let notice {
-                            Text(notice)
-                                .font(look.transcript.noticeFont)
-                                .foregroundStyle(look.transcript.caption)
-                                .mascotObstacle()
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        LogRows(log: layouts.log(logKey(drawing.laid), drawing))
-                        ForEach(writing.map { [Row(kind: .turn($0), id: AnyHashable($0.ref))] } ?? []) { row in
-                            VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }
-                        }
-                    }
-                    ForEach(queued.before) { queued($0, drawing) }
-                    if let draft, draft.drawer == .row {
-                        DraftRow(draft: draft).id(Self.draftID)
-                    }
-                    if let rowWork { drawing.workRow(rowWork) }
-                    if let answer { TurnRow(turn: answer, replay: replay, actions: actions, between: drawing.between(answer)).id(answer.ref) }
-                    ForEach(queued.after) { queued($0, drawing) }
-                }
-                .padding(.horizontal, look.transcript.horizontalPadding)
-                .padding(.vertical, look.transcript.spacing)
-                .frame(maxWidth: look.transcript.maximumLineWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
-                #if os(iOS)
-                .background(alignment: .top) { lowering }
-                #endif
-            }
-            #if os(iOS)
-            // A drag down the transcript takes the keyboard down with the finger.
-            .scrollDismissesKeyboard(.interactively)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-            #endif
-            // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
-            .mascotVisible()
+            scrolled(drawing)
             #if os(iOS)
             .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY < Self.nearEnd } action: { _, at in made.atEnd = at }
             // The log's beginning moves while a new phone's history is still arriving: the rows that
@@ -197,6 +156,53 @@ struct TranscriptView: View {
             // heights the lazy stack guesses for rows it has not made, and can stop short.
             .id(newest == nil)
         }
+    }
+
+    /// The turns in their scroll view, before anything moves it. Apart from `body`, whose one
+    /// expression is otherwise too long for the compiler to check.
+    private func scrolled(_ drawing: RowDrawing) -> some View {
+        ScrollView {
+            // The draft's row is outside the lazy stack, so it is always made: over a
+            // transcript taller than the screen, a row inside a lazy stack scrolled to it
+            // loads, grows the stack, is scrolled out, unloads and shrinks it again inside
+            // one layout pass, which never ends and freezes the app.
+            VStack(alignment: .leading, spacing: look.transcript.spacing) {
+                LazyVStack(alignment: .leading, spacing: look.transcript.spacing) {
+                    if let notice {
+                        Text(notice)
+                            .font(look.transcript.noticeFont)
+                            .foregroundStyle(look.transcript.caption)
+                            .mascotObstacle()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    LogRows(log: layouts.log(logKey(drawing.laid), drawing))
+                    ForEach(writing.map { [Row(kind: .turn($0), id: AnyHashable($0.ref))] } ?? []) { row in
+                        VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }
+                    }
+                }
+                ForEach(queued.before) { queued($0, drawing) }
+                if let draft, draft.drawer == .row {
+                    DraftRow(draft: draft).id(Self.draftID)
+                }
+                if let rowWork { drawing.workRow(rowWork) }
+                if let answer { TurnRow(turn: answer, replay: replay, actions: actions, between: drawing.between(answer)).id(answer.ref) }
+                ForEach(queued.after) { queued($0, drawing) }
+            }
+            .padding(.horizontal, look.transcript.horizontalPadding)
+            .padding(.vertical, look.transcript.spacing)
+            .frame(maxWidth: look.transcript.maximumLineWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+            #if os(iOS)
+            .background(alignment: .top) { lowering }
+            #endif
+        }
+        #if os(iOS)
+        // A drag down the transcript takes the keyboard down with the finger.
+        .scrollDismissesKeyboard(.interactively)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        #endif
+        // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
+        .mascotVisible()
     }
 
     /// The newest turn drawn in the lazy stack.
