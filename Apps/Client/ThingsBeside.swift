@@ -146,15 +146,18 @@ extension ThingsDesk {
 /// The signed-in screen: the chat with the Things beside it, or one of the two with a button to
 /// the other.
 struct ThingsBeside<Chat: View>: View {
+    var desk = ThingsDesk.shared
+    var controls = ChatStrip.shared
+    /// The side the strip is on where a test says it: the system's own word cannot be set.
+    var strip: HorizontalEdge?
     @ViewBuilder var chat: Chat
     @Environment(Memory.self) private var memory
-    private let desk = ThingsDesk.shared
 
     var body: some View {
         if #available(iOS 27.1, *) {
-            StripEdge { edge in GeometryReader { halves($0, strip: edge) } }
+            StripEdge { edge in GeometryReader { halves($0, strip: strip ?? edge) } }
         } else {
-            GeometryReader { halves($0, strip: nil) }
+            GeometryReader { halves($0, strip: strip) }
         }
     }
 
@@ -170,7 +173,7 @@ struct ThingsBeside<Chat: View>: View {
         let share = desk.share(for: plan, folded: folded)
         return ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: share,
                             writing: desk.chatIsWritten) {
-            things(both: both, chat: apart ? ChatStrip.shared.controls : nil).modifier(ThingsShown(shown: plan != .chat))
+            things(both: both, chat: apart ? controls.controls : nil).modifier(ThingsShown(shown: plan != .chat))
             chat.environment(\.toThings, toThings(plan))
                 .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
                 .environment(\.thingsFitBesideChat, both)
