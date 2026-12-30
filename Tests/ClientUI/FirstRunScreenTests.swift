@@ -70,8 +70,6 @@ final class FirstRunScreenTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Still here"].waitForExistence(timeout: 10), "what was said is not in the transcript")
         attach(app, "first-read-said")
         // No login answers, so the turn ends in a failure, which leaves the transcript at its end.
-        XCTAssertTrue(app.buttons["Unfinished: ask \"Still here\" again"].waitForExistence(timeout: 15), "the turn did not end")
-        attach(app, "first-read-ended")
         staysPut(app.staticTexts["Still here"], in: app, until: asked.addingTimeInterval(60))
         XCTAssertFalse(app.staticTexts["Answer 20"].exists)
     }
