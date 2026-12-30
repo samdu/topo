@@ -9,7 +9,7 @@ import TopoTurn
 struct ChatView: View {
     @Environment(Harness.self) private var harness
     @Environment(SignIn.self) private var signIn
-    @Environment(RoleSelector.self) private var roleSelector
+    @Environment(Arrival.self) private var arrival
     @Environment(Memory.self) private var memory
     @Environment(Connections.self) private var connections
     /// The first-run question has been answered on this device, so it is not asked twice.
@@ -88,9 +88,6 @@ struct ChatView: View {
     @State private var showMemory = false
     /// The sheet the `+` puts up to share the screen from, holding the system's own button.
     @State private var showScreenShare = false
-    /// The offer card's answer, once and for good: Choose folder or Not now. It is the chat's
-    /// rather than the sheet's, because the card it answers is drawn here.
-    @AppStorage("memoryOfferAnswered") private var memoryOfferAnswered = false
     #if DEBUG
     /// The last spoken turn's nonce, for the badge's debug report.
     @State private var spokenNonce: String?
@@ -213,14 +210,13 @@ struct ChatView: View {
                                                                  installing: !standingSetup.isEmpty))
                 }
             } card: {
-                // Once, and only while the memory is still in this app's own folder and has
-                // more than a handful in it. Not now is for good: no nag, no timer.
-                if memory.offersICloudDrive(answered: memoryOfferAnswered) {
-                    MemoryOfferCard(choose: {
-                        memoryOfferAnswered = true
+                // `Memory.Offer` says how long each answer holds: no nag, no timer.
+                if let offer = memory.offer {
+                    MemoryOfferCard(offer: offer, choose: {
+                        memory.answer(offer)
                         showMemory = true
                     }, notNow: {
-                        memoryOfferAnswered = true
+                        memory.answer(offer)
                     })
                     .mascotObstacle()
                 }
@@ -305,7 +301,7 @@ struct ChatView: View {
             // From here the screen stays current and, as primary, answers what the other devices
             // write into the log. A limb's turn also wakes the loop by a silent push (`TurnPush`),
             // which runs its next pass now instead of beside it; the handler stands exactly as
-            // long as the loop does, so a push after a sign-out or a takeover reaches nothing.
+            // long as the loop does, so a push with no loop running reaches nothing.
             // The subscription is saved beside the loop: cheap when it is already there, and a
             // failure costs only the acceleration, so it is not the screen's to report.
             PushWake.install { [harness] in await harness.wake() }
@@ -327,7 +323,7 @@ struct ChatView: View {
             defer {
                 conversation.send = nil
                 conversation.sends = nil
-                // Sign-out, a takeover, the screen going: nothing here is going to read a reply
+                // Sign-out, the screen going: nothing here is going to read a reply
                 // aloud any more, so nothing keeps the process awake for one.
                 harness.onReply = nil
                 harness.onWriting = nil
@@ -339,17 +335,6 @@ struct ChatView: View {
             await withDiscardingTaskGroup { group in
                 group.addTask { try? await TurnPush.ensureSubscription() }
                 await harness.answering(every: Self.loopInterval)
-            }
-        }
-        .task {
-            // The far end of a takeover: another device wrote this one's role as viewer, so it
-            // stops answering, forgets its login, and the root shows the viewer screen.
-            while !Task.isCancelled {
-                if await roleSelector.demotionRecorded() {
-                    await takeover.act()
-                    return
-                }
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
         // Topo on the glass wears the model the harness asks and the context of its last reply.
@@ -532,21 +517,10 @@ struct ChatView: View {
         }
     }
 
-    /// The far end of a takeover, built here for the same reason as the way out below.
-    private var takeover: Takeover {
-        Takeover(moveEpoch: { LoginLife.shared.moveEpoch() }, forgetShares: { ShareStore.shared()?.close() }, demoteHarness: { await harness.demote() }, acceptDemotion: { roleSelector.acceptDemotion() },
-                 stopSpeaking: { speaker.stop() }, forgetMemory: { memory.forget() },
-                 runTeardowns: { LoginLife.shared.runTeardowns() },
-                 forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .takeover) },
-                 forgetConnections: { connections.forget() },
-                 forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })
-    }
-
     /// The way out, built here because this is where the things it ends are in scope, and
-    /// handed to the settings sheet. The far end of a takeover, below, ends the same things by
-    /// its own path, since a demotion writes what is waiting into the log first.
+    /// handed to the settings sheet. On a device that stays a client of the person's others, what is waiting goes into the log first and the transcript stays.
     private var signOut: SignOut {
-        SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { await harness.forget() },
+        SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { if arrival.others == true { await harness.becomeClient() } else { await harness.forget() } },
                 forgetMemory: { memory.forget() }, runTeardowns: { LoginLife.shared.runTeardowns() }, forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .signOut) },
                 forgetConnections: { connections.forget() },
                 forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })

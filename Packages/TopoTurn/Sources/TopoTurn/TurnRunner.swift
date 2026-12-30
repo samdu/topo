@@ -36,20 +36,18 @@ public struct NoSocketProbe: LeaseProbe {
     public func confirms(_ lease: Lease) async -> Bool { false }
 }
 
-/// The phone's probe: the lease of a hub that says it answers (`Lease.answers`) is confirmed without
-/// asking the hub, every other holder looks unreachable as to `NoSocketProbe`: a hub with no mind,
-/// which holds the lease and answers nothing, among them. A hub whose mind runs is primary for as
-/// long as it is awake and renews its lease while it is, so such a lease that has not expired is a
-/// hub answering; and the phone
-/// has no socket to ask it by, on the house's network or off it. `PrimaryLease.acquire()` asks a
-/// probe only of a lease that has not expired, by its own clock, and claims an expired one without
-/// asking, so a phone takes over one lease duration after a hub's last renewal.
-public struct HubLeaseProbe: LeaseProbe {
-    public init() {}
-    public func confirms(_ lease: Lease) async -> Bool { Self.answers(lease) }
-
-    /// Whether `lease` is a hub's that says it answers: the one lease a phone defers to.
-    public static func answers(_ lease: Lease) -> Bool { isHub(lease.holder) && lease.answers }
+/// The one rule every device goes by: a lease whose holder says it answers (`Lease.answers`) is
+/// confirmed without asking the holder, a phone's as a Mac's, and every other holder looks
+/// unreachable as to `NoSocketProbe`. A holder renews its lease while it is awake, so such a lease
+/// that has not expired is a device answering, and most devices have no socket to ask it by.
+/// `PrimaryLease.acquire()` asks a probe only of a lease that has not expired, by its own clock, so
+/// a device that went away is claimed over one lease duration after its last renewal.
+public struct HolderProbe: LeaseProbe {
+    /// The device that asks. Its own lease, held by a launch of it before this one, is nobody else
+    /// answering, and is claimed on.
+    let device: DeviceID?
+    public init(for device: DeviceID? = nil) { self.device = device }
+    public func confirms(_ lease: Lease) async -> Bool { lease.answers && lease.holder != device }
 
     /// Whether `device` is a hub: the one place this is decided. A hub names itself `mac-` and a
     /// whole UUID (`HubIdentity` in `Apps/TopoHub`), which no phone, pad, watch or TV mints: those
@@ -111,6 +109,37 @@ public actor TurnRunner {
     /// another writer keeps winning the record.
     static let takeBacks = 3
 
+    /// Whether this device can run the mind now: an iPhone or iPad signed in to Claude. One that is
+    /// not claims nothing and asks its brain nothing: what is said on it goes in the log for
+    /// another device to answer.
+    private let runsMind: @Sendable () -> Bool
+    /// Who goes first when nobody runs the mind, by the log as this device has read it.
+    private var order = ClaimOrder()
+    /// The person's turns a pass found waiting with nobody running the mind, and since when, on
+    /// `now`: what this device's place in the order is counted from.
+    private var waiting: (heads: Set<TurnRef>, since: TimeInterval)?
+    /// When `run` left a turn for a Mac to answer first, until a pass counts from it.
+    private var leftAt: (nonce: String, at: TimeInterval)?
+    /// The app is leaving the front with a turn left for a Mac: the next pass waits no longer.
+    private var hurried = false
+    /// How long from the last pass until this device may claim for what waits; nil when nothing
+    /// waits on its place. The caller runs a pass then rather than at its interval.
+    public private(set) var claimsIn: TimeInterval?
+    /// Until when no place is left for the Macs: one was waited for and did not come.
+    private var macsSkippedUntil: TimeInterval = -.infinity
+    /// This claim was made after leaving the Macs their place.
+    private var waitedForMacs = false
+    /// Answers the brain failed in a row, and until when this device claims nothing for that.
+    private var failures = 0
+    private var standsDownUntil: TimeInterval = -.infinity
+
+    /// How long a device goes without waiting for a Mac again after one did not come.
+    public static let macsSkipped: TimeInterval = 30
+    /// How many answers in a row the brain may fail before this device lets the lease go, and how
+    /// long it then leaves the turn to another.
+    public static let failuresBeforeStandingDown = 3
+    public static let standsDownFor: TimeInterval = 60
+
     /// The log as `run` read it beside the lease when another device turned out to hold it, for
     /// the caller to write the person's turn as a limb's over (`takeRead`).
     private var yieldedRead: Transcript?
@@ -136,8 +165,10 @@ public actor TurnRunner {
     /// `standing` is what the device knew when it last ran, for a launch that kept it. `now` is
     /// the clock a pass's renewal is aged on (`askWithin`); tests move it by hand.
     public init(log: TurnLog, writer: TurnWriter, lease: PrimaryLease, brain: any Brain, standing: Standing = .unknown,
+                runsMind: @escaping @Sendable () -> Bool = { true },
                 now: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime) {
         self.standing = standing
+        self.runsMind = runsMind
         self.log = log
         self.writer = writer
         self.lease = lease
@@ -187,6 +218,9 @@ public actor TurnRunner {
     public func run(_ text: String, model: ClaudeModel, nonce: String = UUID().uuidString, known: [Turn]? = nil,
                     progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Result {
         Perf.mark("turn.begin")
+        // Every claim of this turn's is made since this mark: a login that ends while the lease is
+        // asked abandons it, and a claim that lands after that would be renewed by nobody's login.
+        let mark = await lease.abandons
         yieldedRead = nil
         // The brain hears the words in a task of its own, so the lease and the save do not wait
         // for it to be ready, nor it for them.
@@ -197,6 +231,16 @@ public actor TurnRunner {
                 if heard { Perf.mark("turn.heard") }
                 return heard
             }
+        }
+        // The person sent this here, now: whatever failed before is tried again.
+        standsDownUntil = -.infinity
+        if let known { order.note(known) }
+        guard runsMind() else {
+            standing = .elsewhere
+            let holder = try? await lease.look()
+            try Task.checkCancellation()
+            if let holder { throw TurnRunnerError.notPrimary(.held(by: holder)) }
+            throw TurnRunnerError.notPrimary(.vacant(await lease.lastRead))
         }
         // With no read of the log to go on, the turn is asked once it is saved, as a turn in the
         // log is, and the brain is told everything the log holds that it has not seen.
@@ -232,9 +276,37 @@ public actor TurnRunner {
                 // The log is read while the lease is taken: the read asks nothing of the lease, and
                 // nothing is done with it unless this device holds it.
                 async let reading = log.read()
+                // Nobody runs the mind and a Mac may: the turn is written for it to answer, and a
+                // pass of this device's answers it if no Mac has claimed by then.
                 var outcome: LeaseOutcome
                 do {
-                    outcome = try await acquire()
+                    let found = hearing == nil ? try await lookedAhead(nonce) : nil
+                    if case .vacant = found {
+                        let read: Transcript
+                        do {
+                            read = try await reading
+                        } catch {
+                            // iCloud went after the lease was looked at: it is away.
+                            if !(error is CancellationError) { away = true }
+                            throw error
+                        }
+                        if known == nil { order.note(read.ordered) }
+                        if order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0 {
+                            try Task.checkCancellation()
+                            (yieldedRead, standing, leftAt) = (read, .elsewhere, (nonce, now()))
+                            Perf.mark("turn.lease.vacant")
+                            throw TurnRunnerError.notPrimary(.vacant(await lease.lastRead))
+                        }
+                    }
+                    if let found, case .held = found {
+                        // The look has already asked: another device is answering.
+                        note(found)
+                        outcome = found
+                    } else {
+                        outcome = try await acquire(since: mark)
+                    }
+                } catch let error as TurnRunnerError {
+                    throw error
                 } catch {
                     // The lease could not be asked, within its own bound: whoever held it is as far
                     // away as iCloud is, and the person is typing here, so the brain hears the words.
@@ -243,16 +315,16 @@ public actor TurnRunner {
                 }
                 Perf.mark("turn.lease.acquired")
                 switch outcome {
-                case .held(let by) where HubLeaseProbe.answers(by), .unreachable(let by) where HubLeaseProbe.answers(by):
+                case .held(let by) where by.answers, .unreachable(let by) where by.answers:
                     // Words the brain has already been given are this device's to answer, however
                     // it came by them (heard while the lease could not be asked, before there was
-                    // a runner, or by a launch before this one): the hub is not asked them too.
+                    // a runner, or by a launch before this one): the holder is not asked them too.
                     // The lease is taken from it for the turn; it finds so at its next renewal.
                     let heard = await hearing?.value == true
                     guard heard ? true : await brain.began(nonce: nonce) else { break }
                     do {
                         for _ in 0..<Self.takeBacks {
-                            outcome = try await lease.takeOver()
+                            outcome = try await lease.takeOver(since: mark)
                             if case .primary = outcome { break }
                         }
                     } catch is CancellationError {
@@ -332,8 +404,8 @@ public actor TurnRunner {
         do {
             // On a retry `before` already holds the recovered person turn; it is asked once.
             let request = BrainRequest(context: before.ordered.filter { $0.ref != person.ref }, answering: [person],
-                                       parents: [person.ref], nonce: replyNonce, model: model)
-            let reply = try await brain.answer(request)
+                                       parents: [person.ref], nonce: replyNonce, model: model, before: before.before)
+            let reply = try await asked(request)
             Perf.mark("turn.brain.answered")
             await progress?(.savingReply)
             // A caller that stopped — a sign-out cancels the turn in flight — writes nothing more.
@@ -347,6 +419,7 @@ public actor TurnRunner {
                 throw TurnRunnerError.displaced
             }
             Perf.mark("turn.reply.saved")
+            order.note([assistant])
             await brain.landed(assistant, nonce: replyNonce)
             return Result(person: person, assistant: assistant, reply: reply)
         } catch {
@@ -411,6 +484,7 @@ public actor TurnRunner {
     @discardableResult
     public func hear(_ text: String, model: ClaudeModel, nonce: String, known: [Turn]?) async -> Bool {
         guard let known else { return false }
+        order.note(known)
         guard await hearsAhead else { return false }
         let heard = await brain.hear(text, nonce: nonce, context: known, model: model)
         if heard { Perf.mark("turn.heard") }
@@ -432,13 +506,15 @@ public actor TurnRunner {
     private var hearsAhead: Bool {
         get async {
             noteYield(to: await lease.yielded)
-            guard away || standing == .mine else { return false }
+            guard runsMind(), away || standing == .mine else { return false }
             if await lease.isPrimary() { return true }
             do {
                 let answering = try await lease.look()
                 away = false
                 if answering != nil { standing = .elsewhere }
+                // With nobody answering, a Mac that may start goes first.
                 return standing == .mine
+                    && order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) == 0
             } catch {
                 if error is CancellationError || Task.isCancelled { return false }
                 away = true
@@ -447,6 +523,110 @@ public actor TurnRunner {
         }
     }
 
+    private var skipsMacs: Bool { now() < macsSkippedUntil }
+
+    /// What one read of the lease says before it is asked for, where that could send the turn under
+    /// `nonce` to a Mac first: `vacant` when nobody runs the mind, `held` when another device is
+    /// answering. Nil when the lease is to be asked for with nothing looked at: no Mac has a place,
+    /// the brain has begun on the words, this device holds the lease or an earlier launch of it does,
+    /// or a look a moment ago found a holder or failed: the turn goes by what the lease says now.
+    private func lookedAhead(_ nonce: String) async throws -> LeaseOutcome? {
+        guard order.ran.isEmpty || order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0,
+              !away, !(await lease.isPrimary()), !(await brain.began(nonce: nonce)) else { return nil }
+        let kept = await lease.hasKeptLook
+        do {
+            if let holder = try await lease.look() { return kept ? nil : .held(by: holder) }
+        } catch {
+            if error is CancellationError { throw error }
+            if kept { return nil }
+            away = true
+            throw error
+        }
+        return await lease.lastReadIsOwn ? nil : .vacant(await lease.lastRead)
+    }
+
+    /// Whether a pass may claim the lease, which this device does not hold, for the person's turns
+    /// waiting in `seen`: not before its place in the order (`ClaimOrder`), counted from when it
+    /// first found them waiting, nor while it stands down. Nothing else is a reason to claim: a pass
+    /// with nothing waiting has returned before it asks this. One told of a turn just saved that
+    /// the feed does not show yet may.
+    private func mayClaim(for seen: Transcript, skipping unresolved: Set<TurnRef>) -> Bool {
+        order.note(seen.ordered)
+        claimsIn = nil
+        waitedForMacs = false
+        let said = seen.heads.compactMap { seen[$0] }.filter { $0.role == .person && !unresolved.contains($0.ref) }
+        // The hub's inbox writes its words as a person's turn, and they start no mind.
+        let turns = said.filter { Inbox.batch(in: $0.text) == nil }
+        guard said.isEmpty || !turns.isEmpty else { return false }
+        guard let newest = turns.max(by: { $0.at < $1.at }) else { return true }
+        let heads = Set(turns.map(\.ref)), at = now()
+        if waiting?.heads != heads {
+            let left = newest.nonce == leftAt?.nonce ? leftAt?.at : nil
+            waiting = (heads, left ?? at)
+        }
+        leftAt = nil
+        guard at >= standsDownUntil else {
+            claimsIn = standsDownUntil - at
+            return false
+        }
+        if hurried {
+            hurried = false
+            return true
+        }
+        let place = order.wait(for: writer.device, sentBy: newest.ref.device, skippingMacs: skipsMacs)
+        let left = (waiting?.since ?? at) + place - at
+        guard left <= 0 else {
+            claimsIn = left
+            return false
+        }
+        waitedForMacs = !HolderProbe.isHub(writer.device) && !order.macs.isEmpty && !skipsMacs
+        return true
+    }
+
+    /// The brain's answer, with its failures counted: a phone or a pad whose brain fails turn after
+    /// turn lets the lease go, so another device can answer, and claims nothing for a while. A
+    /// hub's mind counts its own and stops (`HubMind.failuresBeforeStop`).
+    private func asked(_ request: BrainRequest) async throws -> Reply {
+        do {
+            let reply = try await brain.answer(request)
+            failures = 0
+            return reply
+        } catch {
+            guard !(error is CancellationError), !Task.isCancelled, !HolderProbe.isHub(writer.device) else { throw error }
+            failures += 1
+            if failures >= Self.failuresBeforeStandingDown {
+                failures = 0
+                standsDownUntil = now() + Self.standsDownFor
+                Perf.mark("turn.standsDown")
+                await lease.abandon()
+            }
+            throw error
+        }
+    }
+
+    /// The person asked for the mind to run on this device: the lease is taken from whoever holds
+    /// it, live or not, and the device displaced yields.
+    public func takeHere() async throws -> LeaseOutcome {
+        // Taken before the login is asked of: one that ends after the answer abandons the lease,
+        // and this mark is then too old to claim with.
+        let mark = await lease.abandons
+        guard runsMind() else { return .vacant(nil) }
+        standsDownUntil = -.infinity
+        let outcome = try await lease.takeOver(since: mark)
+        if case .primary = outcome {
+            (standing, away) = (.mine, false)
+            (waiting, claimsIn, leftAt) = (nil, nil, nil)
+        }
+        return outcome
+    }
+
+    /// The next pass claims for what waits without leaving anyone their place: the app is leaving
+    /// the front, where it would be suspended before its own came.
+    public func hurry() { hurried = true }
+
+    /// The person asked here for a turn to be answered: a device standing down tries again now.
+    public func personAsked() { standsDownUntil = -.infinity }
+
     /// Where this device stands, with what the lease learned without the runner asking folded in
     /// (`noteYield`): what a caller keeps for the next launch.
     public func currentStanding() async -> Standing {
@@ -454,11 +634,11 @@ public actor TurnRunner {
         return standing
     }
 
-    /// A heartbeat that found a hub's claim where this device's lease was yielded to it, with no
-    /// turn asking: the hub answers from here, so nothing is heard ahead of it. A yield to any other
-    /// device is left for the next call to the lease to find.
+    /// A heartbeat that found another device's claim where this device's lease was yielded to it,
+    /// with no turn asking: that device answers from here, so nothing is heard ahead of it. A yield
+    /// to one that does not say it answers is left for the next call to the lease to find.
     private func noteYield(to lease: Lease?) {
-        guard standing == .mine, let lease, HubLeaseProbe.answers(lease) else { return }
+        guard standing == .mine, let lease, lease.answers else { return }
         standing = .elsewhere
     }
 
@@ -473,13 +653,26 @@ public actor TurnRunner {
             if !(error is CancellationError) { away = true }
             throw error
         }
+        note(outcome)
+        return outcome
+    }
+
+    /// Takes in what the lease answered.
+    private func note(_ outcome: LeaseOutcome) {
         away = false
         switch outcome {
-        case .primary: standing = .mine
-        case .held, .unreachable: standing = .elsewhere
-        case .contended: break
+        case .primary:
+            standing = .mine
+            (waiting, claimsIn) = (nil, nil)
+            // A Mac was left its place and did not come: the next turn is not held up for it.
+            if waitedForMacs { macsSkippedUntil = now() + Self.macsSkipped }
+        case .held(let by), .unreachable(let by):
+            standing = .elsewhere
+            leftAt = nil
+            if HolderProbe.isHub(by.holder) { macsSkippedUntil = -.infinity }
+        case .vacant, .contended: break
         }
-        return outcome
+        waitedForMacs = false
     }
 
     /// A failure's kind for a mark: the error's type, a database error's case and the record it
@@ -503,7 +696,7 @@ public actor TurnRunner {
     /// A head the brain holds as unresolved is not answered: it was asked once and cut off, and
     /// only the person asks again. A reply the brain owes the log is written first, and is
     /// written even when no person's turn waits; words it said unasked are written when nothing
-    /// waits and no other device answers (`sayUnasked`, `maySayUnasked`).
+    /// waits and no other device ran the mind since (`sayUnasked`, `maySayUnasked`).
     ///
     /// Returns the reply this pass brought: the one it asked for, that reply found already in
     /// the log under its nonce, or, with nothing left to ask, the owed one or the unasked words
@@ -536,7 +729,9 @@ public actor TurnRunner {
     /// answered too long before the turn came is sent again beside the fetch.
     public func answerPending(since mark: Int?, choosingFrom: @Sendable (_ said: ClaudeModel?) async -> ClaudeModel,
                               coming: (@Sendable () async -> Coming)? = nil) async throws -> Turn? {
+        // The mark before the login, as in `takeHere`.
         let mark = if let mark { mark } else { await lease.abandons }
+        guard runsMind() else { return nil }
         return try await answering(since: mark, choosing: choosingFrom, coming: coming)
     }
 
@@ -629,7 +824,13 @@ public actor TurnRunner {
         // feed is behind on, which leave the read incomplete and the pass with nothing to do, so a
         // pass that finds nothing waiting in the feed asks CloudKit nothing more, unless it was
         // told a turn is on its way, when it waits for word of the save.
+        claimsIn = nil
         var seen = try await log.feed()
+        // An owed reply that is in the log already, which the device that answered instead wrote,
+        // is owed no more: nothing is claimed for it.
+        if !(await lease.isPrimary()), let owed = await brain.owed(), let there = try await log.turn(appendedUnder: owed.nonce) {
+            await brain.landed(there, nonce: owed.nonce)
+        }
         var through: TurnRef?
         waiting: while true {
             guard seen.isComplete else { return nil }
@@ -657,6 +858,11 @@ public actor TurnRunner {
         let fresh = await lease.isPrimary()
         let owes = await brain.owed() != nil
         let acquired = owes || !fresh
+        // Nobody else is asked for the lease until this device's place in the order has come.
+        if !fresh, !owes {
+            let unresolved = await brain.unresolved()
+            guard mayClaim(for: seen, skipping: unresolved) else { return nil }
+        }
         if !acquired {
             switch renewals.newestAnswer {
             case .none, .refused: renewals.send { await self.renewFresh() }
@@ -797,12 +1003,12 @@ public actor TurnRunner {
                         leaseAge: TimeInterval) async throws -> Turn {
         let request = BrainRequest(context: transcript.ordered.filter { turn in !answering.contains { $0.ref == turn.ref } },
                                    answering: answering, parents: transcript.heads, nonce: nonce, model: model,
-                                   leaseAge: leaseAge)
+                                   leaseAge: leaseAge, before: transcript.before)
         let reply: Reply
         // A pass that was stopped while it read the log or renewed the lease asks nothing.
         try Task.checkCancellation()
         do {
-            reply = try await brain.answer(request)
+            reply = try await asked(request)
         } catch let error where !(error is CancellationError) {
             throw TurnRunnerError.answerFailed(answering: answering, underlying: error)
         }
@@ -869,9 +1075,9 @@ public actor TurnRunner {
         return turn
     }
 
-    /// Whether a pass may run for unasked words alone: this device answers, or nobody does. They
-    /// are not worth taking the lease from another device, and one found holding it is not asked
-    /// about again for `unaskedPause`, unless this device answers sooner.
+    /// Whether a pass may run for unasked words alone: this device answers, or was the last to. They
+    /// do not move the mind, so another device's lease is left alone though it has lapsed, and is
+    /// not asked about again for `unaskedPause`, unless this device answers sooner.
     public func maySayUnasked() async -> Bool {
         if await lease.isPrimary() { return true }
         guard now() >= unaskedAgain else { return false }

@@ -23,6 +23,11 @@ final class Harness {
     /// pass by; nil while there is no log yet, after a read that failed, and whenever `hasRead`
     /// is taken down.
     private var lastRead: Transcript?
+    /// The last read was of the log's end alone (`TurnTail`): the history before it is still
+    /// being read from iCloud, and every listing of the zone waits behind that.
+    private var arriving = false
+    /// The memory's pass begun while the history was arriving, until it ends.
+    private var memoryPass: Task<Void, Never>?
     private(set) var notice: String?
     private(set) var busy = false
     /// The last failure, in words: what the chat's notice says.
@@ -147,10 +152,10 @@ final class Harness {
     /// a sign-out, since the context was the last login's. A reply another primary wrote, or one found already in the log,
     /// says nothing of its context and leaves this as it was.
     private(set) var context: Int?
-    /// Counts sign-outs and demotions, so a compaction that ends after one says nothing to the
+    /// Counts sign-outs, so a compaction that ends after one says nothing to the
     /// login after it.
     private var logins = 0
-    /// A sign-out or a demotion is waiting on the guest to forget: nothing is asked of the guest
+    /// A sign-out is waiting on the guest to forget: nothing is asked of the guest
     /// meanwhile, since what it would be asked under is a login on its way out.
     private(set) var leaving = 0
     /// The window of the model that answered last, as Claude Code reports it with a result; nil
@@ -259,6 +264,9 @@ final class Harness {
     /// that stopped the line, the rest wait behind it.
     var waiting: [String] { pending.map(\.text) }
     let device: DeviceID
+    /// Whether this device is signed in to Claude, and so can run the mind; the app sets it before
+    /// the first turn. One that cannot sends every turn to the log for another to answer.
+    var runsMind: @Sendable () -> Bool = { true }
 
     private let database: RecordingDatabase
     private let log: TurnLog
@@ -297,7 +305,7 @@ final class Harness {
     /// device last found another answering (`sayChoice`).
     private var choiceSaid: Task<Void, Never>?
     /// The files limbs' turns name being sent for them (`sendAttachment`), each cancelled as its
-    /// attempt ends and all of them by a sign-out or a demotion.
+    /// attempt ends and all of them by a sign-out.
     private var carrying: Set<Task<Void, Never>> = []
     /// How long a limb's turn waits for its file (`attachmentPatience`; a suite's is shorter).
     var attachmentBound: TimeInterval = Harness.attachmentPatience
@@ -309,7 +317,7 @@ final class Harness {
     /// streams for the turn is handed to `frames` as it arrives, in order. Nil: no nudge, and the
     /// hub finds the turn by its poll or push as it always can.
     var nudge: (@Sendable (_ lease: Lease, _ mark: String, _ frames: @escaping @Sendable (ReplyFrame) async -> Void) async -> Bool)?
-    /// The nudges waiting for their hub's answer, which a sign-out or a demotion cancels.
+    /// The nudges waiting for their hub's answer, which a sign-out cancels.
     private var nudges: [UUID: Task<Void, Never>] = [:]
     /// Tells the hub that holds `lease` that the turn under `mark` is being saved now
     /// (`HubNudge.Coming`, on the nudge's channel), so the hub's pass gets ready while the save is
@@ -328,8 +336,10 @@ final class Harness {
     /// becomes of it (`nudgeHub`): its connection carries the nudge, or it is closed.
     private var comings: [String: any HubHeadsUp] = [:]
     /// The hub's lease this device last wrote a limb's turn under (`nudgeHub`), which a heads-up
-    /// goes to. Cleared by a sign-out, a demotion, and any turn that does not find a hub holding it.
+    /// goes to. Cleared by a sign-out, and any turn that does not find a hub holding it.
     private var hubLease: Lease?
+    /// The timer of a turn left for a Mac to start the mind for (`answerIfNobodyDoes`).
+    private var handOff: Task<Void, Never>?
     /// A limb's turns this device wrote for a hub to answer, by ref, with each turn's mark, until a
     /// read finds their reply: the reply's arrival is a mark of its own (`turn.limb.reply.shown`).
     private var limbTurns: [TurnRef: String] = [:]
@@ -348,16 +358,16 @@ final class Harness {
     /// Called when a turn is handed to a hub, by either way of telling it: what watches for the
     /// hub's calls while `hubAtWork` starts here.
     var onHubTurn: (() -> Void)?
-    /// Counts sign-outs and demotions. A pass or a loop begun under an earlier count belongs to a
+    /// Counts sign-outs. A pass or a loop begun under an earlier count belongs to a
     /// login that has gone: it shows nothing and writes nothing, and the loop ends.
     private var login = 0
-    /// Counts what makes a read of the log in flight say nothing of the log now: a sign-out, a
-    /// demotion and a takeover's adoption. A read begun under an earlier count lands on nothing.
+    /// Counts what makes a read of the log in flight say nothing of the log now: a sign-out
+    /// and the mind moved here (`adopt`). A read begun under an earlier count lands on nothing.
     private var reads = 0
 
     /// The entry on the line an attempt is running on, set by `drain` before the attempt's task
-    /// is made and cleared when it settles, a sign-out or a demotion. Nil while no attempt is
-    /// running, which is also what a demotion's writes of the line as a limb's leave it: they
+    /// is made and cleared when it settles or at a sign-out. Nil while no attempt is
+    /// running, which is also what a sign-out's writes of the line as a limb's (`becomeClient`) leave it: they
     /// are no drain's, so nothing on the line can be taken back while they run.
     private var attempting: String?
     /// How many attempts `drain` has begun: a withdrawal that reads the log refuses if one began
@@ -366,7 +376,7 @@ final class Harness {
     /// The entries whose last attempt failed for the person: it threw, or iCloud was behind and
     /// the guest's turn on the words ended with no reply. They stay marked through the attempts
     /// after, which fail the same way or end in the guest taking the words again (its turn on
-    /// them beginning) or the turn settling; a withdrawal, a sign-out and a demotion clear them.
+    /// them beginning) or the turn settling; a withdrawal and a sign-out clear them.
     private var failedNonces: Set<String> = []
     /// Words the guest has begun on ahead of their turn, heard this launch or read off the
     /// ledger (`GuestBridge.givenAhead`): a cancel is not offered
@@ -486,7 +496,8 @@ final class Harness {
          leaseSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
          pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          now: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
-         patience: Duration = .seconds(LeaseTiming.standard.patience)) {
+         patience: Duration = .seconds(LeaseTiming.standard.patience),
+         readPatience: Duration = TurnTail.standardPatience) {
         self.patience = patience
         self.database = RecordingDatabase(database)
         self.device = device
@@ -497,7 +508,10 @@ final class Harness {
         self.leaseSleep = leaseSleep
         self.pause = pause
         self.now = now
-        log = TurnLog(database: self.database)
+        // Past what a fresh session is told, room for the turns being answered.
+        log = TurnLog(database: self.database, tail: TurnTail(patience: readPatience, limit: GuestBridge.contextLimit + 5, untilWhole: true) {
+            await brain.firstUntold(upTo: $0)
+        })
         relay.writing = { [weak self] in self?.follow($0) }
         relay.heard = { [weak self] in self?.follow($0) }
         spokenNonces = defaults.stringArray(forKey: Self.spokenKey) ?? []
@@ -597,7 +611,7 @@ final class Harness {
 
     /// Asks the guest to compact its conversation now, and keeps what that came to. False, with
     /// nothing asked, while one asked for here is still waiting or running, with no guest, or
-    /// while a sign-out or a demotion is ending the guest.
+    /// while a sign-out is ending the guest.
     /// One asked for during a turn waits for that turn's end (`GuestBridge.compact`).
     @discardableResult
     func compact() -> Bool {
@@ -625,12 +639,14 @@ final class Harness {
     /// read it quickly (`ZoneMirror`) is removed.
     func forget() async {
         stopAnswering()
+        let held = lease
         runner = nil
         lease = nil
         writer = nil
         info = nil
         turns = []
         hasRead = false
+        arriving = false
         lastRead = nil
         notice = nil
         failure = nil
@@ -655,11 +671,27 @@ final class Harness {
         UserDefaults.standard.removeObject(forKey: "firstRunAnswer")
         // What the guest kept of the last login's conversation goes with it.
         leaving += 1
+        await held?.abandon()
         await brain.forget()
         leaving -= 1
+        await log.forget()
         #if canImport(CloudKit)
         await CloudKitRecordDatabase.forgetMirrors()
         #endif
+    }
+
+    /// A login that ended with no sign-out of the harness's own: this device renews
+    /// its lease no longer, so it lapses within one duration and another device can answer. Dropping
+    /// the lease alone leaves its heartbeats running, and every other device defers to a lease that
+    /// is renewed.
+    ///
+    /// The passes under way and a turn's wait for a Mac go with it; a send still in flight claims
+    /// nothing after it (`TurnRunner.run`).
+    func letLeaseGo() async {
+        handOff?.cancel()
+        handOff = nil
+        passes.forEach { $0.cancel() }
+        await lease?.abandon()
     }
 
     /// Ends everything under way for this login: the turn in flight, every answering pass and
@@ -677,6 +709,8 @@ final class Harness {
         reads += 1
         inFlight?.cancel()
         inFlight = nil
+        handOff?.cancel()
+        handOff = nil
         carrying.forEach { $0.cancel() }
         carrying = []
         attempting = nil
@@ -685,15 +719,19 @@ final class Harness {
         sleeping?.cancel()
     }
 
-    /// The far end of a takeover: this device is a viewer now. The turn and the answering pass in
-    /// flight are cancelled and the loop ends, as at a sign-out; what is waiting to be sent goes
-    /// into the log as a limb's turns, in order, so nothing said is lost to the handover, and
-    /// whichever device is primary answers it there. A turn that will not go stays on disk for the
+    /// A sign-out on a device that stays a client of the person's others. The turn and the
+    /// answering pass in flight are cancelled and the loop ends, as at a sign-out; what is waiting to be sent goes
+    /// into the log as a limb's turns, in order, so nothing said is lost to it, and
+    /// whichever device runs the mind answers it there. A turn that will not go stays on disk for the
     /// next launch. Then the harness is dropped as `forget` drops it, but the transcript stays on
-    /// screen, and the brain forgets the conversation: a viewer holds no login, so it keeps none of
+    /// screen, and the brain forgets the conversation: a client holds no login, so it keeps none of
     /// the guest's session either.
-    func demote() async {
+    func becomeClient() async {
+        // Until it returns, nothing takes the mind here (`runHere`): the login is still in place.
+        leaving += 1
+        defer { leaving -= 1 }
         stopAnswering()
+        let held = lease
         // The guest is told to forget below, and what it says of its ending is not followed.
         dropWriting()
         forgetHeard()
@@ -704,6 +742,7 @@ final class Harness {
         runner = nil
         lease = nil
         busy = true
+        await held?.abandon()
         for entry in pending { await brain.stopHearing(nonce: entry.nonce) }
         status = nil
         turnOpen = false
@@ -719,6 +758,8 @@ final class Harness {
         } catch {
             failure = Failure(words: "Not everything said has reached the log yet: \(Self.describe(error))")
         }
+        // One made meanwhile, by a take that was on its way when this began.
+        await lease?.abandon()
         runner = nil
         lease = nil
         writer = nil
@@ -728,16 +769,14 @@ final class Harness {
         compacting = false
         lastCompaction = nil
         logins += 1
-        leaving += 1
         await brain.forget()
-        leaving -= 1
         // What the guest ended meanwhile, before it was told to forget, is not kept either.
         dropWriting()
         forgetHeard()
         busy = false
     }
 
-    /// A sign-out or a demotion: what the guest was given ahead of its turns went with the login.
+    /// A sign-out: what the guest was given ahead of its turns went with the login.
     private func forgetHeard() {
         defaults.removeObject(forKey: Self.standingKey)
         unreached = false
@@ -823,6 +862,7 @@ final class Harness {
             notice = TranscriptStore.notice(for: transcript)
             hasRead = true
             lastRead = transcript
+            arriving = transcript.before.contains { $0.value > 0 }
             clearReadFailure()
             return true
         } catch {
@@ -831,6 +871,7 @@ final class Harness {
             guard !TopoCloudKit.meansNoLogYet(error) else {
                 turns = []
                 hasRead = true
+                arriving = false
                 clearReadFailure()
                 return true
             }
@@ -988,7 +1029,7 @@ final class Harness {
     /// device, no attempt is running on them — an attempt is a write that may be landing as this
     /// is asked — and no turn of theirs is known to be in the log. Words queued behind an attempt
     /// on another entry can be: `drain` attempts the head alone, so nothing is writing them. While
-    /// the line is busy with no attempt of a drain's (a demotion writing it as a limb's), nothing
+    /// the line is busy with no attempt of a drain's (a sign-out writing it as a limb's), nothing
     /// can. It is what decides whether a turn on its way offers a way back; `withdraw` asks the
     /// log itself before it acts on the answer.
     func canWithdraw(_ nonce: String) -> Bool {
@@ -1140,8 +1181,8 @@ final class Harness {
         for entry in pending { await brain.stopHearing(nonce: entry.nonce) }
     }
 
-    /// Keeps where the runner stands with the lease for the next launch, unless a sign-out or a
-    /// demotion has cleared it meanwhile: what a turn or a pass found, and a hub's claim the
+    /// Keeps where the runner stands with the lease for the next launch, unless a sign-out
+    /// has cleared it meanwhile: what a turn or a pass found, and a hub's claim the
     /// lease's own heartbeat found (`TurnRunner.currentStanding()`).
     private func keepStanding(of runner: TurnRunner, under login: Int) {
         Task { [weak self] in
@@ -1151,8 +1192,22 @@ final class Harness {
         }
     }
 
-    /// The log as this device last read it, for a guest to be told of; nil before any read.
-    private var known: [Turn]? { hasRead ? turns : nil }
+    /// The memory's pass (`onPass`), waited for: what another device wrote is in the folder before
+    /// the turn is asked. It lists the zone, so while the history is still arriving it is begun
+    /// and left to finish, one at a time, or no turn would be answered until everything is in.
+    private func passMemory() async {
+        guard arriving else { await onPass?(); return }
+        guard memoryPass == nil, let onPass else { return }
+        memoryPass = Task { [weak self] in
+            await onPass()
+            self?.memoryPass = nil
+        }
+    }
+
+    /// The log as this device last read it, for a guest to be told of; nil before any read, and
+    /// while only the log's end has been read: a guest told that ahead of its turn would count
+    /// none of the history before it as seen.
+    private var known: [Turn]? { hasRead && !arriving ? turns : nil }
 
     /// Makes the runner, which is the first thing a launch asks of iCloud. A launch that was the
     /// one answering gives the guest the words first; any other gives iCloud the lease's own
@@ -1167,22 +1222,24 @@ final class Harness {
         // A launch that was the one answering kept that from before it could know whether the
         // lease moved: it looks at the lease (`PrimaryLease.look()`, bounded), and the guest
         // hears as soon as the look names nobody else answering, or fails.
+        let first = ClaimOrder(known ?? []).wait(for: device, sentBy: device) == 0
         let looking = standing == .mine ? Task { [lease = leaseOfThisDevice()] in
             let clear: Bool
-            do { clear = try await lease.look() == nil } catch { clear = !(error is CancellationError) }
+            // With a Mac that may start, nobody answering is no reason to: the runner decides.
+            do { clear = try await lease.look() == nil && first } catch { clear = !(error is CancellationError) }
             if clear, !Task.isCancelled { waiting.cancel() }
         } : nil
         defer { looking?.cancel() }
         let hearing = Task { [weak self] () -> Bool in
             await waiting.value
-            guard let self, self.runner == nil, self.login == login else { return false }
+            guard let self, self.runner == nil, self.login == login, self.runsMind() else { return false }
             self.unreached = true
             return await self.brain.hear(attempt.logged, nonce: attempt.nonce, context: self.known, model: self.model)
         }
         do {
             try await ensureZone()
             let made = try await makeRunner()
-            // A sign-out or a demotion meanwhile: the runner is not this login's to keep.
+            // A sign-out meanwhile: the runner is not this login's to keep.
             guard self.login == login else { throw CancellationError() }
             runner = made
             unreached = false
@@ -1227,7 +1284,7 @@ final class Harness {
         let generation = inFlight, login = self.login
         let text = attempt.logged
         turnOpen = true
-        // Every way out closes the turn, unless a sign-out or a demotion already has and the
+        // Every way out closes the turn, unless a sign-out already has and the
         // flag is the next login's.
         defer { if inFlight == generation { turnOpen = false } }
         // Each attempt is marked by its turn, begun and ended (`answered`, `unsaved` while the
@@ -1247,7 +1304,7 @@ final class Harness {
             do {
                 runner = try await reach(for: attempt)
             } catch is CancellationError {
-                // A sign-out or a demotion: nothing of the line is given to the guest for it.
+                // A sign-out: nothing of the line is given to the guest for it.
                 throw CancellationError()
             } catch {
                 // What is said behind this turn is given to the guest behind it all the same.
@@ -1286,7 +1343,7 @@ final class Harness {
             await refreshUnfinished()
             // The reply is in the log, as it is at the end of a pass, and anything the turn
             // left in the memory goes out from the same place whoever's turn it was.
-            await onPass?()
+            await passMemory()
             Perf.mark("turn.pass.done")
             return true
         } catch is CancellationError {
@@ -1433,7 +1490,8 @@ final class Harness {
                 Perf.mark("turn.limb.saved \(turnMark)")
                 show(person)
                 nudgeHub(outcome, for: person)
-                info = Self.limbInfo(outcome)
+                if case .vacant = outcome { answerIfNobodyDoes() }
+                info = runsMind() ? Self.limbInfo(outcome) : Self.clientInfo(outcome)
                 status = nil
                 return true
             } catch {
@@ -1484,7 +1542,7 @@ final class Harness {
             // without the file, and the file is not sent after the turn.
             let ended = await Bounded.within(.seconds(bound)) { () -> Bool? in
                 guard let data = await read(line) else { Perf.mark("turn.attachment.unread"); return true }
-                // A sign-out, a demotion, the attempt's end or the bound while the file was read
+                // A sign-out, the attempt's end or the bound while the file was read
                 // sends nothing.
                 guard !Task.isCancelled else { return true }
                 do {
@@ -1535,11 +1593,20 @@ final class Harness {
         switch outcome {
         case .held(let held): lease = held
         case .unreachable(let held): lease = held
+        // Nobody runs the mind: the Mac that last did is told a turn waits for it to start,
+        // though another device ran it since.
+        case .vacant(let last):
+            guard let mac = last.flatMap({ HolderProbe.isHub($0.holder) ? $0 : nil }) ?? LastHub.read(defaults) else {
+                hubLease = nil
+                return
+            }
+            lease = mac
         case .primary, .contended:
             hubLease = nil
             return
         }
-        guard HubLeaseProbe.answers(lease), lease.endpoint != nil else {
+        LastHub.keep(lease, defaults)
+        guard lease.answers, lease.endpoint != nil else {
             hubLease = nil
             return
         }
@@ -1745,9 +1812,9 @@ final class Harness {
     }
 
     /// Every stream goes. With `endingAfterRead` (this device answering itself, the guest
-    /// beginning, a takeover adopted) the hub may have saved the reply a reader was reading as it
+    /// beginning, the mind moved here) the hub may have saved the reply a reader was reading as it
     /// streamed, so the readers hear they ended only after the next read of the log has offered
-    /// it (`streamsEnding`), and what was read is not read again; without (a sign-out, a demotion)
+    /// it (`streamsEnding`), and what was read is not read again; without (a sign-out)
     /// nothing is offered after, and they hear it at once, with every stream still waiting to.
     private func dropStreamed(endingAfterRead: Bool = false) {
         let gone = streamed
@@ -2022,7 +2089,7 @@ final class Harness {
             woken = false
             let served = wakers
             wakers = []
-            await onPass?()
+            await passMemory()
             let read = await refresh()
             // The log as this pass read it, which is what the runner is asked by; a stopped line
             // sent below moves the log past it, so a pass with one waiting goes by nothing, and
@@ -2034,9 +2101,13 @@ final class Harness {
             guard self.login == login else { return }
             // The guest is warmed as the chat runs, so it is up by the time the words are; this
             // waits for nothing.
-            if let guest { Task { await guest.warm() } }
+            if let guest, runsMind() { Task { await guest.warm() } }
+            var next = interval
             if await passHasWork(by: justRead) {
                 await answerPending()
+                // A turn waiting on this device's place in the order is answered then, not at the
+                // interval.
+                if let claims = await runner?.claimsIn { next = min(interval, .seconds(max(claims, 0.05))) }
             } else {
                 // The log read whole with nothing to answer, which is all a pass that ran would
                 // have found: a pass's failure is no longer true.
@@ -2049,7 +2120,7 @@ final class Harness {
             }
             served.forEach { $0.resume() }
             if woken { continue }
-            let pausing = Task { [pause] in try await pause(interval) }
+            let pausing = Task { [pause, next] in try await pause(next) }
             sleeping = pausing
             let slept = await withTaskCancellationHandler { await pausing.result } onCancel: { pausing.cancel() }
             sleeping = nil
@@ -2083,6 +2154,41 @@ final class Harness {
         woken = true
         sleeping?.cancel()
         await withCheckedContinuation { wakers.append($0) }
+    }
+
+    /// A turn was left for a Mac to start the mind for: once its place has passed, a pass here
+    /// answers it if no Mac has (`TurnRunner.claimsIn`). It is cancelled as a pass is.
+    private func answerIfNobodyDoes() {
+        let login = self.login, pause = self.pause
+        let waiting = Task { [weak self] in
+            guard (try? await pause(.seconds(ClaimOrder.step + 0.1))) != nil else { return }
+            guard let self, self.login == login, !Task.isCancelled else { return }
+            self.handOff = nil
+            if self.answeringLoop { await self.wake() } else { await self.answerPending() }
+        }
+        handOff?.cancel()
+        handOff = waiting
+    }
+
+    static let leavingPasses = 3
+
+    /// The app is leaving the front while a turn waits for a Mac to start the mind: the wait would
+    /// be suspended with the app, so this device answers now if no Mac has. Nil when nothing waits;
+    /// otherwise the pass, which the way out holds the guest up for until it has the turn
+    /// (`GuestLifecycle.handingOff`).
+    func answerBeforeLeaving() -> Task<Void, Never>? {
+        guard let handOff, let runner else { return nil }
+        handOff.cancel()
+        self.handOff = nil
+        let login = self.login, pause = self.pause
+        return Task {
+            // The zone's feed can be a moment behind the save, and a pass then finds nothing.
+            for _ in 0..<Self.leavingPasses {
+                await runner.hurry()
+                await answerPending()
+                guard self.login == login, turns.last?.role == .person, (try? await pause(.seconds(1))) != nil else { return }
+            }
+        }
     }
 
     /// One pass: if the log's newest turns are the person's with no reply, answer them as primary.
@@ -2120,7 +2226,7 @@ final class Harness {
                 if !hasWaiting { failure = nil }
                 await refresh()
                 // The reply is in the log, so anything the turn left in the memory goes out now.
-                await onPass?()
+                await passMemory()
             }
             await refreshUnfinished()
         } catch TurnRunnerError.notPrimary {
@@ -2176,6 +2282,7 @@ final class Harness {
     func answerAgain(_ ref: TurnRef) async {
         if unfinished?.ref == ref { await askAgain(); return }
         guard replyFailed.contains(ref) else { return }
+        await runner?.personAsked()
         if answeringLoop { await wake() } else { await answerPending() }
     }
 
@@ -2200,12 +2307,13 @@ final class Harness {
     func askAgain() async {
         guard unfinished != nil, let guest else { return }
         await guest.askAgain()
+        await runner?.personAsked()
         unfinished = nil
         failure = nil
         if answeringLoop { await wake() } else { await answerPending() }
     }
 
-    /// Takes a lease another part of the app claimed for this device (the deliberate takeover),
+    /// Goes by a lease claimed for this device at the person's word (`runHere`),
     /// so the harness runs on that claim's epoch rather than making a second claim the displaced
     /// device never yielded to.
     func adopt(_ lease: PrimaryLease) {
@@ -2221,21 +2329,60 @@ final class Harness {
         // device answered meanwhile. The transcript stays drawn; whether the log is empty is not
         // decided again until it has been read again.
         hasRead = false
+        arriving = false
         lastRead = nil
         reads += 1
     }
 
+    /// Takes the mind to this device, as the person asked ("Run Topo here"): whichever device runs
+    /// it stops answering, and this one answers from here on. False, with `failure` saying why,
+    /// when it could not be had.
+    @discardableResult
+    func runHere() async -> Bool {
+        guard runsMind(), leaving == 0 else { return false }
+        let login = self.login
+        do {
+            if runner == nil {
+                try await ensureZone()
+                let made = try await makeRunner()
+                guard self.login == login, leaving == 0 else { return false }
+                if runner == nil { runner = made }
+            }
+            guard let runner else { return false }
+            let outcome = try await runner.takeHere()
+            guard self.login == login, leaving == 0 else { return false }
+            guard case .primary = outcome else {
+                failure = Failure(words: "Another device took Topo just now. Try again in a moment.")
+                return false
+            }
+            standing = .mine
+            handedBack = false
+            adopt(leaseOfThisDevice())
+        } catch {
+            guard self.login == login else { return false }
+            failure = Failure(words: Self.describe(error))
+            return false
+        }
+        if answeringLoop { await wake() }
+        return true
+    }
+
+    /// Whether another device ran the mind when this one last asked, so moving it here is a thing
+    /// to offer.
+    var runsElsewhere: Bool { standing != .mine }
+
     private func makeRunner() async throws -> TurnRunner {
         let writer = try await log.writer(for: device)
         self.writer = writer
-        return TurnRunner(log: log, writer: writer, lease: leaseOfThisDevice(), brain: brain, standing: standing)
+        return TurnRunner(log: log, writer: writer, lease: leaseOfThisDevice(), brain: brain, standing: standing,
+                          runsMind: runsMind)
     }
 
     /// The one lease of this device's the harness holds, made the first time it is asked for: the
     /// look a launch makes before it has a runner and the runner it then makes share it.
     private func leaseOfThisDevice() -> PrimaryLease {
         if let lease { return lease }
-        let lease = PrimaryLease(database: database, device: device, endpoint: nil, probe: HubLeaseProbe(),
+        let lease = PrimaryLease(database: database, device: device, endpoint: nil, answers: true, probe: HolderProbe(for: device),
                                  sleep: leaseSleep)
         self.lease = lease
         return lease
@@ -2253,7 +2400,7 @@ final class Harness {
     func diagnostics() async -> Diagnostics {
         var rows: [(String, String)] = []
         rows.append(("Device", device.rawValue))
-        rows.append(("Role", UserDefaults.standard.string(forKey: "topo.role") ?? "undecided"))
+        rows.append(("Runs the mind", !runsMind() ? "no, not signed in to Claude" : standing == .mine ? "yes" : "not now"))
         rows.append(("Container", TopoCloudKit.containerIdentifier))
         rows.append(("iCloud account", await TopoCloudKit.accountStatus()))
         if let recordsWhere = Self.recordsWhere { rows.append(("Records", await recordsWhere())) }
@@ -2290,17 +2437,23 @@ final class Harness {
         date.formatted(date: .omitted, time: .standard)
     }
 
+    /// `limbInfo` on a device that is not signed in to Claude, which starts nothing itself.
+    static func clientInfo(_ outcome: LeaseOutcome) -> String {
+        if case .vacant = outcome { return "Saved. A device signed in to Claude will answer." }
+        return limbInfo(outcome)
+    }
+
     /// What the chat says when a turn went into the log for another device's primary to answer:
     /// the words are saved, who answers them, and that the reply comes here. It is a notice in the
     /// navigation bar, so it is short enough for two lines beside the badge on the narrowest phone.
-    /// A hub's lease is never out of reach: the phone has no socket to it, and the lease answers
-    /// a hub's only while it is fresh (`HubLeaseProbe`), which is the Mac answering.
+    /// A lease that says it answers is never out of reach while it is fresh (`HolderProbe`).
     static func limbInfo(_ outcome: LeaseOutcome) -> String {
         switch outcome {
         case .primary: "Saved. The reply will appear here."
-        case .held(let lease) where HubLeaseProbe.answers(lease),
-             .unreachable(let lease) where HubLeaseProbe.answers(lease):
+        case .held(let lease) where HolderProbe.isHub(lease.holder),
+             .unreachable(let lease) where HolderProbe.isHub(lease.holder):
             "Saved. Your Mac will answer here."
+        case .vacant: "Saved. Starting Topo…"
         case .held(let by): "Saved. \(by.holder.rawValue) will answer here."
         case .unreachable(let lease): "Saved. \(lease.holder.rawValue) will answer; it's out of reach now."
         case .contended: "Saved. Another device will answer here."
@@ -2428,5 +2581,23 @@ protocol HubHeadsUp: AnyObject, Sendable {
     func saved(_ ref: TurnRef, frames: @escaping @Sendable (ReplyFrame) async -> Void) async -> Bool?
     /// Closes the heads-up: the hub's wait for its turn ends.
     func cancel()
+}
+
+/// The last Mac's lease this device was told of, kept across launches: where a turn is said to be
+/// waiting when nobody runs the mind and another device ran it last. An address that has changed
+/// since costs a nudge that does not arrive.
+enum LastHub {
+    static let key = "topo.harness.lastHub"
+
+    static func keep(_ lease: Lease, _ defaults: UserDefaults) {
+        guard HolderProbe.isHub(lease.holder), lease.answers, let endpoint = lease.endpoint else { return }
+        defaults.set(["holder": lease.holder.rawValue, "endpoint": endpoint, "epoch": lease.epoch], forKey: key)
+    }
+
+    static func read(_ defaults: UserDefaults) -> Lease? {
+        guard let kept = defaults.dictionary(forKey: key), let holder = kept["holder"] as? String,
+              let endpoint = kept["endpoint"] as? String, let epoch = kept["epoch"] as? Int64 else { return nil }
+        return Lease(holder: DeviceID(holder), endpoint: endpoint, epoch: epoch, expiresAt: .distantPast, answers: true)
+    }
 }
 #endif

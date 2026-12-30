@@ -35,8 +35,8 @@ enum FirstRun {
 
     /// Whether the question was answered when it stopped being asked: it was asked, and the log,
     /// still read, has a turn or words on the line. Nothing else that ends the asking is an
-    /// answer: a turn in flight with nothing on the line (a demotion holds the harness busy while
-    /// it saves), or a read taken away (a device taking primary back reads again).
+    /// answer: a turn in flight with nothing on the line (a sign-out holds the harness busy while
+    /// it saves what was waiting), or a read taken away (a device the mind moves to reads again).
     static func answered(asked: Bool, read: Bool, empty: Bool, waiting: Bool) -> Bool {
         asked && read && (waiting || !empty)
     }

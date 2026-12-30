@@ -13,7 +13,7 @@ import TopoCoreTesting
         let events = Marks()
         let store = LeaseWrites(InMemoryRecordDatabase(), clock: clock, events: events)
         let brain = ScriptedBrain(.success("hello"))
-        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain, clock: clock)
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, clock: clock)
         guard case .primary = try await lease.acquire() else { throw CancellationError() }
         let log = TurnLog(database: store)
         let person = try await log.writer(for: DeviceID("phone")).append(.person, "hi", continuing: try await log.read())

@@ -42,7 +42,7 @@ public protocol ConnectionStore: Sendable {
     /// Removes the connection everywhere it is synced: the person's Disconnect.
     func clear(_ service: ConnectionService) throws
     /// Stops this device holding the connection and leaves the synced copy to the others: a
-    /// sign-out, a takeover, a demotion or a first launch, none of which is the person
+    /// sign-out or a first launch, neither of which is the person
     /// disconnecting their other devices.
     func clearHere(_ service: ConnectionService) throws
 }

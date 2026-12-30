@@ -3,6 +3,7 @@ import Foundation
 import TopoAuth
 import TopoCore
 #if os(iOS)
+import TopoCoreTesting
 import UIKit
 #endif
 
@@ -38,17 +39,59 @@ enum DebugRun {
     static let setupVariable = "TOPO_DEBUG_SETUP"
     static let logVariable = "TOPO_DEBUG_LOG"
     #if os(iOS)
-    /// `TOPO_DEBUG_LOG=<empty|unread>`: the log the chat's harness reads and writes, in place
+    /// `TOPO_DEBUG_LOG=<empty|unread|slow>`: the log the chat's harness reads and writes, in place
     /// of iCloud's, so a run reaches the chat's two screens before there is a conversation.
     /// `empty` answers every read with nothing, which is a log with no turns, and `unread`
     /// fails every read, so the chat stays as it is before its first one. Neither takes a
-    /// save: what is said stays on the line, drawn as a turn on its way. Nil when the variable
-    /// is absent or names neither.
+    /// save: what is said stays on the line, drawn as a turn on its way. `slow` is a new phone's:
+    /// a long conversation (`SlowLog`) whose zone feed answers nothing for its first 45 seconds, and
+    /// a save is taken. Nil when the variable is absent or names none.
     static func log(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> (any RecordDatabase)? {
         switch environment[logVariable] {
         case "empty": StandInLog(reads: true)
         case "unread": StandInLog(reads: false)
+        case "slow": SlowLog()
         default: nil
+        }
+    }
+
+    /// Two thousand turns in memory, and a zone feed that takes 45 seconds from its first asking, as
+    /// iCloud's does on a phone with no copy of the log (`ZoneMirror`).
+    actor SlowLog: RecordDatabase {
+        static let exchanges = 1000
+        static let wait: Duration = .seconds(45)
+        private let base = InMemoryRecordDatabase()
+        private var seeding: Task<Void, Never>?
+        private var ready: Task<Void, Never>?
+
+        private func seeded() async {
+            let task = seeding ?? Task { [base] in
+                let log = TurnLog(database: base)
+                let start = Date().addingTimeInterval(-Double(Self.exchanges) * 600)
+                var last: [TurnRef] = []
+                guard let phone = try? await log.writer(for: DeviceID("ios-earlier")),
+                      let mac = try? await log.writer(for: DeviceID("mac-earlier")) else { return }
+                for n in 1...Self.exchanges {
+                    let at = start.addingTimeInterval(Double(n) * 600)
+                    guard let person = try? await phone.append(.person, "Question \(n)", parents: last, at: at),
+                          let reply = try? await mac.append(.assistant, "Answer \(n)", parents: [person.ref], at: at.addingTimeInterval(5))
+                    else { return }
+                    last = [reply.ref]
+                }
+            }
+            seeding = task
+            await task.value
+        }
+
+        func save(_ records: [Record]) async throws -> [Record] { await seeded(); return try await base.save(records) }
+        func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { await seeded(); return try await base.fetch(ids) }
+        func query(_ query: RecordQuery) async throws -> [Record] { await seeded(); return try await base.query(query) }
+        func records(ofType type: String) async throws -> [Record] {
+            await seeded()
+            let task = ready ?? Task { try? await Task.sleep(for: Self.wait) }
+            ready = task
+            await task.value
+            return try await base.records(ofType: type)
         }
     }
 
@@ -503,7 +546,7 @@ extension DebugRun {
     /// the id the script launched this run under, so a line from any other launch matches nothing;
     /// and it names the guest session and the resident process that wrote it.
     @MainActor
-    static func send(with harness: Harness, mascot: Mascot, role: RoleSelector,
+    static func send(with harness: Harness, mascot: Mascot,
                      environment: [String: String] = ProcessInfo.processInfo.environment) async {
         let texts = turns(environment)
         guard !texts.isEmpty else { return }
@@ -516,10 +559,7 @@ extension DebugRun {
             return
         }
         say("model: \(ClaudeModel.effective(harness.model).rawValue) (setting: \(harness.model.rawValue))")
-        // Nothing reaches the guest or the harness before this device is primary: the harness's
-        // first pass claims the lease with an instance of its own, which a takeover still waiting
-        // on the holder would then take for this device's and claim over again.
-        guard await primary(role) else {
+        guard await runHere(harness) else {
             say("done")
             return
         }
@@ -626,52 +666,14 @@ extension DebugRun {
         }
     }
 
-    /// Set when a sending launch found itself a viewer and the takeover was refused (`takePrimary`).
-    @MainActor static var takeRefused = false
-    /// Set once a sending launch has asked for primary, so a viewer's screen shown again later in
-    /// the process (a demotion) does not take it a second time.
-    @MainActor static var takeTried = false
-
-    /// Waits until the role is primary, whether it was or `takePrimary` took it: true then, and
-    /// false once the takeover was refused or the wait is cancelled. A device still deciding, or a
-    /// viewer whose takeover is under way, is waited on; a device still deciding says so once, so
-    /// a run that times out there names where it stood.
+    /// A launch that sends (`TOPO_DEBUG_SEND`) is answered here: a simulator signed into a shared
+    /// Apple ID may find another device running the mind, which would otherwise answer the turn.
+    /// False, with an `error:` line, when the mind could not be had, and nothing is sent.
     @MainActor
-    static func primary(_ role: RoleSelector, poll: Duration = .milliseconds(200)) async -> Bool {
-        var said = false
-        while true {
-            if role.role == .primary { return true }
-            if takeRefused || Task.isCancelled { return false }
-            if role.role == nil, !said {
-                said = true
-                say("role: waiting for the role to be decided\(role.trouble.map { ": \($0)" } ?? "")")
-            }
-            try? await Task.sleep(for: poll)
-        }
-    }
-
-    /// A launch that sends (`TOPO_DEBUG_SEND`) on a device that is a viewer takes primary first,
-    /// through the viewer's own control (`RoleSelector.takePrimary`), and the harness keeps the
-    /// lease that made the claim, as the control's does. A simulator signed into a shared Apple ID
-    /// finds the lease of whichever device ran last, so without it every send would be a viewer's,
-    /// whose arrival signs it out. True when primary was taken, and then the viewer's arrival does
-    /// not run; false, with nothing written, for any launch that does not send or a device that
-    /// is not a viewer. A takeover refused, a live holder kept primary, is an `error:` line and
-    /// ends the send (`takeRefused`).
-    @MainActor
-    static func takePrimary(_ selector: RoleSelector, adopt: (PrimaryLease) -> Void,
-                            environment: [String: String] = ProcessInfo.processInfo.environment) async -> Bool {
-        guard !turns(environment).isEmpty, selector.role == .viewer, !takeTried else { return false }
-        takeTried = true
-        say("role: viewer; taking primary as the viewer's control does")
-        guard let lease = await selector.takePrimary() else {
-            takeRefused = true
-            say("error: role: still a viewer: \(selector.trouble ?? "the takeover did not land")")
-            return false
-        }
-        adopt(lease)
-        say("role: primary, taken over")
-        return true
+    static func runHere(_ harness: Harness) async -> Bool {
+        if await harness.runHere() { return true }
+        say("error: could not run the mind here: \(harness.error ?? "not signed in to Claude")")
+        return false
     }
 
     /// The turns a guest turn answers as the mascot's lines name them, joined by `+`: the refs

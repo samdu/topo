@@ -106,7 +106,7 @@ final class HarnessIntegrationTests: XCTestCase {
 
     /// A person's turn written the way a watch or a pad writes one: a limb continuing the log.
     @discardableResult
-    fileprivate func limb(_ database: any RecordDatabase, _ text: String, device: String = "watch") async throws -> Turn {
+    fileprivate func limb(_ database: any RecordDatabase, _ text: String, device: String = "watch-1") async throws -> Turn {
         let log = TurnLog(database: database)
         let writer = try await log.writer(for: DeviceID(device))
         return try await writer.append(.person, text, continuing: try await log.read())
@@ -115,7 +115,7 @@ final class HarnessIntegrationTests: XCTestCase {
     /// Another device's lease, claimed over whoever holds it: a hub waking, or a device with no socket.
     fileprivate func claim(_ database: any RecordDatabase, as device: String) async throws -> PrimaryLease {
         let lease = PrimaryLease(database: database, device: DeviceID(device), endpoint: nil,
-                                 answers: HubLeaseProbe.isHub(DeviceID(device)), probe: NoSocketProbe(),
+                                 answers: HolderProbe.isHub(DeviceID(device)), probe: NoSocketProbe(),
                                  sleep: parked)
         guard case .primary = try await lease.acquire() else {
             XCTFail("\(device) should have claimed the lease")
@@ -188,7 +188,7 @@ final class HarnessIntegrationTests: XCTestCase {
     /// belonged to what came before: it lands on nothing, and `hasRead` stays as the change left
     /// it, so the first run is not decided from it (`FirstRun.asks`).
     func testAReadInFlightAcrossASignOutOrAnAdoptionIsNotARead() async throws {
-        for ending in ["forget", "adopt", "demote"] {
+        for ending in ["forget", "adopt", "client"] {
             let db = InMemoryRecordDatabase()
             let held = HeldReads(db)
             let harness = harness(held, defaults: makeDefaults(), transport: ScriptedTransport())
@@ -197,7 +197,7 @@ final class HarnessIntegrationTests: XCTestCase {
             try await eventually("\(ending): the read to be held") { await held.holding }
             switch ending {
             case "forget": await harness.forget()
-            case "demote": await harness.demote()
+            case "client": await harness.becomeClient()
             default: harness.adopt(PrimaryLease(database: db, device: phone, endpoint: nil, probe: NoSocketProbe(), sleep: parked))
             }
             await held.release()
@@ -334,7 +334,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
         await harness.refresh()
         XCTAssertTrue(harness.hasRead)
-        await harness.demote()
+        await harness.becomeClient()
         let log = TurnLog(database: db)
         try await log.writer(for: DeviceID("other")).append(.person, "the bins", continuing: try await log.read())
         harness.adopt(PrimaryLease(database: db, device: DeviceID("phone"), endpoint: nil, probe: NoSocketProbe()))
@@ -618,6 +618,55 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(harness.info, "the refused words were said saved for the hub")
         let turns = try await log(db).map(\.text)
         XCTAssertEqual(turns, ["one", "one back"], "the refused words reached the log after all")
+    }
+
+    /// A new phone: the zone's feed has answered nothing, and the conversation's end is drawn, a
+    /// turn is saved and answered, and the guest is told the last turns and none of the rest as
+    /// news once the whole log is in.
+    func testANewPhoneAnswersBeforeItsHistoryIsIn() async throws {
+        let db = InMemoryRecordDatabase()
+        let log = TurnLog(database: db)
+        let writer = try await log.writer(for: DeviceID("ios-earlier"))
+        var last: [TurnRef] = []
+        for n in 1...200 {
+            last = [try await writer.append(n % 2 == 1 ? .person : .assistant, "line \(n).", parents: last).ref]
+        }
+        let slow = UnansweredFeed(db)
+        addTeardownBlock { slow.open() }
+        let transport = ScriptedTransport((200, reply("here")), (200, reply("still here")))
+        let defaults = makeDefaults()
+        let harness = Harness(database: slow, device: phone, ensureZone: {}, defaults: defaults,
+                              brain: brain(transport, device: phone, defaults: defaults), leaseSleep: parked,
+                              pause: { _ in throw CancellationError() }, readPatience: .milliseconds(50))
+        let read = await harness.refresh()
+        XCTAssertTrue(read)
+        XCTAssertTrue(harness.hasRead)
+        XCTAssertEqual(harness.turns.count, 45)
+        XCTAssertEqual(harness.turns.last?.text, "line 200.")
+        XCTAssertEqual(harness.notice, TranscriptStore.earlierComing)
+        // The memory's pass lists the zone too, so it waits as long as the feed does.
+        harness.onPass = { _ = try? await slow.records(ofType: Note.recordType) }
+
+        await harness.send("are you there")
+        XCTAssertEqual(harness.turns.suffix(2).map(\.text), ["are you there", "here"])
+        XCTAssertNil(harness.error)
+        let first = try XCTUnwrap(transport.sent.first).joined()
+        XCTAssertTrue(first.contains("line 200."), "the guest was not told the conversation so far")
+        XCTAssertFalse(first.contains("line 100."), "the guest was told more than a new session is")
+
+        slow.open()
+        try await eventually("the whole log read") {
+            await harness.refresh()
+            return harness.turns.count == 202
+        }
+        XCTAssertNil(harness.notice)
+        await harness.send("and now")
+        let second = try XCTUnwrap(transport.sent.last).joined()
+        XCTAssertEqual(transport.sent.count, 2)
+        XCTAssertFalse(second.contains("line 100."), "the history was told as news once it was in")
+        XCTAssertEqual(harness.turns.last?.text, "still here")
+        // Read whole once, the transcript never goes back to its end alone.
+        XCTAssertEqual(harness.turns.count, 204)
     }
 
     /// A sign-out during a turn closes it.
@@ -1200,7 +1249,7 @@ final class HarnessIntegrationTests: XCTestCase {
             (529, #"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
             (200, reply("Tonight.")))
         let harness = harness(db, defaults: makeDefaults(), transport: transport)
-        let person = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        let person = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.refresh()
         await harness.answerPending()
 
@@ -1221,7 +1270,7 @@ final class HarnessIntegrationTests: XCTestCase {
             (529, #"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#))
         let harness = harness(db, defaults: makeDefaults(), transport: transport)
         await harness.refresh()
-        let person = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        let person = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.answerPending()
 
         let failed = try await log(db).map(\.text)
@@ -1236,7 +1285,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let harness = Harness(database: db, ensureZone: {}, defaults: makeDefaults(),
                               brain: AnswerFails(error: GuestBridgeError.failed(GuestBridge.owedFirst)))
-        _ = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        _ = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.refresh()
         await harness.answerPending()
 
@@ -1249,7 +1298,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let brain = FailsOnceStopped()
         let harness = Harness(database: db, ensureZone: {}, defaults: makeDefaults(), brain: brain)
-        _ = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        _ = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.refresh()
         let pass = Task { await harness.answerPending() }
         try await eventually("the brain asked") { brain.asked }
@@ -1314,7 +1363,7 @@ final class HarnessIntegrationTests: XCTestCase {
     // MARK: Not primary
 
     /// A phone launched while the hub holds a fresh lease has yielded to nothing and has no socket
-    /// to ask it by: its lease takes the hub's word from the lease record (`HubLeaseProbe`), so the
+    /// to ask it by: its lease takes the hub's word from the lease record (`HolderProbe`), so the
     /// words go in the log as a limb's, the guest is not asked, the hub keeps the lease, the bar
     /// says the Mac answers, and the next launch knows where it stands.
     func testAPhoneDefersToAHubsFreshLeaseWithoutClaimingOverIt() async throws {
@@ -1628,7 +1677,7 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertTrue(phone.willSend(Self.attached, nonce: Self.attachedNonce, whole: true))
         let sending = Task { await phone.retry() }
         try await eventually("the file being read") { reads.with { $0 } == 1 }
-        await phone.demote()
+        await phone.becomeClient()
         release.finish()
         await sending.value
         for _ in 0..<200 { await Task.yield() }
@@ -2090,7 +2139,7 @@ final class HarnessIntegrationTests: XCTestCase {
         await phone.retry()
         try await eventually("the stream drawn") { phone.writing == "Hello there." }
         try await eventually("the hub's reply saved") { try await TurnLog(database: db).read().ordered.count == 2 }
-        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked))
+        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(), sleep: parked))
         XCTAssertNil(phone.writing)
         await phone.refresh()
         XCTAssertEqual(phone.turns.map(\.text), [SpokenMark.marked("hi?"), "Hello there."])
@@ -2163,7 +2212,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let defaults = makeDefaults()
         let transport = ScriptedTransport((200, reply("one back")), (200, reply("never")))
         let phone = harness(db, defaults: defaults, transport: transport)
-        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(),
+        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(),
                                  now: { clock.wall }, monotonic: clock.now, sleep: parked))
         await phone.send("first")
         let logged1 = try await log(db).map(\.text)
@@ -2194,7 +2243,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let defaults = makeDefaults()
         let phone = harness(db, defaults: defaults, transport: ScriptedTransport((200, reply("one back"))))
-        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(), sleep: parked)
         phone.adopt(lease)
         await phone.send("first")
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
@@ -2216,7 +2265,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let defaults = makeDefaults()
         let transport = ScriptedTransport((200, reply("one back")), (500, "{}"))
         let phone = harness(db, defaults: defaults, transport: transport)
-        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(), sleep: parked)
         phone.adopt(lease)
         await phone.send("first")
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
@@ -2357,68 +2406,161 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(phone.error)
     }
 
+    /// #148. Mutant: the lease dropped with its heartbeats running, which every other device then
+    /// defers to for as long as the app is open.
+    func testEveryEndOfALoginLetsTheLeaseGo() async throws {
+        let ends: [(String, @MainActor (Harness) async -> Void)] = [
+            ("sign-out", { await $0.forget() }), ("sign-out to a client", { await $0.becomeClient() }), ("login gone", { await $0.letLeaseGo() }),
+        ]
+        for (name, end) in ends {
+            let db = InMemoryRecordDatabase()
+            let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+            let lease = PrimaryLease(database: db, device: phone, endpoint: nil, answers: true, probe: HolderProbe(), sleep: parked)
+            guard case .primary = try await lease.acquire() else { return XCTFail("claim") }
+            harness.adopt(lease)
+            await end(harness)
+            let holds = await lease.isPrimary()
+            XCTAssertFalse(holds, "\(name) left the lease renewing")
+        }
+    }
+
+    // MARK: A turn left for a Mac to start the mind for
+
+    /// A log a Mac last answered, and the phone with it on the screen.
+    private func leftToAMac(_ db: InMemoryRecordDatabase, defaults: UserDefaults? = nil, transport: ScriptedTransport,
+                            pause: @escaping @Sendable (Duration) async throws -> Void) async throws -> (Harness, DeviceID) {
+        let mac = DeviceID("mac-" + UUID().uuidString.lowercased())
+        try await limb(db, "hello")
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: mac).append(.assistant, "hi", continuing: try await log.read())
+        let harness = harness(db, defaults: defaults ?? makeDefaults(), transport: transport, pause: pause)
+        await harness.refresh()
+        return (harness, mac)
+    }
+
+    /// Mutant: the wait suspended with the app, so a send and a lock leave the turn unanswered.
+    func testATurnWaitingForAMacIsAnsweredHereAsTheAppLeavesTheFront() async throws {
+        let db = InMemoryRecordDatabase(), beats = Beats()
+        let (harness, _) = try await leftToAMac(db, transport: ScriptedTransport((200, reply("Tonight."))), pause: { try await beats.pause($0) })
+        XCTAssertNil(harness.answerBeforeLeaving(), "nothing waits")
+        await harness.send("bins?")
+        let before = try await log(db).map(\.text)
+        XCTAssertEqual(before, ["hello", "hi", "bins?"], "control: the turn was not left to the Mac")
+        let leaving = try XCTUnwrap(harness.answerBeforeLeaving())
+        await leaving.value
+        let after = try await log(db).map(\.text)
+        XCTAssertEqual(after, ["hello", "hi", "bins?", "Tonight."])
+        XCTAssertNil(harness.answerBeforeLeaving())
+    }
+
+    /// Mutant: the wait outliving the login, and claiming for a device that cannot answer.
+    func testALoginThatEndsTakesTheTurnsWaitWithIt() async throws {
+        let db = InMemoryRecordDatabase(), beats = Beats()
+        let transport = ScriptedTransport((200, reply("Tonight.")))
+        let (harness, _) = try await leftToAMac(db, transport: transport, pause: { try await beats.pause($0) })
+        await harness.send("bins?")
+        try await eventually("the wait") { await beats.passes >= 1 }
+        await harness.letLeaseGo()
+        await beats.tick()
+        for _ in 0..<200 { await Task.yield() }
+        let lease = await db.current(Lease.recordID)
+        XCTAssertNil(lease, "the lease was claimed after the login ended")
+        XCTAssertTrue(transport.sent.isEmpty)
+    }
+
+    /// The phone ran the mind last, so the lapsed lease is its own and names no Mac. Mutant: the
+    /// Mac, awake and standing by, told nothing.
+    func testAMacIsToldOfATurnThoughAPhoneRanTheMindSince() async throws {
+        let db = InMemoryRecordDatabase(), beats = Beats(), defaults = makeDefaults()
+        let mac = DeviceID("mac-" + UUID().uuidString.lowercased())
+        LastHub.keep(Lease(holder: mac, endpoint: "192.168.1.20:50123", epoch: 4, expiresAt: Date(), answers: true), defaults)
+        let (harness, _) = try await leftToAMac(db, defaults: defaults, transport: ScriptedTransport(), pause: { try await beats.pause($0) })
+        let nudges = Nudges()
+        harness.nudge = { lease, mark, _ in nudges.record(lease, mark); return false }
+        await harness.send("bins?")
+        try await eventually("the nudge") { nudges.calls.count == 1 }
+        XCTAssertEqual(nudges.calls.first?.0.holder, mac)
+        XCTAssertEqual(nudges.calls.first?.0.epoch, 4)
+    }
+
     // MARK: Handover
 
-    func testARoleRecordHandsPrimaryToTheTakerAndBack() async throws {
+    /// "Run Topo here": the pad takes the mind from the phone that is answering, answers what is
+    /// said on it, and the phone's next turn is the pad's to answer. Then back.
+    func testRunningTopoHereMovesTheMindAndBack() async throws {
         let db = InMemoryRecordDatabase()
-        let pad = DeviceID("pad")
-        let phoneTransport = ScriptedTransport((200, reply("one back")), (200, reply("three back")))
-        let padTransport = ScriptedTransport((200, reply("two back")))
+        let phoneTransport = ScriptedTransport((200, reply("one back")), (200, reply("four back")))
+        let padTransport = ScriptedTransport((200, reply("two back")), (200, reply("three back")))
         let phoneHarness = harness(db, defaults: makeDefaults(), transport: phoneTransport)
-        let padHarness = harness(db, device: pad, defaults: makeDefaults(), transport: padTransport)
-        let phoneRole = RoleSelector(database: db, device: phone, defaults: makeDefaults(), isSignedIn: { true },
-                                     ensureZone: {}, sleep: lapsing(db))
-        let padRole = RoleSelector(database: db, device: pad, defaults: makeDefaults(), isSignedIn: { false },
-                                   ensureZone: {}, sleep: lapsing(db))
+        let padHarness = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: padTransport)
 
-        await phoneRole.decide()
-        XCTAssertEqual(phoneRole.role, .primary)
         await phoneHarness.send("one")
-        await padRole.decide()
-        XCTAssertEqual(padRole.role, .viewer)
-
-        // Something said on the phone is waiting when the pad takes over.
-        phoneHarness.willSend("two")
-        let padTaken = await padRole.takePrimary()
-        let padLease = try XCTUnwrap(padTaken)
-        padHarness.adopt(padLease)
-
-        // The phone's pass finds its role record written as viewer and demotes.
-        let demoted = await phoneRole.demotionRecorded()
-        XCTAssertTrue(demoted)
-        await phoneHarness.demote()
-        phoneRole.acceptDemotion()
-        XCTAssertEqual(phoneRole.role, .viewer)
-        XCTAssertTrue(phoneHarness.waiting.isEmpty, "what was waiting went into the log")
-        XCTAssertNil(phoneHarness.error)
-        let read15 = try await log(db).map(\.text)
-        XCTAssertEqual(read15, ["one", "one back", "two"])
-        XCTAssertEqual(phoneTransport.sent.count, 1, "the demoted phone asked the model nothing for it")
-
-        await padHarness.answerPending()
-        let read16 = try await log(db).map(\.text)
-        XCTAssertEqual(read16, ["one", "one back", "two", "two back"])
-        XCTAssertEqual(padTransport.sent.count, 1)
-
-        // And back: the phone takes primary, the pad demotes, the phone answers again.
-        let phoneTaken = await phoneRole.takePrimary()
-        let phoneLease = try XCTUnwrap(phoneTaken)
-        phoneHarness.adopt(phoneLease)
-        XCTAssertEqual(phoneRole.role, .primary)
-        let padDemoted = await padRole.demotionRecorded()
-        XCTAssertTrue(padDemoted)
-        await padHarness.demote()
-        padRole.acceptDemotion()
-
+        let took = await padHarness.runHere()
+        XCTAssertTrue(took)
+        XCTAssertFalse(padHarness.runsElsewhere)
+        await padHarness.send("two")
         await phoneHarness.send("three")
         await padHarness.answerPending()
+        XCTAssertEqual(phoneTransport.sent.count, 1, "the displaced phone asked its model")
 
-        let turns = try await log(db)
-        XCTAssertEqual(turns.map(\.text), ["one", "one back", "two", "two back", "three", "three back"])
-        guard turns.count == 6 else { return XCTFail("expected 6 turns in the log, found \(turns.map(\.text))") }
-        XCTAssertEqual(turns[5].ref.device, phone)
-        XCTAssertEqual(phoneTransport.sent.count, 2)
-        XCTAssertEqual(padTransport.sent.count, 1, "the demoted pad answers nothing")
+        let back = await phoneHarness.runHere()
+        XCTAssertTrue(back)
+        await phoneHarness.send("four")
+        await padHarness.answerPending()
+        let read = try await log(db).map(\.text)
+        XCTAssertEqual(read, ["one", "one back", "two", "two back", "three", "three back", "four", "four back"])
+        XCTAssertEqual(padTransport.sent.count, 2)
+    }
+
+    /// A device not signed in to Claude sends as any other does: its words go in the log for a
+    /// device that is, it claims nothing, and it can take nothing.
+    func testADeviceNotSignedInSendsAndNeverAnswers() async throws {
+        let db = InMemoryRecordDatabase()
+        let padTransport = ScriptedTransport()
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: padTransport)
+        pad.runsMind = { false }
+        await pad.send("bins?")
+        await pad.answerPending()
+        XCTAssertNil(pad.error)
+        XCTAssertTrue(pad.waiting.isEmpty)
+        let read = try await log(db).map(\.text)
+        XCTAssertEqual(read, ["bins?"])
+        let lease = await db.current(Lease.recordID)
+        XCTAssertNil(lease, "a device that cannot run the mind claimed it")
+        let took = await pad.runHere()
+        XCTAssertFalse(took)
+
+        let phoneTransport = ScriptedTransport((200, reply("tomorrow")))
+        let phone = harness(db, defaults: makeDefaults(), transport: phoneTransport)
+        // The sender goes first, then the phone, which has run nothing yet.
+        try await eventually("the phone to answer in its place") {
+            await phone.answerPending()
+            return try await self.log(db).count == 2
+        }
+        await pad.refresh()
+        XCTAssertEqual(pad.turns.map(\.text), ["bins?", "tomorrow"])
+        XCTAssertEqual(padTransport.sent.count, 0)
+    }
+
+    /// "Run Topo here" pressed while a sign-out is putting what was said in the log. Mutant: the
+    /// lease taken by a device about to have no login, and renewed for as long as the app is open.
+    func testRunningTopoHereDuringASignOutTakesNothing() async throws {
+        let db = InMemoryRecordDatabase()
+        let held = HeldReads(db)
+        let harness = harness(held, defaults: makeDefaults(), transport: ScriptedTransport())
+        harness.willSend("bins?")
+        await held.holdNext()
+        let signOut = Task { await harness.becomeClient() }
+        try await eventually("the sign-out at the log") { await held.holding }
+        let took = await harness.runHere()
+        XCTAssertFalse(took)
+        await held.release()
+        await signOut.value
+        XCTAssertEqual(harness.leaving, 0)
+        let lease = await db.current(Lease.recordID)
+        XCTAssertNil(lease)
+        let read = try await log(db).map(\.text)
+        XCTAssertEqual(read, ["bins?"])
     }
 
     // MARK: The answering loop
@@ -2998,7 +3140,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let transport = ScriptedTransport((200, reply("second brain")))
         transport.duringRequest = { _ = try? await hubLease.acquire() }
         let phone = harness(db, defaults: makeDefaults(), transport: transport)
-        _ = try await TurnLog(database: store).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        _ = try await TurnLog(database: store).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
 
         await db.refuseReads(true, with: CKError(.networkUnavailable))
         await phone.answerPending()
@@ -4208,17 +4350,6 @@ private func eventually(_ what: String, within seconds: TimeInterval = 10,
     }
 }
 
-/// A takeover's wait as real time would leave the record: the sleep is instant, so the lease the
-/// wait was for is backdated to lapsed.
-private func lapsing(_ db: InMemoryRecordDatabase) -> @Sendable (TimeInterval) async throws -> Void {
-    { _ in
-        if var record = await db.current(Lease.recordID) {
-            record.fields["expiresAt"] = .date(Date(timeIntervalSinceNow: -1))
-            _ = try await db.save(record)
-        }
-    }
-}
-
 /// The person's turn a hub would be answering: the newest person turn in the log.
 private func newestPerson(_ db: any RecordDatabase) async throws -> Turn? {
     try await TurnLog(database: db).read().ordered.last { $0.role == .person }
@@ -4327,5 +4458,35 @@ private actor AttachmentSaves: ForwardingDatabase {
             if refusing { throw RecordDatabaseError.unavailable(underlying: Refused()) }
         }
         return try await base.save(records)
+    }
+}
+
+/// A store whose zone feed answers nothing until `open`: iCloud's to a phone with no copy of a
+/// long log. Everything else is answered.
+private final class UnansweredFeed: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    init(_ base: any RecordDatabase) { self.base = base }
+
+    func open() {
+        let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            opened = true
+            defer { waiters = [] }
+            return waiters
+        }
+        resumed.forEach { $0.resume() }
+    }
+
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                if !opened { waiters.append(continuation) }
+                return opened
+            }
+            if now { continuation.resume() }
+        }
+        return try await base.records(ofType: type)
     }
 }

@@ -317,8 +317,8 @@ final class HubModel {
         await hubMind.shutdown(stopping: inbox)
     }
 
-    /// Sleep stops the mind's loop and lets the lease go before the Mac sleeps; wake takes it
-    /// over again. The sleep's work is waited for, a bounded moment, on the notification's own
+    /// Sleep stops the mind's loop and lets the lease go before the Mac sleeps; a wake has it
+    /// stand by. The sleep's work is waited for, a bounded moment, on the notification's own
     /// thread, so the lease is abandoned before the system goes on to sleep.
     private func watchSleep() {
         let center = NSWorkspace.shared.notificationCenter
@@ -472,18 +472,8 @@ final class HubModel {
         if tools == nil, store == .cloudKit {
             let directory = directory
             let records = database
-            // The directory holds the devices that registered (the Macs, the surfaces). A phone or
-            // a pad is known by its role record, and the primary among them is "the phone".
-            let everyDevice: @Sendable () async -> [Device] = {
-                var all = (try? await directory.all()) ?? []
-                let roles = ((try? await records.records(ofType: DeviceRole.recordType)) ?? []).compactMap(DeviceRole.init(record:))
-                for role in roles where !all.contains(where: { $0.id == role.device }) && role.device.rawValue.hasPrefix("ios-") {
-                    all.append(Device(id: role.device, name: role.role == .primary ? "the primary phone" : "a viewer",
-                                      kind: role.role == .primary ? .phone : .pad, publicKey: "", endpoints: [],
-                                      registeredAt: role.at, seenAt: role.at))
-                }
-                return all
-            }
+            // Every device registers itself, and "the phone" is the one last seen.
+            let everyDevice: @Sendable () async -> [Device] = { (try? await directory.all()) ?? [] }
             let token = ToolService.newToken()
             // The Mac's own calendar and reminders, which an inbox source can read (`HubTools.skill`).
             // Making them asks for nothing: the first call of each raises macOS's prompt.
@@ -640,12 +630,13 @@ final class HubModel {
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
         let mind = HubMind(
-            database: database, device: device, endpoint: endpoint, probe: SocketLeaseProbe(),
+            database: database, device: device, endpoint: endpoint, probe: HolderProbe(for: device),
             brain: NativeBrain(configuration),
             login: { await MindLogin.check(configuration) },
             prepare: { try MindHome.prepare(work: work, config: config) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
             model: { UserDefaults.standard.string(forKey: HubModel.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default },
+            readPatience: TurnTail.standardPatience,
             // The person may have moved the memory since the last turn.
             answering: { [weak self] in Task { @MainActor in self?.linkMemory() } },
             replied: { [database, device, store] reply in

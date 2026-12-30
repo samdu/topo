@@ -53,9 +53,9 @@ public struct Thing: Identifiable, Equatable, Sendable {
         return "\(slug)\t\(title)\t\(what)\(pinned ? "; pinned" : "")\(archived ? "; archived" : "")\(isBriefed ? "" : "; it has no \(Self.brief)")"
     }
 
-    /// What it is drawn from, without what it has saved and its brief: a page is loaded again when
-    /// this changes.
-    public var source: [String: String] { files.filter { ![Self.data, Self.brief, Self.shelf].contains($0.key) }.merging(others) { $1 } }
+    /// What it is drawn from, without what it has saved, its brief and a conflict copy of any file: a
+    /// page is loaded again when this changes.
+    public var source: [String: String] { files.filter { ![Self.data, Self.brief, Self.shelf].contains($0.key) }.merging(others) { $1 }.filter { !ConflictCopy.isCopy($0.key) } }
 
     /// Its brief says something. One without is shown all the same.
     public var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }

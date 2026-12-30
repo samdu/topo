@@ -90,7 +90,7 @@ final class GuestBridgeTests: XCTestCase {
     /// A spoken turn another device wrote, asked by `answer` from the log, carries the line too.
     func testASpokenTurnAnsweredFromTheLogIsGivenTheSpokenLine() async throws {
         let db = InMemoryRecordDatabase()
-        try await write(db, .person, SpokenMark.marked("turn the lights off"), device: "watch")
+        try await write(db, .person, SpokenMark.marked("turn the lights off"), device: "watch-1")
         let (runner, _, guest) = try await launch(db, .reply("Done."))
         _ = try await runner.answerPending(model: .sonnet)
         XCTAssertEqual(guest.inputs.last, "turn the lights off\n\n" + SpokenTurn.line)
@@ -378,7 +378,7 @@ final class GuestBridgeTests: XCTestCase {
         relay.tell(.update(.ended(.answered(.init(isError: false, subtype: "success", text: "", session: "S1",
                                                   duration: .milliseconds(10), window: 200_000)))))
 
-        for leave in [{ await harness.demote() }, { await harness.forget() }] as [@MainActor () async -> Void] {
+        for leave in [{ await harness.becomeClient() }, { await harness.forget() }] as [@MainActor () async -> Void] {
             let leaving = Task { await leave() }
             try await eventually("the guest to be told to forget") { guest.forgetting }
             XCTAssertNil(harness.lastCompaction)
@@ -434,10 +434,10 @@ final class GuestBridgeTests: XCTestCase {
     func testCoverageIsASetOfRefsKeptAsRuns() throws {
         var seen = Coverage([TurnRef(device: phone, sequence: 1), TurnRef(device: phone, sequence: 2),
                              TurnRef(device: phone, sequence: 4)])
-        seen.insert([TurnRef(device: DeviceID("watch"), sequence: 1), TurnRef(device: phone, sequence: 3)])
+        seen.insert([TurnRef(device: DeviceID("watch-1"), sequence: 1), TurnRef(device: phone, sequence: 3)])
         XCTAssertEqual(seen.runs[phone.rawValue], [1...4])
-        XCTAssertTrue(seen.contains(TurnRef(device: DeviceID("watch"), sequence: 1)))
-        XCTAssertFalse(seen.contains(TurnRef(device: DeviceID("watch"), sequence: 2)))
+        XCTAssertTrue(seen.contains(TurnRef(device: DeviceID("watch-1"), sequence: 1)))
+        XCTAssertFalse(seen.contains(TurnRef(device: DeviceID("watch-1"), sequence: 2)))
         XCTAssertEqual(seen.count, 5)
         let decoded = try JSONDecoder().decode(Coverage.self, from: JSONEncoder().encode(seen))
         XCTAssertEqual(decoded, seen)
@@ -776,7 +776,7 @@ final class GuestBridgeTests: XCTestCase {
         let refused = try? await first.run("capital of France?", model: .sonnet)
         XCTAssertNil(refused)
         await db.refuse(false)
-        try await write(db, .person, "and Spain?", device: "watch")
+        try await write(db, .person, "and Spain?", device: "watch-1")
         try await write(db, .assistant, "Madrid.", device: "hub")
 
         let (second, bridge, guest) = try await launch(db)
@@ -823,7 +823,7 @@ final class GuestBridgeTests: XCTestCase {
         let owed = await bridge.current.pending
         XCTAssertNotNil(owed, "the refused reply is not held for the log")
         await db.refuse(false)
-        try await write(db, .person, "and Spain?", device: "watch")
+        try await write(db, .person, "and Spain?", device: "watch-1")
         try await write(db, .assistant, "Madrid.", device: "hub")
 
         await harness.answering(every: .seconds(5))
@@ -867,8 +867,8 @@ final class GuestBridgeTests: XCTestCase {
         let (runner, _, guest) = try await launch(db, .reply("Both done."))
         let root = try await write(db, .person, "start", device: "pad")
         let watch = TurnLog(database: db)
-        let fromWatch = try await watch.writer(for: DeviceID("watch")).append(.person, "buy milk", parents: [root.ref])
-        let fromPad = try await watch.writer(for: DeviceID("pad")).append(.person, "buy eggs", parents: [root.ref])
+        let fromWatch = try await watch.writer(for: DeviceID("watch-1")).append(.person, "buy milk", parents: [root.ref])
+        let fromPad = try await watch.writer(for: DeviceID("tv-1")).append(.person, "buy eggs", parents: [root.ref])
 
         let reply = try await runner.answerPending(model: .sonnet)
         XCTAssertEqual(Set(try XCTUnwrap(reply).parents), [fromWatch.ref, fromPad.ref])
@@ -1089,7 +1089,7 @@ final class GuestBridgeTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let (runner, _, guest) = try await launch(db, .reply("Noted."), .reply("Both."))
         _ = try await runner.run("remember the bins", model: .sonnet)
-        try await write(db, .person, "and the recycling", device: "watch")
+        try await write(db, .person, "and the recycling", device: "watch-1")
         _ = try await runner.run("what did I say?", model: .sonnet)
         XCTAssertEqual(guest.inputs.first, "remember the bins")
         let second = try XCTUnwrap(guest.inputs.last)
@@ -1103,7 +1103,7 @@ final class GuestBridgeTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let (runner, _, guest) = try await launch(db, .reply("One."), .reply("Three."))
         _ = try await runner.run("one", model: .sonnet)
-        try await write(db, .person, "two", device: "watch")
+        try await write(db, .person, "two", device: "watch-1")
         try await write(db, .assistant, "Two, from the hub.", device: "hub")
         _ = try await runner.run("three", model: .sonnet)
         let input = try XCTUnwrap(guest.inputs.last)
@@ -1404,7 +1404,7 @@ final class GuestBridgeTests: XCTestCase {
         // Asked through the runner directly, as the answering pass asks, so no cancellation of
         // the chat's own task is what stops it: only the sign-out.
         let log = TurnLog(database: db)
-        try await log.writer(for: DeviceID("watch")).append(.person, "and now?", continuing: try await log.read())
+        try await log.writer(for: DeviceID("watch-1")).append(.person, "and now?", continuing: try await log.read())
         let lease = steadyLease(db, phone)
         let runner = TurnRunner(log: log, writer: try await log.writer(for: phone), lease: lease, brain: bridge)
         let waiting = Task { try await runner.answerPending(model: .sonnet) }
@@ -1437,7 +1437,7 @@ final class GuestBridgeTests: XCTestCase {
         await harness.send("the word is marmalade")
 
         let log = TurnLog(database: db)
-        try await log.writer(for: DeviceID("watch")).append(.person, "and now?", continuing: try await log.read())
+        try await log.writer(for: DeviceID("watch-1")).append(.person, "and now?", continuing: try await log.read())
         let lease = steadyLease(db, phone)
         let runner = TurnRunner(log: log, writer: try await log.writer(for: phone), lease: lease, brain: bridge)
         let answering = Task { try await runner.answerPending(model: .sonnet) }
@@ -1470,7 +1470,7 @@ final class GuestBridgeTests: XCTestCase {
                               defaults: UserDefaults(suiteName: name)!, brain: bridge, leaseSleep: parked,
                               pause: { _ in throw CancellationError() })
         await harness.send("the word is marmalade")
-        try await write(db, .person, "and now?", device: "watch")
+        try await write(db, .person, "and now?", device: "watch-1")
 
         let pass = Task { await harness.answerPending() }
         try await eventually("the guest to take the watch's turn") { guest.inputs.count == 2 }
@@ -1501,7 +1501,7 @@ final class GuestBridgeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: ledgerFile.path), "no ledger to forget")
         harness.willSend("and then")
 
-        await harness.demote()
+        await harness.becomeClient()
         let turns = try await log(db)
         XCTAssertEqual(turns.map(\.text), ["the word is marmalade", "Noted.", "and then"], "what was waiting was lost")
         XCTAssertFalse(FileManager.default.fileExists(atPath: ledgerFile.path), "a viewer kept the ledger")
@@ -1526,7 +1526,7 @@ final class GuestBridgeTests: XCTestCase {
         for _ in 0..<500 where harness.writing != "Marmalade is" { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(harness.writing, "Marmalade is", "the reply was never drawn as written")
 
-        await harness.demote()
+        await harness.becomeClient()
         XCTAssertNil(harness.writing, "a viewer kept the row of a reply nobody is writing")
         guest.finishHanging(with: "Marmalade is a preserve.")
         await sending.value
@@ -2149,7 +2149,7 @@ extension GuestBridgeTests {
         let guest = ScriptedGuest(home: home, script: [.reply("never")])
         let (harness, _) = harness(db, guest, defaults: defaults)
         harness.adopt(PrimaryLease(database: db, device: phone, endpoint: nil, probe: Confirms(), sleep: parked))
-        try await write(db, .person, "what's the weather?", device: "watch")
+        try await write(db, .person, "what's the weather?", device: "watch-1")
         await harness.refresh()
         await db.away(true)
         await harness.answerPending()
@@ -2444,7 +2444,7 @@ extension GuestBridgeTests {
         let known = try await log(db)
         let heard = await runner.hear("buy milk", model: .sonnet, nonce: "n2", known: known)
         XCTAssertTrue(heard)
-        let limb = try await write(db, .person, "from the watch", device: "watch")
+        let limb = try await write(db, .person, "from the watch", device: "watch-1")
         _ = try await runner.run("buy milk", model: .sonnet, nonce: "n2", known: known)
         let seen = await bridge.current.seen
         XCTAssertFalse(seen.contains(limb.ref), "a turn the guest was never told was counted seen")
@@ -2558,7 +2558,7 @@ extension GuestBridgeTests {
         let guest = ScriptedGuest(home: home, script: [])
         let relaunched = GuestBridge(conversation: guest, ledger: ledgerFile)
         let log = TurnLog(database: db)
-        let lease = PrimaryLease(database: db, device: phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        let lease = PrimaryLease(database: db, device: phone, endpoint: nil, probe: HolderProbe(), sleep: parked)
         let again = TurnRunner(log: log, writer: try await log.writer(for: phone), lease: lease, brain: relaunched)
         let result = try await again.run("capital of France?", model: .sonnet, nonce: "n1", known: nil)
         XCTAssertEqual(result.assistant.text, "Paris.")
@@ -2792,7 +2792,7 @@ extension GuestBridgeTests {
         try await eventually("the turn saved and with the guest") {
             try await self.log(db).last?.text == "still being answered" && guest.inputs.count == 1
         }
-        await harness.demote()
+        await harness.becomeClient()
         guest.finishHanging(with: "late")
         await sending.value
         try await Task.sleep(for: .milliseconds(100))
@@ -3768,7 +3768,7 @@ extension GuestBridgeTests {
         let sending = Task { await harness.retry() }
         try await eventually("the first with the guest") { guest.inputs.count == 2 }
         try await Task.sleep(for: .milliseconds(100))
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         await db.stall(false)
         await demoting.value
@@ -3904,7 +3904,7 @@ extension GuestBridgeTests {
 
 extension GuestBridgeTests {
 
-    // (d) A demotion with a second message parked behind the first's guest turn. `demote()` moves the
+    // (d) A demotion with a second message parked behind the first's guest turn. `becomeClient()` moves the
     // harness's login and then reads and writes the log before it reaches `brain.forget()`; the
     // guest finishes the first inside that window.
     func testADemotionStillSavingGivesTheGuestTheWordsThatWereWaiting() async throws {
@@ -3921,7 +3921,7 @@ extension GuestBridgeTests {
         let sending = Task { await harness.retry() }
         try await eventually("the first with the guest") { guest.inputs.count == 2 }
         try await Task.sleep(for: .milliseconds(100))
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         // The demotion is under way, its writes of the line still out. The guest finishes the first.
         guest.finishHanging(with: "late")
@@ -3950,7 +3950,7 @@ extension GuestBridgeTests {
         harness.willSend("from before the demotion")
         let sending = Task { await harness.retry() }
         try await eventually("the guest asked for") { guest.readyHeld }
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         guest.releaseReady()
         try await Task.sleep(for: .milliseconds(300))
@@ -3973,7 +3973,7 @@ extension GuestBridgeTests {
         let nonce = harness.willSend("capital of France?")
         await harness.retry()
         XCTAssertEqual(harness.replies[nonce], "Paris.", "control: the kept reply is drawn")
-        try await write(db, .person, "and from the watch", device: "watch")
+        try await write(db, .person, "and from the watch", device: "watch-1")
         await harness.refresh()
         let owed = await bridge.owed()
         XCTAssertEqual(owed?.text, "Paris.", "control: the bridge still owes the reply")
@@ -4052,7 +4052,7 @@ extension GuestBridgeTests {
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         guest.refuse("the userland is still downloading")
         do {
             _ = try await runner.answerPending(model: .sonnet)
@@ -4093,7 +4093,7 @@ extension GuestBridgeTests {
     /// whose turn is saved, and a second message parked behind that turn in the bridge. Another
     /// device takes over; this phone has asked the lease nothing since, so its runner still
     /// stands `mine`. iCloud turns slow to take a write, the demotion begins and waits on its
-    /// write of the line, and the guest finishes the first inside that wait (`demote()` has
+    /// write of the line, and the guest finishes the first inside that wait (`becomeClient()` has
     /// told the bridge to stop the second, and it does). Then `meanwhile` happens on the main
     /// actor, with the demotion still waiting.
     private func aDemotionWaitingOnItsWrites(_ meanwhile: Meanwhile) async throws
@@ -4128,7 +4128,7 @@ extension GuestBridgeTests {
             looping = Task { await harness.answering(every: .seconds(5)) }
             try await eventually("the loop mid-pass") { await gate.waiting }
         }
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         guest.finishHanging(with: "late")
         try await Task.sleep(for: .milliseconds(300))
@@ -4161,7 +4161,7 @@ extension GuestBridgeTests {
         XCTAssertTrue(after.replies.isEmpty)
     }
 
-    /// A. `demote()` moves `login` first and keeps `runner` and `pending` live across its awaits,
+    /// A. `becomeClient()` moves `login` first and keeps `runner` and `pending` live across its awaits,
     /// and sets `busy = false` before its writes. The answering loop checks `login` only after
     /// `retryStoppedLine` (Harness.swift:1053-1054), so a pass begun before the demotion drains
     /// the line under the new login: `hearLine()` gives the guest what `stopHearing` stopped.
@@ -4196,7 +4196,7 @@ extension GuestBridgeTests {
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         do {
             _ = try await runner.answerPending(model: .sonnet)
             XCTFail("answered by a guest that never received the input")
@@ -4286,7 +4286,7 @@ extension GuestBridgeTests {
         try await Task.sleep(for: .milliseconds(100))
         let looping = Task { await harness.answering(every: .seconds(5)) }
         try await Task.sleep(for: .milliseconds(100))
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         guest.finishHanging(with: "late")
         try await Task.sleep(for: .milliseconds(300))
@@ -4320,7 +4320,7 @@ extension GuestBridgeTests {
         try await eventually("the guest done") { await harness.guest?.unsaved()[nonce] == "the phone's answer" }
         XCTAssertEqual(harness.owed.map(\.nonce), [nonce], "control: the line stopped on the lost acknowledgement")
         XCTAssertEqual(harness.replies[nonce], "the phone's answer", "control: the reply is drawn")
-        try await write(db, .person, "and tomorrow?", device: "watch")
+        try await write(db, .person, "and tomorrow?", device: "watch-1")
         await harness.refresh()
         await harness.answerPending()
         XCTAssertEqual(guest.inputs.last, "and tomorrow?", "control: the pass answered the limb's turn, telling nothing again")
@@ -4399,7 +4399,7 @@ extension GuestBridgeTests {
         try await eventually("the send reaching iCloud") { await zone.waiting }
         // The far end of the takeover: the demotion begins, and waits on its write of the line.
         await db.hold(true)
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await eventually("the demotion waiting on its write") { await db.waiting }
         XCTAssertTrue(harness.busy, "control: the demotion holds the line")
         XCTAssertTrue(guest.inputs.isEmpty, "control: nothing given before the demotion")
@@ -4440,7 +4440,7 @@ extension GuestBridgeTests {
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
         await db.hold(true)
         harness.willSend("said before the demotion")
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await eventually("the demotion waiting on its write") { await db.waiting }
         let typing = Task { await harness.send("typed while the demotion waits") }
         try await Task.sleep(for: .milliseconds(400))
@@ -4478,7 +4478,7 @@ extension GuestBridgeTests {
         await harness.retry()
         XCTAssertEqual(harness.owed.map(\.nonce), [nonce], "control: the line stopped on the lost acknowledgement")
         try await eventually("the guest writing") { harness.replies[nonce] == "It is" }
-        try await write(db, .person, "and tomorrow?", device: "watch")
+        try await write(db, .person, "and tomorrow?", device: "watch-1")
         await harness.refresh()
         failed = []
         await harness.retry()
@@ -4515,7 +4515,7 @@ extension GuestBridgeTests {
         await harness.retry()
         XCTAssertEqual(harness.owed.map(\.nonce), [nonce], "control: the line stopped on the lost acknowledgement")
         try await eventually("the guest cut off") { await bridge.current.early?.first?.state == .unresolved }
-        try await write(db, .person, "and tomorrow?", device: "watch")
+        try await write(db, .person, "and tomorrow?", device: "watch-1")
         await harness.refresh()
         await harness.retry()
         XCTAssertFalse(harness.hasWaiting, "control: moved past, the line settled")
@@ -4671,7 +4671,7 @@ extension GuestBridgeTests {
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         guest.holdReady()
         let passing = Task { try await runner.answerPending(model: .sonnet) }
         try await eventually("the pass waiting for the guest") { guest.readyHeld }
@@ -4816,7 +4816,7 @@ extension GuestBridgeTests {
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
         let p2 = try await writer.append(.person, "second question", parents: [p1.ref], nonce: "n2")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "third question", parents: [p2.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "third question", parents: [p2.ref])
         let uses = guest.models.count
         guest.holdReady()
         let passing = Task { try await runner.answerPending(model: .sonnet) }
@@ -4855,7 +4855,7 @@ extension GuestBridgeTests {
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         let uses = guest.models.count
         guest.holdReady()
         let passing = Task { try await runner.answerPending(model: .sonnet) }
@@ -4897,7 +4897,7 @@ extension GuestBridgeTests {
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         _ = try? await runner.answerPending(model: .sonnet)
         let cut = await bridge.current
         XCTAssertEqual(cut.pending?.state, .unresolved, "control: the second question was cut off")
@@ -4943,13 +4943,13 @@ extension GuestBridgeTests {
         _ = await bridge.hear("first question", nonce: "n1", context: [], model: .sonnet)
         let wanted: GuestLedger.Pending.State = earlyCutOff ? .unresolved : .answered
         try await eventually("the end of the words given ahead") { await bridge.current.early?.first?.state == wanted }
-        let p2 = try await write(db, .person, "second question", device: "watch")
+        let p2 = try await write(db, .person, "second question", device: "watch-1")
         _ = try? await runner.answerPending(model: .sonnet)
         let cut = await bridge.current
         XCTAssertEqual(cut.pending?.state, .unresolved, "control: the second question was cut off")
         XCTAssertEqual(guest.inputs, ["first question", "second question"], "control")
         let p1 = try await TurnLog(database: db).writer(for: phone).append(.person, "first question", parents: [p2.ref], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "third question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "third question", parents: [p1.ref])
         let reply = TurnRunner.replyNonce(for: [p1.ref])
         switch bind {
         case .beforeThePass:
@@ -5013,7 +5013,7 @@ extension GuestBridgeTests {
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
         let p2 = try await writer.append(.person, "second question", parents: [p1.ref], nonce: "n2")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "third question", parents: [p2.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "third question", parents: [p2.ref])
         let uses = guest.models.count
         guest.holdReady()
         let passing = Task { try await runner.answerPending(model: .sonnet) }
@@ -5043,7 +5043,7 @@ extension GuestBridgeTests {
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         guest.holdReady()
         let passing = Task { try await runner.answerPending(model: .sonnet) }
         try await eventually("the pass waiting for the guest") { guest.readyHeld }
@@ -5071,7 +5071,7 @@ extension GuestBridgeTests {
         try await eventually("the words cut off") { await bridge.current.early?.first?.state == .unresolved }
         let writer = try await TurnLog(database: db).writer(for: phone)
         let p1 = try await writer.append(.person, "first question", parents: [], nonce: "n1")
-        _ = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        _ = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         let uses = guest.models.count
         guest.holdReady()
         let passing = Task { try await runner.answerPending(model: .sonnet) }
@@ -5102,13 +5102,13 @@ extension GuestBridgeTests {
         let (runner, bridge, guest) = try await launch(db, .cutOff, .reply("answer two"), .reply("ASKED AGAIN"))
         _ = await bridge.hear("first question", nonce: "n1", context: [], model: .sonnet)
         try await eventually("the words cut off") { await bridge.current.early?.first?.state == .unresolved }
-        try await write(db, .person, "second question", device: "watch")
+        try await write(db, .person, "second question", device: "watch-1")
         guest.holdReady()
         let passing = Task { try await runner.answerPending(model: .sonnet) }
         try await eventually("the pass waiting for the guest") { guest.readyHeld }
         // The words' own turn reaches the log now, beside the watch's, and is bound. (Written by
         // another device than the runner's so the test's two writers do not race for a sequence.)
-        let p1 = try await TurnLog(database: db).writer(for: DeviceID("ipad")).append(.person, "first question", parents: [], nonce: "n1")
+        let p1 = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "first question", parents: [], nonce: "n1")
         await bridge.bind(nonce: "n1", person: p1, reply: TurnRunner.replyNonce(for: [p1.ref]))
         let bound = await bridge.unresolved()
         XCTAssertEqual(bound, [p1.ref], "control: the bound record says the turn was cut off")
@@ -5132,8 +5132,8 @@ extension GuestBridgeTests {
         let (runner, bridge, guest) = try await launch(db, .cutOff, .reply("answer two"), .reply("ASKED AGAIN"))
         _ = await bridge.hear("first question", nonce: "n1", context: [], model: .sonnet)
         try await eventually("the words cut off") { await bridge.current.early?.first?.state == .unresolved }
-        try await write(db, .person, "second question", device: "watch")
-        let p1 = try await TurnLog(database: db).writer(for: DeviceID("ipad")).append(.person, "first question", parents: [], nonce: "n1")
+        try await write(db, .person, "second question", device: "watch-1")
+        let p1 = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "first question", parents: [], nonce: "n1")
         await bridge.bind(nonce: "n1", person: p1, reply: TurnRunner.replyNonce(for: [p1.ref]))
         for _ in 0..<4 { _ = try? await runner.answerPending(model: .sonnet) }
         let turns = try await log(db)
@@ -5156,7 +5156,7 @@ extension GuestBridgeTests {
         _ = await bridge.hear("first question", nonce: "n1", context: [], model: .sonnet)
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
         let p1 = try await TurnLog(database: db).writer(for: phone).append(.person, "first question", parents: [], nonce: "n1")
-        let p2 = try await TurnLog(database: db).writer(for: DeviceID("watch")).append(.person, "second question", parents: [p1.ref])
+        let p2 = try await TurnLog(database: db).writer(for: DeviceID("watch-1")).append(.person, "second question", parents: [p1.ref])
         let first = TurnRunner.replyNonce(for: [p1.ref]), second = TurnRunner.replyNonce(for: [p2.ref])
         guest.holdPID()
         let asking = Task {
@@ -5200,7 +5200,7 @@ extension GuestBridgeTests {
         await harness.retry()
         let person = try XCTUnwrap(harness.turns.first { $0.nonce == nonce })
         let log = TurnLog(database: db.wrapped)
-        let other = try await log.writer(for: DeviceID("watch")).append(.person, "and the weather?", parents: [])
+        let other = try await log.writer(for: DeviceID("watch-1")).append(.person, "and the weather?", parents: [])
         _ = try await log.writer(for: DeviceID("hub")).append(.assistant, "The hub's, to both.", parents: [person.ref, other.ref],
                                                               nonce: TurnRunner.replyNonce(for: [person.ref, other.ref]))
         await harness.refresh()
@@ -5237,7 +5237,7 @@ extension GuestBridgeTests {
         let (runner, bridge, guest) = try await launch(db, .reply("answer one"), .cutOff, .reply("EXTRA"))
         _ = await bridge.hear("first question", nonce: "n1", context: [], model: .sonnet)
         try await eventually("the first answer") { await bridge.unsaved()["n1"] == "answer one" }
-        let p2 = try await write(db, .person, "second question", device: "watch")
+        let p2 = try await write(db, .person, "second question", device: "watch-1")
         _ = try? await runner.answerPending(model: .sonnet)
         let cut = await bridge.current.pending?.state
         XCTAssertEqual(cut, .unresolved, "control: the second question was cut off")

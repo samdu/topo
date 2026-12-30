@@ -58,7 +58,7 @@ final class TranscriptStore {
          ensureZone: @escaping @Sendable () async throws -> Void = { try await TopoCloudKit.ensureZone() },
          defaults: UserDefaults = .standard) {
         self.device = device
-        self.log = TurnLog(database: database)
+        self.log = TurnLog(database: database, tail: TurnTail(limit: Self.tailLength, untilWhole: true))
         self.ensureZone = ensureZone
         self.defaults = defaults
         // Sends that were in flight when the app went away are still owed,
@@ -193,8 +193,14 @@ final class TranscriptStore {
         defaults.set(try? JSONEncoder().encode(pending), forKey: TranscriptStore.outboxKey)
     }
 
+    /// How many of the last turns are read while the rest are still on their way.
+    static let tailLength = 45
+    /// Said over the log's end while the turns before it are still being read.
+    static let earlierComing = "Earlier messages are still arriving from iCloud."
+
     static func notice(for transcript: Transcript) -> String? {
         if !transcript.isComplete { return "Some turns aren't here yet. What arrived is below." }
+        if transcript.before.contains(where: { $0.value > 0 }) { return earlierComing }
         if transcript.isForked { return "Two devices carried on from the same point. Both are below." }
         return nil
     }

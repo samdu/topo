@@ -6,8 +6,8 @@ import TopoAuth
 /// written into each slot holding none when the phone becomes signed in — never over a written
 /// slot, so a relaunch keeps every slot and its revision — and back into a slot `topo control
 /// clear` clears. A new login — the phase coming to signed in from anything else — writes the
-/// default over every slot, so no document an earlier login wrote is kept. A sign-out, a takeover
-/// and a viewer's arrival take every control document with the surfaces (`SurfaceReloader.forget`);
+/// default over every slot, so no document an earlier login wrote is kept. A login's end
+/// takes every control document with the surfaces (`SurfaceReloader.forget`);
 /// the control secrets go with the connections (`Connections.forget`).
 @MainActor
 final class ControlDefaults {

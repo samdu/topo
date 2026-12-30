@@ -13,6 +13,19 @@ struct MindCoverage: Codable, Equatable, Sendable {
         runs[ref.device.rawValue]?.contains { $0.contains(ref.sequence) } ?? false
     }
 
+    /// The first of a device's turns, up to `newest`, that is not here; nil when all are.
+    func firstMissing(of device: DeviceID, upTo newest: Int64) -> Int64? {
+        let first = runs[device.rawValue]?.first { $0.contains(1) }.map { $0.upperBound + 1 } ?? 1
+        return first <= newest ? first : nil
+    }
+
+    /// Every turn of each device up to a sequence number (`Transcript.before`).
+    mutating func insert(upTo before: [DeviceID: Int64]) {
+        insert(before.flatMap { device, last in
+            last < 1 ? [] : (1...last).map { TurnRef(device: device, sequence: $0) }
+        })
+    }
+
     var count: Int { runs.values.reduce(0) { $0 + $1.reduce(0) { $0 + Int($1.count) } } }
 
     mutating func insert(_ refs: some Sequence<TurnRef>) {

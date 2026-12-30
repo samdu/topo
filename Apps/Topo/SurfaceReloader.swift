@@ -87,8 +87,6 @@ final class SurfaceReloader {
     /// How a login ended, as the line that empties the copy says it.
     enum LoginEnding: String {
         case signOut = "the person signed out"
-        case takeover = "another device took over"
-        case viewerArrival = "this device came up a viewer"
         case loginGone = "the login was found gone"
     }
 }
