@@ -359,12 +359,12 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(complete > 35)
     }
 
-    /// Every device here has only ever read the end of the log, as a new phone has, and some write
-    /// from a read made a while ago. What each writes over is still all that was unanswered where it
-    /// read, so a read of the end after it has the heads the whole log has.
-    @Test(arguments: 0..<2) func logsWrittenFromShortReadsAreSettledLikeAnyOther(batch: Int) async throws {
+    /// Every device here has only ever read the end of the log, as a hub or a phone with no copy
+    /// has, and some write from a read made a while ago. What each writes over is still all that
+    /// was unanswered where it read, so a read of the end after it has the heads the whole log has.
+    @Test(arguments: 0..<4) func logsWrittenFromShortReadsAreSettledLikeAnyOther(batch: Int) async throws {
         var complete = 0, wrote = 0
-        for seed in (batch * 10)..<(batch * 10 + 10) {
+        for seed in (batch * 50)..<(batch * 50 + 50) {
             var chance = Chance(seed: UInt64(1000 + seed))
             let db = InMemoryRecordDatabase()
             let store = Unwalked(db)
@@ -398,8 +398,8 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
             #expect(read.heads == whole.heads, "seed \(seed)")
         }
         // Most are written and read: a rule that refused them all would hold the rest for nothing.
-        #expect(complete > 5)
-        #expect(wrote > 400)
+        #expect(complete > 25)
+        #expect(wrote > 2000)
     }
 
     /// Numbers that come out the same for a seed (splitmix64).
