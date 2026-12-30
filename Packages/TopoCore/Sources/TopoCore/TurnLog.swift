@@ -140,7 +140,9 @@ public struct Transcript: Sendable {
 
     /// Refs the log must hold and this read did not: parents named by a
     /// turn but absent, sequence numbers missing from a device's run, and
-    /// records whose name parses but whose fields do not.
+    /// records whose name parses but whose fields do not. In a read of the log's end alone, also a
+    /// device's last turn that may have been continued by one the read did not find: that turn is
+    /// in the log, at or before `before`, and what is missing is whether anything follows it.
     public let missing: Set<TurnRef>
 
     /// Records of the turn type whose name is not a ref with a sequence of
