@@ -55,6 +55,9 @@ struct TranscriptView: View {
     /// How many times the way back to the newest turn has been pressed (`JumpToLatest`): each
     /// press scrolls to whatever is drawn last, as a turn landing does.
     var jumps = 0
+    /// Whether a control that sends a turn again stands over the pane, in the inset the turns
+    /// scroll behind: one that comes while the reader is at the end takes the end up with it.
+    var lineStands = false
 
     /// The row's turn whose work is drawn between the row and its answer: none once a turn of the
     /// log carries its nonce, whose own work row is drawn under it instead, so a turn's work is
@@ -143,6 +146,12 @@ struct TranscriptView: View {
                 DispatchQueue.main.async {
                     if let kept { proxy.scrollTo(kept, anchor: .top) } else { scroll(proxy, animated: false) }
                 }
+            }
+            // The control takes its room from the inset, which moves no turn, so the last would be
+            // behind it. After the pass that lays it out; a reader further up is left there.
+            .onChange(of: lineStands) { _, stands in
+                guard stands, made.atEnd else { return }
+                DispatchQueue.main.async { scroll(proxy, animated: true) }
             }
             #endif
             .onAppear { scroll(proxy, animated: false) }

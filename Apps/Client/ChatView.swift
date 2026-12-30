@@ -411,7 +411,12 @@ struct ChatView: View {
         }
     }
 
-    /// A control under the transcript that sends something again: the line stopped on a failure,
+    /// Whether a control that sends something again stands over the pane (`lineButton`).
+    private var lineStands: Bool {
+        harness.hasWaiting || (harness.unfinishedWords != nil && !harness.busy)
+    }
+
+    /// A control over the pane that sends something again: the line stopped on a failure,
     /// or a turn the guest was cut off answering.
     private func lineButton(_ title: String, _ action: @escaping @MainActor () async -> Void) -> some View {
         Button {
@@ -612,7 +617,7 @@ struct ChatView: View {
                                   work: shownWork, liveWork: look.work.shown ? work?.live : nil,
                                   writingWork: look.work.shown ? shownWriting : nil, workOpened: work?.opened,
                                   askStep: look.work.shown ? askStep : nil, rowNonce: row.sent,
-                                  jumps: jumps)
+                                  jumps: jumps, lineStands: lineStands)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
             .overlay {
