@@ -141,8 +141,8 @@ public struct Transcript: Sendable {
     /// Refs the log must hold and this read did not: parents named by a
     /// turn but absent, sequence numbers missing from a device's run, and
     /// records whose name parses but whose fields do not. In a read of the log's end alone, also a
-    /// turn that may have been continued by one the read did not find: that turn is in the log, and
-    /// what is missing is whether anything follows it.
+    /// turn that the read could not settle: it is in the log, and what is missing is whether
+    /// anything continues it.
     public let missing: Set<TurnRef>
 
     /// Records of the turn type whose name is not a ref with a sequence of
@@ -157,7 +157,8 @@ public struct Transcript: Sendable {
     /// In a read of the log's end alone (`TurnTail`), how many of each device's turns lie before
     /// it: they are in the log, are not here, and are not `missing`. Empty for the whole log.
     public let before: [DeviceID: Int64]
-    /// Turns named as a parent by a turn the reader saw and left out.
+    /// In a read of the log's end, turns known to have been continued: named as a parent by a turn
+    /// the reader saw and left out, or written before a person's turn it saw.
     let continued: Set<TurnRef>
 
     /// Whether `ref` is a turn from before a read of the log's end.
@@ -430,7 +431,9 @@ public actor TurnWriter {
     }
 
     /// Appends a turn continuing from `parents`. Pass the transcript's heads
-    /// to carry on from wherever the log is, fork included. Appends on one
+    /// to carry on from wherever the log is, fork included. A person's turn is never appended this
+    /// way but with `append(_:_:continuing:)`: that one continues every head its writer knows is
+    /// what a read of the log's end settles the turns before it by (`TurnTail`). Appends on one
     /// writer run one at a time, in the order they were called. `nonce`
     /// identifies this append; pass the same one again when retrying after
     /// `unavailable`, and leave it to default otherwise. An empty nonce is

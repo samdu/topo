@@ -245,51 +245,76 @@ private struct Reached: Sendable {
         (low[device]!...newest[device]!).firstNonNil { held[TurnRef(device: device, sequence: $0)]?.at } ?? .distantFuture
     }
 
-    /// The turns no turn held continues, of each device's last and all from `firsts` on: `heads`,
-    /// where every turn not held is known to have been written before it, so none can name it, and
-    /// `unsure`, where one might. What is known is what the turns say of each other, never a clock.
-    private mutating func ends(from firsts: [DeviceID: Int64], _ database: any RecordDatabase) async throws -> (heads: Set<TurnRef>, unsure: Set<TurnRef>) {
+    /// What is known of which turns nobody has continued.
+    private struct Ends {
+        /// Turns every turn not held was written before, so none can name them.
+        var heads: Set<TurnRef> = []
+        /// Turns one not held might continue, and turns not held that may be heads themselves.
+        var unsure: Set<TurnRef> = []
+        /// How many of each device's turns are known to have been continued, by a turn held or not.
+        var settled: [DeviceID: Int64] = [:]
+    }
+
+    /// Settles every turn there is, held or not, by what the turns say of each other and never by a
+    /// clock. A person's turn continues every head its writer knew (`TurnWriter.append`'s
+    /// `continuing:`), so all that was written before one has been continued; what is left of each
+    /// device is read, and each turn of it no turn continues is looked at by itself. `firsts` is
+    /// where the read's window begins, and says only how far it is worth reading for an answer.
+    private mutating func ends(from firsts: [DeviceID: Int64], _ database: any RecordDatabase) async throws -> Ends {
         var looked: [(Turn, [DeviceID])] = []
-        for turn in uncontinued(from: [:]) { looked.append((turn, hiding(from: turn))) }
+        for turn in uncontinuedLasts { looked.append((turn, hiding(from: turn))) }
         try await lookForContinuations(of: looked, database)
         while true {
             let runs = Dictionary(grouping: held.values, by: \.ref.device)
-            var heads: Set<TurnRef> = [], unsure: Set<TurnRef> = []
+            var ends = Ends()
+            ends.settled = written(before: held.values.filter { $0.role == .person }.flatMap { turn in
+                turn.parents + [TurnRef(device: turn.ref.device, sequence: turn.ref.sequence - 1)]
+            }, in: runs)
             var further: [DeviceID: Int64] = [:]
-            var settled = true
-            for turn in uncontinued(from: firsts) {
-                let known = before(turn, in: runs)
-                let hidden = low.filter { $0.value - 1 > known[$0.key] ?? 0 }
-                guard !hidden.isEmpty else { heads.insert(turn.ref); continue }
-                unsure.insert(turn.ref)
-                // An old last turn is not looked for further: the read waits for the feed.
-                guard turn.ref.sequence >= firsts[turn.ref.device] ?? .max else { settled = false; continue }
-                for (device, low) in hidden where low > cap(device) {
-                    let to = max(cap(device), (known[device] ?? 0) + 1, low - TurnTail.step)
-                    further[device] = min(further[device] ?? .max, to)
+            func read(_ device: DeviceID, backTo sequence: Int64) {
+                guard let low = low[device], low > cap(device) else { return }
+                further[device] = min(further[device] ?? .max, max(cap(device), sequence, low - TurnTail.step))
+            }
+            for (device, low) in low where low - 1 > ends.settled[device] ?? 0 {
+                ends.unsure.insert(TurnRef(device: device, sequence: low - 1))
+                read(device, backTo: (ends.settled[device] ?? 0) + 1)
+            }
+            let continued = Set(held.values.flatMap(\.parents))
+            // Whether an old turn is in doubt: the read then waits for the feed, and reads no further.
+            var waits = false
+            for (device, last) in newest {
+                let first = max(low[device]!, (ends.settled[device] ?? 0) + 1)
+                guard first <= last else { continue }
+                for sequence in first...last {
+                    let ref = TurnRef(device: device, sequence: sequence)
+                    guard held[ref] != nil, !continued.contains(ref) else { continue }
+                    let known = written(before: [ref], in: runs)
+                    let hidden = low.filter { $0.value - 1 > known[$0.key] ?? 0 }.map(\.key)
+                    guard !hidden.isEmpty else { ends.heads.insert(ref); continue }
+                    ends.unsure.insert(ref)
+                    guard sequence >= firsts[device] ?? .max else { waits = true; continue }
+                    for other in hidden { read(other, backTo: (known[other] ?? 0) + 1) }
                 }
             }
-            guard settled, !further.isEmpty else { return (heads, unsure) }
+            guard !waits, !further.isEmpty else { return ends }
             let asks = further.flatMap { device, to in (to..<low[device]!).map { TurnRef(device: device, sequence: $0) } }
             _ = try await fetch(asks.filter { held[$0] == nil }, database)
             low.merge(further) { min($0, $1) }
         }
     }
 
-    /// The turns no turn held continues, of each device's last and all from `firsts` on.
-    private func uncontinued(from firsts: [DeviceID: Int64]) -> [Turn] {
+    /// Each device's last turn that no turn held continues.
+    private var uncontinuedLasts: [Turn] {
         let continued = Set(held.values.flatMap(\.parents))
-        return newest.flatMap { device, last in
-            (min(firsts[device] ?? last, last)...last).compactMap { held[TurnRef(device: device, sequence: $0)] }
-        }.filter { !continued.contains($0.ref) }
+        return newest.compactMap { held[TurnRef(device: $0.key, sequence: $0.value)] }.filter { !continued.contains($0.ref) }
     }
 
-    /// How many of each device's turns were written before `turn`, as far as the turns held say:
-    /// those it continues, those they do, and of each one's device every turn numbered below it.
-    /// None of them can continue `turn`, whatever its clock said.
-    private func before(_ turn: Turn, in runs: [DeviceID: [Turn]]) -> [DeviceID: Int64] {
+    /// How many of each device's turns were written by the time the last of `refs` was, those
+    /// included, as far as the turns held say: what each one continues came before it, and so did
+    /// every turn of its device numbered below it.
+    private func written(before refs: [TurnRef], in runs: [DeviceID: [Turn]]) -> [DeviceID: Int64] {
         var known: [DeviceID: Int64] = [:]
-        var todo = [turn.ref]
+        var todo = refs
         while let ref = todo.popLast() {
             let from = known[ref.device] ?? 0
             guard ref.sequence > from else { continue }
@@ -344,7 +369,7 @@ private struct Reached: Sendable {
             }
             guard narrowed else { break }
             // One found continued on the way is settled, wherever else it might have been.
-            let open = Set(uncontinued(from: [:]).map(\.ref))
+            let open = Set(uncontinuedLasts.map(\.ref))
             spans.removeAll { !open.contains($0.turn) }
         }
         let around = Set(spans.flatMap { span in
@@ -393,7 +418,7 @@ private struct Reached: Sendable {
         var turns: [Turn] = []
         for (device, last) in newest {
             // A turn nobody has continued is the log's end too, however long ago it was said.
-            let first = ends.heads.contains(TurnRef(device: device, sequence: last)) ? min(firsts[device]!, last) : firsts[device]!
+            let first = ends.heads.filter { $0.device == device }.map(\.sequence).reduce(firsts[device]!, min)
             before[device] = first - 1
             guard first <= last else { continue }
             for sequence in first...last {
@@ -401,7 +426,9 @@ private struct Reached: Sendable {
                 if let turn = held[ref] { turns.append(turn) } else { missing.insert(ref) }
             }
         }
-        return Transcript(turns: turns, missing: missing, before: before, continued: Set(held.values.flatMap(\.parents)))
+        let settled = turns.map(\.ref).filter { $0.sequence <= ends.settled[$0.device] ?? 0 }
+        return Transcript(turns: turns, missing: missing, before: before,
+                          continued: Set(held.values.flatMap(\.parents)).union(settled))
     }
 }
 
