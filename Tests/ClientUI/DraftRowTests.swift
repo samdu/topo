@@ -255,6 +255,69 @@ final class DraftRowTests: XCTestCase {
         shot(app, "resumed")
     }
 
+    /// The control that asks a cut-off turn again comes while the keyboard is up, and the last turn
+    /// of the transcript is still over it, whole. On a simulator's first keyboard the first letters
+    /// typed drop the keyboard and bring it back, after which a scroll view made shorter loses its
+    /// room for it.
+    func testTheControlThatAsksAgainLeavesTheLastTurnOverIt() throws {
+        let app = ChatReading.launch(transcript: "long", tuning: "", softwareKeyboard: true)
+        let last = app.staticTexts["Any time."]
+        XCTAssertTrue(last.waitForExistence(timeout: 60), "the transcript's last turn is not drawn")
+        ChatReading.raiseKeyboard(app)
+        ChatReading.field(app).typeText("Still here")
+        app.buttons["Send"].tap()
+        // No login answers, so the turn is cut off once the guest is up.
+        let again = app.buttons["Unfinished: ask \"Still here\" again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 120), "the turn did not end")
+        try settled(again)
+        shot(app, "ask-again")
+        XCTAssertTrue(app.keyboards.element.exists, "the keyboard is down, so this holds nothing")
+        XCTAssertTrue(last.exists && last.isHittable, "the last turn is behind the keyboard")
+        // Its time is under it, and shown too.
+        XCTAssertLessThanOrEqual(last.frame.maxY + 20, again.frame.minY, "the control covers the last turn")
+    }
+
+    /// The control that sends again a turn iCloud refused comes under the words it sends, and not
+    /// over them.
+    func testTheControlThatSendsAgainLeavesTheWordsOverIt() throws {
+        let app = refused(after: 2)
+        let row = app.descendants(matching: .any)[Self.row], again = app.buttons["Send \"Still here\" again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 60), "the refused turn is not offered again")
+        try settled(again)
+        try settled(row)
+        shot(app, "send-again")
+        XCTAssertTrue(row.isHittable, "the words are off the screen")
+        XCTAssertLessThanOrEqual(row.frame.maxY, again.frame.minY, "the control covers the words it sends")
+    }
+
+    /// The same control, coming while the reader is further up, moves nothing under them.
+    func testTheControlThatSendsAgainLeavesAReaderFurtherUpWhereTheyAre() throws {
+        let app = refused(after: 15, transcript: "full")
+        let row = app.descendants(matching: .any)[Self.row], again = app.buttons["Send \"Still here\" again"]
+        XCTAssertTrue(ChatReading.keyboardGone(app), "the keyboard stayed up over a turn on its way")
+        app.swipeDown(velocity: .slow)
+        try settled(row)
+        let place = row.frame.minY
+        XCTAssertFalse(row.isHittable, "the reader is still at the end, so this holds nothing")
+        XCTAssertFalse(again.exists, "the control came before the reader had scrolled, so this holds nothing")
+        XCTAssertTrue(again.waitForExistence(timeout: 60), "the refused turn is not offered again")
+        try settled(again)
+        try settled(row)
+        shot(app, "send-again-further-up")
+        XCTAssertEqual(row.frame.minY, place, accuracy: 1, "the control moved the reader")
+    }
+
+    /// "Still here" said over a log that refuses every save, `seconds` after it is sent.
+    private func refused(after seconds: Int, transcript: String = "long") -> TopoApplication {
+        let app = ChatReading.launch(transcript: transcript, tuning: "", softwareKeyboard: true,
+                                     environment: ["TOPO_DEBUG_LOG": "empty", "TOPO_DEBUG_REPLY_DELAY": "\(seconds)"])
+        ChatReading.raiseKeyboard(app)
+        ChatReading.field(app).typeText("Still here")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)[Self.row].waitForExistence(timeout: 10), "the words left the screen when the turn went")
+        return app
+    }
+
     /// The keyboard goes down by a tap on the transcript's own empty space and by a drag down the
     /// transcript, with the pane back at rest each time. A tap on a turn's words is no such tap:
     /// the keyboard stays where it is.

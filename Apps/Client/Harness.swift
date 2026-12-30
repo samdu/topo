@@ -23,6 +23,11 @@ final class Harness {
     /// pass by; nil while there is no log yet, after a read that failed, and whenever `hasRead`
     /// is taken down.
     private var lastRead: Transcript?
+    /// The last read was of the log's end alone (`TurnTail`): the history before it is still
+    /// being read from iCloud, and every listing of the zone waits behind that.
+    private var arriving = false
+    /// The memory's pass begun while the history was arriving, until it ends.
+    private var memoryPass: Task<Void, Never>?
     private(set) var notice: String?
     private(set) var busy = false
     /// The last failure, in words: what the chat's notice says.
@@ -482,7 +487,8 @@ final class Harness {
          leaseSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
          pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          now: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
-         patience: Duration = .seconds(LeaseTiming.standard.patience)) {
+         patience: Duration = .seconds(LeaseTiming.standard.patience),
+         readPatience: Duration = TurnTail.standardPatience) {
         self.patience = patience
         self.database = RecordingDatabase(database)
         self.device = device
@@ -493,7 +499,10 @@ final class Harness {
         self.leaseSleep = leaseSleep
         self.pause = pause
         self.now = now
-        log = TurnLog(database: self.database)
+        // Past what a fresh session is told, room for the turns being answered.
+        log = TurnLog(database: self.database, tail: TurnTail(patience: readPatience, limit: GuestBridge.contextLimit + 5, untilWhole: true) {
+            await brain.firstUntold(upTo: $0)
+        })
         relay.writing = { [weak self] in self?.follow($0) }
         relay.heard = { [weak self] in self?.follow($0) }
         spokenNonces = defaults.stringArray(forKey: Self.spokenKey) ?? []
@@ -627,6 +636,7 @@ final class Harness {
         info = nil
         turns = []
         hasRead = false
+        arriving = false
         lastRead = nil
         notice = nil
         failure = nil
@@ -653,6 +663,7 @@ final class Harness {
         leaving += 1
         await brain.forget()
         leaving -= 1
+        await log.forget()
         #if canImport(CloudKit)
         await CloudKitRecordDatabase.forgetMirrors()
         #endif
@@ -819,6 +830,7 @@ final class Harness {
             notice = TranscriptStore.notice(for: transcript)
             hasRead = true
             lastRead = transcript
+            arriving = transcript.before.contains { $0.value > 0 }
             clearReadFailure()
             return true
         } catch {
@@ -827,6 +839,7 @@ final class Harness {
             guard !TopoCloudKit.meansNoLogYet(error) else {
                 turns = []
                 hasRead = true
+                arriving = false
                 clearReadFailure()
                 return true
             }
@@ -1147,8 +1160,22 @@ final class Harness {
         }
     }
 
-    /// The log as this device last read it, for a guest to be told of; nil before any read.
-    private var known: [Turn]? { hasRead ? turns : nil }
+    /// The memory's pass (`onPass`), waited for: what another device wrote is in the folder before
+    /// the turn is asked. It lists the zone, so while the history is still arriving it is begun
+    /// and left to finish, one at a time, or no turn would be answered until everything is in.
+    private func passMemory() async {
+        guard arriving else { await onPass?(); return }
+        guard memoryPass == nil, let onPass else { return }
+        memoryPass = Task { [weak self] in
+            await onPass()
+            self?.memoryPass = nil
+        }
+    }
+
+    /// The log as this device last read it, for a guest to be told of; nil before any read, and
+    /// while only the log's end has been read: a guest told that ahead of its turn would count
+    /// none of the history before it as seen.
+    private var known: [Turn]? { hasRead && !arriving ? turns : nil }
 
     /// Makes the runner, which is the first thing a launch asks of iCloud. A launch that was the
     /// one answering gives the guest the words first; any other gives iCloud the lease's own
@@ -1282,7 +1309,7 @@ final class Harness {
             await refreshUnfinished()
             // The reply is in the log, as it is at the end of a pass, and anything the turn
             // left in the memory goes out from the same place whoever's turn it was.
-            await onPass?()
+            await passMemory()
             Perf.mark("turn.pass.done")
             return true
         } catch is CancellationError {
@@ -2018,7 +2045,7 @@ final class Harness {
             woken = false
             let served = wakers
             wakers = []
-            await onPass?()
+            await passMemory()
             let read = await refresh()
             // The log as this pass read it, which is what the runner is asked by; a stopped line
             // sent below moves the log past it, so a pass with one waiting goes by nothing, and
@@ -2111,7 +2138,7 @@ final class Harness {
                 if !hasWaiting { failure = nil }
                 await refresh()
                 // The reply is in the log, so anything the turn left in the memory goes out now.
-                await onPass?()
+                await passMemory()
             }
             await refreshUnfinished()
         } catch TurnRunnerError.notPrimary {
@@ -2212,6 +2239,7 @@ final class Harness {
         // device answered meanwhile. The transcript stays drawn; whether the log is empty is not
         // decided again until it has been read again.
         hasRead = false
+        arriving = false
         lastRead = nil
         reads += 1
     }

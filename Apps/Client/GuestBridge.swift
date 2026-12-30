@@ -107,6 +107,19 @@ struct Coverage: Codable, Equatable, Sendable {
         }
     }
 
+    /// The first of a device's turns, up to `newest`, that is not here; nil when all are.
+    func firstMissing(of device: DeviceID, upTo newest: Int64) -> Int64? {
+        let first = runs[device.rawValue]?.first { $0.contains(1) }.map { $0.upperBound + 1 } ?? 1
+        return first <= newest ? first : nil
+    }
+
+    /// Every turn of each device up to a sequence number (`Transcript.before`).
+    mutating func insert(upTo before: [DeviceID: Int64]) {
+        insert(before.flatMap { device, last in
+            last < 1 ? [] : (1...last).map { TurnRef(device: device, sequence: $0) }
+        })
+    }
+
     mutating func formUnion(_ other: Coverage) {
         for (device, ranges) in other.runs {
             insert(ranges.flatMap { $0.map { TurnRef(device: DeviceID(device), sequence: $0) } })
@@ -534,7 +547,12 @@ actor GuestBridge: Brain {
         // last `contextLimit` turns, which it is never told.
         var covers = Coverage(told.map(\.ref) + request.answering.map(\.ref))
         covers.formUnion(received)
-        if fresh { covers.insert(request.context.map(\.ref)) }
+        if fresh {
+            covers.insert(request.context.map(\.ref))
+            // The history a short read left out is history all the same: uncounted, the whole log
+            // would be told to this session as news once it had been read.
+            covers.insert(upTo: request.before)
+        }
         let id = UUID().uuidString.lowercased()
         // Written before the input goes: after a crash this is how the transcript is asked.
         try record(GuestLedger.Pending(input: id, nonce: request.nonce, parents: request.parents,
@@ -685,6 +703,11 @@ actor GuestBridge: Brain {
     func unresolved() async -> Set<TurnRef> {
         guard readLedger(), let pending = ledger.pending, pending.state == .unresolved, !pending.askAgain else { return [] }
         return Set(pending.answering)
+    }
+
+    func firstUntold(upTo newest: [DeviceID: Int64]) async -> [DeviceID: Int64] {
+        guard readLedger(), ledger.session != nil else { return [:] }
+        return newest.reduce(into: [:]) { $0[$1.key] = ledger.seen.firstMissing(of: $1.key, upTo: $1.value) }
     }
 
     func owed() async -> OwedReply? {
