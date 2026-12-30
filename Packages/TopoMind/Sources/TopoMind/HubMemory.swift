@@ -97,7 +97,9 @@ public actor HubMemory {
     private func settle(_ vault: URL) async {
         guard settled.duration(to: .now) >= .seconds(60) else { return }
         settled = .now
-        _ = try? await mirror(vault).settleConflicts()
+        do {
+            if let left = try await mirror(vault).settleConflicts().complaint { TopoLog(.cloud).notice("memory: \(left)") }
+        } catch { TopoLog(.cloud).notice("memory: what two devices wrote at once was not looked at (\(error))") }
     }
 
     /// Nothing here waits, so no two callers have the link half made between them.

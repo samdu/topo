@@ -58,13 +58,16 @@ import TopoCoreTesting
                 versions.add(away.appendingPathComponent("same"), of: nil, at: t0)
                 versions.add(away.appendingPathComponent("nowhere"), of: "Mac", at: t0)
 
-                let kept = try await mirror.settleConflicts { versions.of($0) }
+                let settled = try await mirror.settleConflicts { versions.of($0) }
+                let kept = settled.kept
 
                 #expect(kept.map(\.string) == ["notes/list (Conflicted copy Our iPad-2 197001121346).md"])
                 #expect(read("notes/list.md", in: directory) == "from the phone")
                 #expect(read(try #require(kept.first).string, in: directory) == "from the pad")
                 // The one that could not be read is iCloud's to hold still.
                 #expect(versions.count == 1)
+                #expect(settled.left.keys.map(\.string) == ["notes/list.md"])
+                #expect(settled.complaint?.contains("notes/list.md") == true)
             }
         }
     }
@@ -78,12 +81,12 @@ import TopoCoreTesting
                 try write("one", to: "list.md", in: directory)
                 try write("two", to: "pad", in: away)
                 versions.add(away.appendingPathComponent("pad"), of: "iPad", at: t0, stuck: true)
-                await #expect(throws: CocoaError.self) { try await mirror.settleConflicts { versions.of($0) } }
+                #expect(try await mirror.settleConflicts { versions.of($0) }.left.count == 1)
                 #expect(versions.count == 1)
                 versions.forget()
                 versions.add(away.appendingPathComponent("pad"), of: "iPad", at: t0)
 
-                #expect(try await mirror.settleConflicts { versions.of($0) }.isEmpty)
+                #expect(try await mirror.settleConflicts { versions.of($0) } == VaultMirror.Settled())
 
                 #expect(versions.count == 0)
                 #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)

@@ -830,30 +830,62 @@ public actor VaultMirror {
     /// Settles what two devices wrote of one file at once in a folder iCloud Drive carries. iCloud
     /// shows one on every device and keeps the other as a version nobody sees; each of those is
     /// written beside the file under a conflict copy's name, and only then taken from the versions.
-    /// One that cannot be read, or whose copy cannot be written, stays a version for the next look.
+    /// One that cannot be read, or whose copy cannot be written, stays a version for the next look,
+    /// holds back none of the others, and is answered with why.
     /// The name is made of what the version itself says, so two devices settling one make one copy.
-    /// Answers the copies written. Hidden files are left alone, as everywhere.
-    public func settleConflicts(_ versions: @escaping @Sendable (URL) -> [ConflictVersion] = ConflictVersion.unresolved) async throws -> [VaultPath] {
-        var kept: [VaultPath] = []
+    /// Hidden files are left alone, as everywhere.
+    public func settleConflicts(_ versions: @escaping @Sendable (URL) -> [ConflictVersion] = ConflictVersion.unresolved) async throws -> Settled {
+        var settled = Settled()
         for path in conflicted(versions) {
             for version in versions(url(of: path)) {
                 try Task.checkCancellation()
-                guard let data = try? await Self.coordinated(version.url, reading: true, options: 0, body: { url, _ in try version.read(url) }) else { continue }
-                let beside = try await siblings(of: path)
-                var held = try await self.data(at: path, most: .max) == data
-                for copy in beside where !held && ConflictCopy.isCopy(copy, of: path) {
-                    held = try await self.data(at: copy, most: .max) == data
-                }
-                if !held {
-                    let copy = ConflictCopy.path(of: path, device: DeviceID(version.device), at: version.date, avoiding: beside)
-                    guard try await create(copy, holding: data) else { continue }
-                    kept.append(copy)
-                }
-                try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { _, cancellation in
-                    try cancellation.check()
-                    try version.settle()
+                do {
+                    if let copy = try await settle(version, of: path) { settled.kept.append(copy) }
+                } catch let error as CancellationError {
+                    throw error
+                } catch {
+                    settled.left[path] = "\(error)"
                 }
             }
+        }
+        return settled
+    }
+
+    /// What a look at the versions did: the copies written, and the files with one that is a version still.
+    public struct Settled: Sendable, Equatable {
+        public var kept: [VaultPath] = []
+        public var left: [VaultPath: String] = [:]
+
+        /// What there is to say of those left, or nil.
+        public var complaint: String? {
+            guard let (path, why) = left.min(by: { $0.key < $1.key }) else { return nil }
+            let more = left.count > 1 ? ", and of \(left.count - 1) more" : ""
+            return "what another device wrote of \(path.string)\(more) is not kept beside it yet, and iCloud holds it still: \(why)"
+        }
+    }
+
+    private struct CopyRefused: Error, CustomStringConvertible {
+        var copy: VaultPath
+        var description: String { "\(copy.string) could not be written" }
+    }
+
+    /// The copy written, or nil where the folder held the text already.
+    private func settle(_ version: ConflictVersion, of path: VaultPath) async throws -> VaultPath? {
+        let data = try await Self.coordinated(version.url, reading: true, options: 0) { url, _ in try version.read(url) }
+        let beside = try await siblings(of: path)
+        var held = try await self.data(at: path, most: .max) == data
+        for copy in beside where !held && ConflictCopy.isCopy(copy, of: path) {
+            held = try await self.data(at: copy, most: .max) == data
+        }
+        var kept: VaultPath?
+        if !held {
+            let copy = ConflictCopy.path(of: path, device: DeviceID(version.device), at: version.date, avoiding: beside)
+            guard try await create(copy, holding: data) else { throw CopyRefused(copy: copy) }
+            kept = copy
+        }
+        try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { _, cancellation in
+            try cancellation.check()
+            try version.settle()
         }
         return kept
     }

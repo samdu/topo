@@ -427,9 +427,10 @@ final class Memory {
             }
             // Last, so a version that cannot be read holds back nothing above.
             if home.scope != nil, mine == generation {
-                let kept = try await mirror.settleConflicts(versions)
+                let settled = try await mirror.settleConflicts(versions)
                 guard mine == generation else { return }
-                conflicts += kept
+                conflicts += settled.kept
+                if let left = settled.complaint { lastError = Failure(at: now(), message: left) }
             }
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
