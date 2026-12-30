@@ -1201,6 +1201,60 @@ is "holder: its socket is handed to the unit tests" "$(grep '^unit port53' "$CAL
 PORT53="$work/not-a-socket" suite holder-file topo_unit
 is "holder: a file that is not a socket is not handed on" "$(grep '^unit port53' "$CALLS")" "unit port53="
 
+# scripts/fetch-pinned.sh itself, whose cache the suites share: a file is admitted only at the
+# manifest's size and sha256, a kept one is not fetched again, and two runs into one cold cache
+# at once each end with the file whole. In a tree of its own, against file URLs, offline.
+pinned="$work/pinned"
+mkdir -p "$pinned/scripts" "$pinned/Apps/Topo/Resources" "$pinned/origin" "$pinned/bin"
+cp "$root/scripts/fetch-pinned.sh" "$pinned/scripts/"
+echo one > "$pinned/origin/one"
+echo two > "$pinned/origin/two"
+entry() { printf '{"path":"%s","size":%s,"sha256":"%s"}' "$1" "$(wc -c < "$pinned/origin/$1" | tr -d ' ')" "$(shasum -a 256 "$pinned/origin/$1" | cut -d' ' -f1)"; }
+cat > "$pinned/Apps/Topo/Resources/models.json" <<M
+{"models":[{"id":"single","url":"file://$pinned/origin/","files":[$(entry one)]},
+{"id":"several","url":"file://$pinned/origin/","files":[$(entry one),$(entry two)]},
+{"id":"wrong","url":"file://$pinned/origin/","files":[{"path":"one","size":4,"sha256":"0000"}]},
+{"id":"absent","url":"file://$pinned/origin/","files":[{"path":"nothing-here","size":4,"sha256":"0000"}]}]}
+M
+# curl is recorded. With MEET set, a run that has its download waits, up to ten seconds, for the
+# other to have one too, so both partials are there at once.
+cat > "$pinned/bin/curl" <<'CURL'
+#!/bin/bash
+echo "curl $*" >> "$CALLS"
+/usr/bin/curl "$@" || exit
+[ -n "${MEET-}" ] || exit 0
+: > "$MEET/$$"
+for _ in $(seq 100); do [ "$(ls "$MEET" | wc -l)" -ge 2 ] && exit 0; sleep 0.1; done
+exit 1
+CURL
+chmod +x "$pinned/bin/curl"
+export CALLS="$work/pinned.calls"
+fetch() { PATH="$pinned/bin:$PATH" "$pinned/scripts/fetch-pinned.sh" "$@"; }
+
+: > "$CALLS"
+is "fetch-pinned, one file: its path is printed" "$(fetch single "$pinned/cache" 2>&1)" "$pinned/cache/one"
+is "fetch-pinned, one file: whole, and nothing beside it" "$(cat "$pinned/cache/one"):$(ls -A "$pinned/cache")" "one:one"
+fetch single "$pinned/cache" >/dev/null 2>&1
+is "fetch-pinned, a kept file is not fetched again" "$(grep -c '^curl' "$CALLS")" 1
+echo bad > "$pinned/cache/one"
+fetch single "$pinned/cache" >/dev/null 2>&1
+is "fetch-pinned, a kept file that is not the manifest's is fetched again" "$(cat "$pinned/cache/one")" one
+is "fetch-pinned, several files: the directory is printed" "$(fetch several "$pinned/several" 2>&1)" "$pinned/several"
+is "fetch-pinned, several files: each is there" "$(ls -A "$pinned/several" | tr '\n' ' ')" "one two "
+
+for id in wrong absent; do
+  fetch "$id" "$pinned/$id" >/dev/null 2>&1 && status=0 || status=$?
+  is "fetch-pinned, $id: refused, and nothing left behind" "$([ "$status" != 0 ] && echo refused):$(ls -A "$pinned/$id")" "refused:"
+done
+
+mkdir "$pinned/meet"
+MEET="$pinned/meet" fetch single "$pinned/shared" > "$pinned/first" 2>&1 & first=$!
+MEET="$pinned/meet" fetch single "$pinned/shared" > "$pinned/second" 2>&1 & second=$!
+wait "$first"; one=$?
+wait "$second"; two=$?
+is "fetch-pinned, two runs into one cold cache at once: both succeed" "$one:$two:$(cat "$pinned/first" "$pinned/second" | sort -u)" "0:0:$pinned/shared/one"
+is "fetch-pinned, two runs into one cold cache at once: the file whole, no partial left" "$(cat "$pinned/shared/one"):$(ls -A "$pinned/shared")" "one:one"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)"
   exit 1
