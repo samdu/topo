@@ -845,7 +845,10 @@ final class VaultMigrationTests: XCTestCase {
             _ = release.wait(timeout: .now() + 10)
         }
         let move = Task { await memory.keepInICloudDrive(device.obsidianVault) }
-        let reached = await Task.detached { held.wait(timeout: .now() + 10) }.value
+        // Off the main thread, which the move needs.
+        let reached = await withCheckedContinuation { waited in
+            DispatchQueue.global().async { waited.resume(returning: held.wait(timeout: .now() + 10)) }
+        }
         XCTAssertEqual(reached, .success)
         bookmarks.saving = nil
         memory.forget()
