@@ -327,6 +327,49 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(complete > 35)
     }
 
+    /// Every device here has only ever read the end of the log, as a new phone has, and some write
+    /// from a read made a while ago. What each writes over is still all that was unanswered where it
+    /// read, so a read of the end after it has the heads the whole log has.
+    @Test(arguments: 0..<2) func logsWrittenFromShortReadsAreSettledLikeAnyOther(batch: Int) async throws {
+        var complete = 0, wrote = 0
+        for seed in (batch * 10)..<(batch * 10 + 10) {
+            var chance = Chance(seed: UInt64(1000 + seed))
+            let db = InMemoryRecordDatabase()
+            let store = Unwalked(db)
+            defer { store.open() }
+            let limit = chance.one(of: [3, 5, 20])
+            func short() -> TurnLog { TurnLog(database: store, tail: TurnTail(patience: .milliseconds(1), limit: limit)) }
+            let devices = (0..<chance.one(of: [2, 3, 5])).map { DeviceID("d\($0)") }
+            var logs: [DeviceID: TurnLog] = [:], writers: [DeviceID: TurnWriter] = [:]
+            var known: [DeviceID: Transcript] = [:], clock: [DeviceID: Double] = [:]
+            for device in devices {
+                let log = short()
+                logs[device] = log
+                writers[device] = try await log.writer(for: device)
+                clock[device] = chance.one(of: [0, 0, -60, 30, -40_000])
+            }
+            for minute in 0..<80 {
+                let device = chance.one(of: devices)
+                if known[device] == nil || !chance.happens(0.2) { known[device] = try await logs[device]!.read() }
+                let role: TurnRole = chance.happens(0.6) ? .person : .assistant
+                let at = start.addingTimeInterval((Double(minute) + clock[device]!) * 60)
+                do {
+                    _ = try await writers[device]!.append(role, "turn \(minute)", continuing: known[device]!, at: at)
+                    wrote += 1
+                } catch TurnLogError.incompleteTranscript { continue }
+            }
+            let read = try await short().read()
+            guard read.isComplete else { continue }
+            complete += 1
+            let whole = Transcript(turns: try await db.records(ofType: Turn.recordType).compactMap(Turn.init(record:)))
+            #expect(whole.isComplete)
+            #expect(read.heads == whole.heads, "seed \(seed)")
+        }
+        // Most are written and read: a rule that refused them all would hold the rest for nothing.
+        #expect(complete > 5)
+        #expect(wrote > 400)
+    }
+
     /// Numbers that come out the same for a seed (splitmix64).
     private struct Chance: RandomNumberGenerator {
         var state: UInt64
