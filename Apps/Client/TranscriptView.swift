@@ -82,8 +82,7 @@ struct TranscriptView: View {
     final class MadeRows {
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
-        /// The turns drawn whole on the screen, and whether its end is: where the reader is.
-        var seen: Set<TurnRef> = []
+        /// Whether the reader is at the end (`ReaderAtEnd`).
         var atEnd = true
     }
 
@@ -94,19 +93,6 @@ struct TranscriptView: View {
             #if os(iOS)
             .onScrollGeometryChange(for: ReaderAtEnd.self) { ReaderAtEnd($0) } action: { was, now in
                 made.atEnd = now.holds(after: was, held: made.atEnd)
-            }
-            // The log's beginning moves while a new phone's history is still arriving: the rows that
-            // come or go above keep the scroll's offset and not the reader's place, which is put
-            // back by its row, or by the end where that is where they are. By a row and not by the
-            // content's height, which is a guess for the rows the stack has not made.
-            .onChange(of: turns.first?.ref) { was, _ in
-                guard was != nil else { return }
-                let seen = made.seen
-                let kept = made.atEnd ? nil : turns.first { seen.contains($0.ref) }?.ref
-                guard made.atEnd || kept != nil else { return }
-                DispatchQueue.main.async {
-                    if let kept { proxy.scrollTo(kept, anchor: .top) } else { scroll(proxy, animated: false) }
-                }
             }
             // The control takes its room from the inset, which moves no turn, so the last would be
             // behind it. After the pass that lays it out; a reader further up is left there.
@@ -301,12 +287,6 @@ struct TranscriptView: View {
         } else {
             proxy.scrollTo(end, anchor: .bottom)
         }
-    }
-}
-
-private extension Set {
-    mutating func set(_ member: Element, _ held: Bool) {
-        if held { insert(member) } else { remove(member) }
     }
 }
 
@@ -629,10 +609,7 @@ struct RowDrawing {
             TurnRow(turn: turn, replay: replay, actions: actions, cue: cue?.reply == turn.ref ? cue : nil,
                     askAgain: askAgain(turn), between: between(turn)).equatable()
                 .onAppear { made.turns.insert(turn.ref) }
-                .onDisappear { made.turns.remove(turn.ref); made.seen.remove(turn.ref) }
-                #if os(iOS)
-                .onScrollVisibilityChange(threshold: 0.95) { made.seen.set(turn.ref, $0) }
-                #endif
+                .onDisappear { made.turns.remove(turn.ref) }
         case .work(let nonce):
             workRow(nonce)
         }

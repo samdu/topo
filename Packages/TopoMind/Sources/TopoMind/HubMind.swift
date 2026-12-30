@@ -219,8 +219,6 @@ public actor HubMind {
     ///     before Claude Code is asked anything; nil where nothing is ever fetched.
     ///   - model: the menu's picker: the model where no device has said one (`ModelChoice`).
     ///   - poll: the backstop interval between passes.
-    ///   - readPatience: how long a read waits for the zone's change feed before it reads the log's
-    ///     end alone (`TurnTail`); nil waits for the feed however long it takes.
     ///   - leaseSleep: how the lease's heartbeats wait; tests drive it.
     ///   - now: the wall clock the lease's expiry and the start's hold-off are judged on (`PrimaryLease`).
     ///   - monotonic: the clock the lease's local expiry and the age of its word at the ask are
@@ -234,7 +232,6 @@ public actor HubMind {
                 poll: Duration = HubMind.standardPoll, answeringPoll: Duration? = nil,
                 holdBound: Duration = HubMind.standardHoldBound, holdCheck: Duration = HubMind.standardHoldCheck,
                 comingBound: Duration = HubMind.standardComingBound,
-                readPatience: Duration? = nil,
                 leaseSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
                 now: @escaping @Sendable () -> Date = { Date() },
                 monotonic: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime,
@@ -253,11 +250,7 @@ public actor HubMind {
                                   timing: timing, now: now, monotonic: monotonic, sleep: leaseSleep)
         self.now = now
         self.monotonic = monotonic
-        // Past what a fresh conversation is told, room for the turns being answered.
-        let tail = readPatience.map { patience in
-            TurnTail(patience: patience, limit: NativeBrain.contextLimit + 5) { [brain] in await brain.firstUntold(upTo: $0) }
-        }
-        self.log = TurnLog(database: timedDatabase, tail: tail)
+        self.log = TurnLog(database: timedDatabase)
         self.login = login
         self.prepare = prepare
         self.fetch = fetch
