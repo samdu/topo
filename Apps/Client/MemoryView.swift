@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 import UniformTypeIdentifiers
 
 /// The Memory section: where the vault folder is, and the one control that moves it. It is what
