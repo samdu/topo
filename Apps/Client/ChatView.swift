@@ -421,6 +421,8 @@ struct ChatView: View {
                 .lineLimit(1)
         }
         .buttonStyle(.bordered)
+        // The turns scroll behind it, and its own fill lets them through.
+        .background(Color(.systemBackground), in: Capsule())
         .font(.footnote)
         .mascotObstacle()
         .padding(.bottom, 8)
@@ -1336,7 +1338,7 @@ struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
     /// offer nobody answered is still there when the keyboard goes down.
     var keyboard: Bool
     @ViewBuilder var transcript: Transcript
-    /// What stands under the transcript, or nothing: a turn to send or ask again.
+    /// What stands over the pane, or nothing: a turn to send or ask again.
     @ViewBuilder var line: Line
     /// What stands over the pane while the keyboard is down, or nothing: the memory's offer.
     @ViewBuilder var card: Card
@@ -1352,25 +1354,25 @@ struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
         // is offered and not from what it is laid out at, since a pane that outgrew the column
         // would push the column's own edges out and be measured as room.
         GeometryReader { column in
-            VStack(spacing: 0) {
-                transcript
-                // A stack of its own, so that a line taken away is measured as no height and
-                // not left at its last.
-                VStack(spacing: 0) { line }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineTall = $0 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The composer is a bar under the transcript, and the inset is the whole of its
-            // declaration: the transcript scrolls under it while there is more to scroll, and
-            // at rest the last turn stops above it. What says whether anything is behind the
-            // pane is the presence, and not the modifier.
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
-                    VStack(spacing: 0) { if !keyboard { card } }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardTall = $0 }
-                    pane(ChatColumnRoom.left(of: column.size.height, line: lineTall, card: cardTall))
+            transcript
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The composer is a bar under the transcript, and the inset is the whole of its
+                // declaration: the transcript scrolls under it while there is more to scroll, and
+                // at rest the last turn stops above it. What says whether anything is behind the
+                // pane is the presence, and not the modifier. The line is in the inset with it and not
+                // under the transcript: a scroll view made shorter by a line that comes while the
+                // keyboard is up can lose its room for the keyboard, and the last turn is behind it.
+                .safeAreaInset(edge: .bottom) {
+                    VStack(spacing: 0) {
+                        // A stack of its own, so that a line taken away is measured as no height and
+                        // not left at its last.
+                        VStack(spacing: 0) { line }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineTall = $0 }
+                        VStack(spacing: 0) { if !keyboard { card } }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardTall = $0 }
+                        pane(ChatColumnRoom.left(of: column.size.height, line: lineTall, card: cardTall))
+                    }
                 }
-            }
         }
     }
 }
