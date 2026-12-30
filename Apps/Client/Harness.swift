@@ -336,7 +336,7 @@ final class Harness {
     /// becomes of it (`nudgeHub`): its connection carries the nudge, or it is closed.
     private var comings: [String: any HubHeadsUp] = [:]
     /// The hub's lease this device last wrote a limb's turn under (`nudgeHub`), which a heads-up
-    /// goes to. Cleared by a sign-out, a demotion, and any turn that does not find a hub holding it.
+    /// goes to. Cleared by a sign-out, and any turn that does not find a hub holding it.
     private var hubLease: Lease?
     /// A limb's turns this device wrote for a hub to answer, by ref, with each turn's mark, until a
     /// read finds their reply: the reply's arrival is a mark of its own (`turn.limb.reply.shown`).
@@ -359,13 +359,13 @@ final class Harness {
     /// Counts sign-outs. A pass or a loop begun under an earlier count belongs to a
     /// login that has gone: it shows nothing and writes nothing, and the loop ends.
     private var login = 0
-    /// Counts what makes a read of the log in flight say nothing of the log now: a sign-out, a
-    /// demotion and a takeover's adoption. A read begun under an earlier count lands on nothing.
+    /// Counts what makes a read of the log in flight say nothing of the log now: a sign-out
+    /// and the mind moved here (`adopt`). A read begun under an earlier count lands on nothing.
     private var reads = 0
 
     /// The entry on the line an attempt is running on, set by `drain` before the attempt's task
-    /// is made and cleared when it settles, a sign-out. Nil while no attempt is
-    /// running, which is also what a demotion's writes of the line as a limb's leave it: they
+    /// is made and cleared when it settles or at a sign-out. Nil while no attempt is
+    /// running, which is also what a sign-out's writes of the line as a limb's (`becomeClient`) leave it: they
     /// are no drain's, so nothing on the line can be taken back while they run.
     private var attempting: String?
     /// How many attempts `drain` has begun: a withdrawal that reads the log refuses if one began
@@ -374,7 +374,7 @@ final class Harness {
     /// The entries whose last attempt failed for the person: it threw, or iCloud was behind and
     /// the guest's turn on the words ended with no reply. They stay marked through the attempts
     /// after, which fail the same way or end in the guest taking the words again (its turn on
-    /// them beginning) or the turn settling; a withdrawal, a sign-out and a demotion clear them.
+    /// them beginning) or the turn settling; a withdrawal and a sign-out clear them.
     private var failedNonces: Set<String> = []
     /// Words the guest has begun on ahead of their turn, heard this launch or read off the
     /// ledger (`GuestBridge.givenAhead`): a cancel is not offered
@@ -695,8 +695,8 @@ final class Harness {
         sleeping?.cancel()
     }
 
-    /// A sign-out on a device that stays a client of the person's others. The turn and the answering pass in
-    /// flight are cancelled and the loop ends, as at a sign-out; what is waiting to be sent goes
+    /// A sign-out on a device that stays a client of the person's others. The turn and the
+    /// answering pass in flight are cancelled and the loop ends, as at a sign-out; what is waiting to be sent goes
     /// into the log as a limb's turns, in order, so nothing said is lost to it, and
     /// whichever device runs the mind answers it there. A turn that will not go stays on disk for the
     /// next launch. Then the harness is dropped as `forget` drops it, but the transcript stays on
@@ -1000,7 +1000,7 @@ final class Harness {
     /// device, no attempt is running on them — an attempt is a write that may be landing as this
     /// is asked — and no turn of theirs is known to be in the log. Words queued behind an attempt
     /// on another entry can be: `drain` attempts the head alone, so nothing is writing them. While
-    /// the line is busy with no attempt of a drain's (a demotion writing it as a limb's), nothing
+    /// the line is busy with no attempt of a drain's (a sign-out writing it as a limb's), nothing
     /// can. It is what decides whether a turn on its way offers a way back; `withdraw` asks the
     /// log itself before it acts on the answer.
     func canWithdraw(_ nonce: String) -> Bool {
@@ -1152,8 +1152,8 @@ final class Harness {
         for entry in pending { await brain.stopHearing(nonce: entry.nonce) }
     }
 
-    /// Keeps where the runner stands with the lease for the next launch, unless a sign-out or a
-    /// demotion has cleared it meanwhile: what a turn or a pass found, and a hub's claim the
+    /// Keeps where the runner stands with the lease for the next launch, unless a sign-out
+    /// has cleared it meanwhile: what a turn or a pass found, and a hub's claim the
     /// lease's own heartbeat found (`TurnRunner.currentStanding()`).
     private func keepStanding(of runner: TurnRunner, under login: Int) {
         Task { [weak self] in
@@ -1513,7 +1513,7 @@ final class Harness {
             // without the file, and the file is not sent after the turn.
             let ended = await Bounded.within(.seconds(bound)) { () -> Bool? in
                 guard let data = await read(line) else { Perf.mark("turn.attachment.unread"); return true }
-                // A sign-out, a demotion, the attempt's end or the bound while the file was read
+                // A sign-out, the attempt's end or the bound while the file was read
                 // sends nothing.
                 guard !Task.isCancelled else { return true }
                 do {
@@ -1776,7 +1776,7 @@ final class Harness {
     }
 
     /// Every stream goes. With `endingAfterRead` (this device answering itself, the guest
-    /// beginning, a takeover adopted) the hub may have saved the reply a reader was reading as it
+    /// beginning, the mind moved here) the hub may have saved the reply a reader was reading as it
     /// streamed, so the readers hear they ended only after the next read of the log has offered
     /// it (`streamsEnding`), and what was read is not read again; without (a sign-out)
     /// nothing is offered after, and they hear it at once, with every stream still waiting to.

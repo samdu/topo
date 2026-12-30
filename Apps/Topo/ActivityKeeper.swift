@@ -349,7 +349,7 @@ final class ActivityKeeper {
         revisions[id] = nil
     }
 
-    /// A sign-out, a takeover or a viewer's arrival: the activities are the login's, the ones
+    /// A login's end: the activities are the login's, the ones
     /// ended and still on the lock screen included, since a default dismissal leaves one shown
     /// for hours. A start or an update in flight finds the epoch moved and does nothing; the
     /// epoch has moved before this runs, since it is a teardown (`LoginLife`).

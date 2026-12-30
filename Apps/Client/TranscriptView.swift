@@ -11,14 +11,14 @@ struct TranscriptView: View {
     var writing: Turn?
     var notice: String?
     /// What holding a turn offers. The default offers nothing, which is what a screen with no
-    /// voice behind it — the watch, the television, a viewer — shows.
+    /// voice behind it — the watch, the television — shows.
     var replay = Replay()
     /// What holding one of the person's own turns offers beyond copy. The default offers
     /// nothing, which is what a screen with no draft to put the words back into shows.
     var actions = TurnActions()
     /// The person's next turn, drawn at the end of the transcript while the glass under it has
     /// no field for it, so it wraps as the turn it is about to become. Nil on a screen with
-    /// nothing to write with — the watch, the television, a viewer — and the row is then never
+    /// nothing to write with — the watch, the television — and the row is then never
     /// drawn.
     var draft: Draft?
     /// Turns on their way that the row is not holding: said before its own, and said after it.

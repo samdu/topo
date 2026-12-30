@@ -115,7 +115,7 @@ final class TopoAppDelegate: NSObject, UIApplicationDelegate, @preconcurrency UN
 /// Who a silent push wakes.
 ///
 /// The screen that is answering installs a handler while its answering loop runs and takes it
-/// away when the loop ends, so a push that arrives after sign-out or a takeover reaches nothing.
+/// away when the loop ends, so a push that arrives with no loop running reaches nothing.
 /// A wake is a nudge to a loop that is already running, never a way for the log to start a
 /// harness nobody is watching.
 @MainActor

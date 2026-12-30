@@ -1,10 +1,9 @@
 import Foundation
 
 /// The life of a login, as the features that hold work under it see it. Every way a login ends —
-/// the settings sheet (`SignOut`)
-/// and the phase leaving signed in on its own (`SignIn.refresh` finding the login gone, which
+/// the settings sheet (`SignOut`) and the phase leaving signed in on its own (`SignIn.refresh` finding the login gone, which
 /// `DefaultSurface.follow` hears) — moves the epoch and runs the teardowns here, so a feature
-/// registers once and is ended on all of them.
+/// registers once and is ended on both.
 ///
 /// Two rules, and they are the whole of it:
 /// - Work begun under a login takes `epoch` and, when it lands after an await, checks

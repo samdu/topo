@@ -4,8 +4,8 @@ import TopoCore
 /// The television: the transcript on the big screen, and the line saying
 /// what it is connected to.
 ///
-/// A viewer and nothing else. The TV build never offers to be primary — it
-/// reads the lease to name the device that is, and writes nothing at all:
+/// A viewer and nothing else. The TV build never runs the mind — it
+/// reads the lease to name the device that does, and writes nothing at all:
 /// no claim, no heartbeat, no turn. tvOS suspends third-party apps, so it
 /// could not hold a lease it claimed.
 struct TVRootView: View {

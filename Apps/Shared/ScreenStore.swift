@@ -102,8 +102,8 @@ struct ScreenStore: Sendable {
     /// How many times a removal that a landing still got in the way of is tried.
     static let closes = 3
 
-    /// Follows the login and the role: open while this phone is signed in and the guest's, shut
-    /// otherwise, a launch that finds either gone included.
+    /// Follows the login: open while this phone is signed in, shut otherwise, a launch that finds
+    /// it gone included.
     func follow(owner: Bool) {
         if owner { try? open() } else { close() }
     }

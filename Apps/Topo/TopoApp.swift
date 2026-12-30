@@ -390,7 +390,7 @@ struct TopoApp: App {
             // root hands it to the signed-in chat alone (`RootView`).
             .environment(\.turnImageFiles, TurnImageFiles(data: { ShareInbox.imageData($0) }))
             // What every view draws with, which is the vault's `look.json` read onto the
-            // compiled look. It is worn here rather than on the chat so that the first run,
+            // compiled look. It is worn here rather than on the chat so that the first run
             // and the sign-in are drawn by the same document; the memory
             // reads it after each sync, so a look the mind wrote is worn from the next one
             // with no relaunch.

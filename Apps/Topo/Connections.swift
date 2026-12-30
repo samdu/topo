@@ -111,7 +111,7 @@ final class Connections {
         self.clearControlSecrets = clearControlSecrets
         github = .disconnected
         self.onePassword = .disconnected
-        // A clear refused before, at a sign-out, a takeover or a demotion, is tried again at each
+        // A clear refused before, at a sign-out, is tried again at each
         // launch, since until it succeeds the tokens there are a login's that is gone. So is the
         // first launch of an install: the keychain outlives an uninstall and the app's defaults do
         // not, so a token found then is an earlier install's, and whose login it was is unknown.
@@ -377,10 +377,10 @@ final class Connections {
         }
     }
 
-    /// Every connection forgotten on this device, and every control secret, for a sign-out, a
-    /// demotion or a takeover: the generation moves first, so nothing in flight can save behind the
-    /// clear. A token synced from the person's other devices stays theirs (`clearHere`): a takeover
-    /// is a new phone taking the place of this one, and a sign-out here is not a disconnect there,
+    /// Every connection forgotten on this device, and every control secret, for a
+    /// sign-out: the generation moves first, so nothing in flight can save behind the
+    /// clear. A token synced from the person's other devices stays theirs (`clearHere`):
+    /// a sign-out here is not a disconnect there,
     /// so the row then says what still stands. A keychain that refuses the clear is said on the row
     /// rather than shown as disconnected, and either refusal is said on the sign-in screen
     /// (`unforgotten`).

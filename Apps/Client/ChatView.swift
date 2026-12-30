@@ -303,7 +303,7 @@ struct ChatView: View {
             // From here the screen stays current and, as primary, answers what the other devices
             // write into the log. A limb's turn also wakes the loop by a silent push (`TurnPush`),
             // which runs its next pass now instead of beside it; the handler stands exactly as
-            // long as the loop does, so a push after a sign-out or a takeover reaches nothing.
+            // long as the loop does, so a push with no loop running reaches nothing.
             // The subscription is saved beside the loop: cheap when it is already there, and a
             // failure costs only the acceleration, so it is not the screen's to report.
             PushWake.install { [harness] in await harness.wake() }
@@ -325,7 +325,7 @@ struct ChatView: View {
             defer {
                 conversation.send = nil
                 conversation.sends = nil
-                // Sign-out, a takeover, the screen going: nothing here is going to read a reply
+                // Sign-out, the screen going: nothing here is going to read a reply
                 // aloud any more, so nothing keeps the process awake for one.
                 harness.onReply = nil
                 harness.onWriting = nil
@@ -504,8 +504,7 @@ struct ChatView: View {
     }
 
     /// The way out, built here because this is where the things it ends are in scope, and
-    /// handed to the settings sheet. On a device that stays a client of the
-    /// person's others, what is waiting goes into the log first and the transcript stays.
+    /// handed to the settings sheet. On a device that stays a client of the person's others, what is waiting goes into the log first and the transcript stays.
     private var signOut: SignOut {
         SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { if arrival.others == true { await harness.becomeClient() } else { await harness.forget() } },
                 forgetMemory: { memory.forget() }, runTeardowns: { LoginLife.shared.runTeardowns() }, forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .signOut) },

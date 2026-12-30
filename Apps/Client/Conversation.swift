@@ -73,7 +73,7 @@ final class Conversation {
     /// carried.
     var send: (@MainActor (String) async -> Void)? {
         didSet {
-            // The chat gone behind the lock (a sign-out, a takeover): nothing heard can be sent.
+            // The chat gone behind the lock (a sign-out): nothing heard can be sent.
             guard send == nil else { return }
             dropWhatIsDecoding()
             stop("the chat stopped answering", sending: false)

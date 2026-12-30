@@ -4,7 +4,7 @@ How the devices on one Apple ID come to know each other. The records here live b
 
 ## The device record
 
-The hub writes one record about itself at every launch, type `Device`, name `device/<id>` (`DeviceDirectory.register`). The client bundles do not call it yet, so the phone, pad, watch and television have no record of their own:
+The hub, and every iPhone and iPad, writes one record about itself at every launch, type `Device`, name `device/<id>` (`DeviceDirectory.register`). An iPhone or iPad (`DeviceRecord`, `Apps/Topo`) writes it signed in to Claude or not, again when it comes to the front a day or more after the last, with an empty `publicKey` and no endpoints: it says the device is there and pairs with nothing. The watch and the television write none:
 
 | Field | Holds |
 | ----- | ----- |
@@ -16,7 +16,7 @@ The hub writes one record about itself at every launch, type `Device`, name `dev
 | `registeredAt` | First launch against this database |
 | `seenAt` | Last launch or refresh |
 
-The ID is made once per install and kept in the keychain (`mac-<uuid>` on the hub); a keychain that cannot be read makes neither the ID nor the key again (`KeychainItem.readOrMake`), and the hub registers nothing until it reads. The record is created if absent and otherwise updated with the current name, kind, key, endpoints and `seenAt`; `pairedWith` and `registeredAt` survive the update. Roles are not stored: primary is whoever holds the lease, the hub is the device of kind `mac`, and everything else is a viewer or a limb by what it can do.
+The hub's ID is made once per install and kept in the keychain (`mac-<uuid>`; a phone's or a pad's name is `docs/cloudkit.md`, *The records*); a keychain that cannot be read makes neither the ID nor the key again (`KeychainItem.readOrMake`), and the hub registers nothing until it reads. The record is created if absent and otherwise updated with the current name, kind, key, endpoints and `seenAt`; `pairedWith` and `registeredAt` survive the update. Roles are not stored: primary is whoever holds the lease, the hub is the device of kind `mac`, and an iPhone or iPad can run the mind when it is signed in to Claude.
 
 Beside its device record the hub keeps the key of the nudge's channel, `nudge-key/<id>` (`NudgeKey`, `docs/hub.md`, *The channel*): a secret it mints at each launch, which the code on its screen never carries and the device record does not hold.
 
@@ -40,4 +40,4 @@ The hub lists every device record: paired with this Mac or not, when it was last
 
 ## What the QR does not do
 
-It is not a credential. Every device on the Apple ID can already read and write these records; the scan records consent and proximity, and pins the key that the tunnel layer will use, so a record written by something else on the account cannot pass for the hub. Viewers never hold the Claude login; pairing does not move it.
+It is not a credential. Every device on the Apple ID can already read and write these records; the scan records consent and proximity, and pins the key that the tunnel layer will use, so a record written by something else on the account cannot pass for the hub. Pairing moves no Claude login.

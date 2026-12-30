@@ -5,13 +5,13 @@ import TopoCore
 import TopoCoreTesting
 #endif
 
-/// The record database the app's parts share — the harness's log, the role, the memory, the
-/// widgets' slots, the viewer's transcript and lease — and how its zone is made. CloudKit's private
+/// The record database the app's parts share — the harness's log and lease, the
+/// person's other devices (`Arrival`), the memory, the widgets' slots — and how its zone is made. CloudKit's private
 /// database, except in a debug build launched with `TOPO_DEBUG_STORE=memory`, which gets one
 /// in-memory store for the life of the process, no zone to make and no push subscription to save:
 /// nothing then waits on iCloud or the network, so a UI suite's first screen on a freshly booted
-/// simulator is not as slow as CloudKit is (#434). Every part takes the same instance, so the role
-/// a launch decides is the one the harness and the sweep read. The hub's unsigned build does the
+/// simulator is not as slow as CloudKit is (#434). Every part takes the same instance, so what
+/// a launch reads of the person's other devices is what the harness reads. The hub's unsigned build does the
 /// same with `TOPO_STORE=memory`. `TOPO_DEBUG_STORE=stalled` gets a store that never answers
 /// (but runs out at a bound asked of it, as CloudKit does) and a zone that is never made:
 /// CloudKit at its slowest, for seeing what the first screen does while iCloud keeps it waiting

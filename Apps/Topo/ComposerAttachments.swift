@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 /// line that marks it says it was attached in Topo. Nothing here writes a turn's text, the
 /// photo library or the memory's folder.
 ///
-/// The door is read when an item is pressed, before any picker is put up: signed out, or an
-/// image or a file on a phone that is not the guest's, is the sheet's own refusal, so a viewer
+/// The door is read when an item is pressed, before any picker is put up: signed out
+/// is the sheet's own refusal, so a person on a device not signed in to Claude
 /// is told rather than left with a picker whose pick would go nowhere.
 @MainActor
 @Observable

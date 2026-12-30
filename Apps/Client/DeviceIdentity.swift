@@ -10,7 +10,7 @@ import TopoCore
 /// `AfterFirstUnlockThisDeviceOnly`) beside the copy in the app's defaults. The keychain outlives
 /// a delete of the app and is never synced or restored to another device, so a reinstall is the
 /// device it was: the lease that names it is still its own. Nothing clears the item, a sign-out
-/// and a demotion included; it is the device's, not the login's. The watch and the TV keep theirs
+/// included; it is the device's, not the login's. The watch and the TV keep theirs
 /// in defaults alone.
 enum DeviceIdentity {
     static let key = "topo.deviceID"

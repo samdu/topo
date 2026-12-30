@@ -5,7 +5,7 @@ import TopoCore
 /// Who is primary, read and never claimed.
 ///
 /// A viewer asks this only so it can say what it is connected to. The TV in
-/// particular never offers to be primary, so it reads the lease record and
+/// particular never runs the mind, so it reads the lease record and
 /// writes nothing: no claim, no heartbeat, no probe.
 @MainActor
 @Observable

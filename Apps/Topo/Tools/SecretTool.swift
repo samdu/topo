@@ -6,7 +6,7 @@ import TopoTools
 /// guest, refused while a clear the keychain refused at a sign-out stands, and connected in
 /// Settings.
 extension SecretTool {
-    /// `leftBehind`: a clear refused at a sign-out, a takeover or a demotion; while it stands the
+    /// `leftBehind`: a clear refused at a sign-out; while it stands the
     /// token is an earlier login's, and `op` is not run with it. `requests`: where a request waits
     /// on no clear of the token and a clear ends it (`Connections.secrets`).
     init(store: any ConnectionStore, onePassword: any OnePasswordRunning, leftBehind: ConnectionsLeftBehind = ConnectionsLeftBehind(),

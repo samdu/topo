@@ -18,11 +18,8 @@ import TopoCore
 ///
 /// Every write is a read and a compare-and-set on its change tag, read and made again when another
 /// device wrote in between: the last writer wins, and nothing is written over a record its writer
-/// has not read. That is what keeps a takeover safe with no device owning a slot: each write
-/// reads the phone's role record after the slot's record, so a phone a takeover demoted writes
-/// nothing over what the new primary wrote, even before it has noticed; its login ends with the
-/// takeover (`LoginLife`), which drops what it owed; and a write of its that read the slot before
-/// the new primary wrote it is refused for its tag.
+/// has not read. That is what lets the mind move between devices with no device owning a slot: a
+/// write that read the slot before another device wrote it is refused for its tag.
 ///
 /// A sign-out sends nothing more and clears no record: the slots are the person's, and the next
 /// login's follower brings them back.

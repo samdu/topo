@@ -69,7 +69,7 @@ struct ViewerPlaceholder: View {
 }
 
 #if os(iOS)
-/// First launch, before the records have said what this device is. Reads again on its own
+/// First launch, before the records have said whether the person has another device. Reads again on its own
 /// while iCloud is out of reach, and says so.
 struct DecidingView: View {
     var trouble: String?
