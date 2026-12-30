@@ -104,7 +104,7 @@ struct ViewerRootView: View {
             if store.turns.isEmpty {
                 VStack { Spacer(); ViewerPlaceholder(); Spacer() }
             } else {
-                TranscriptView(turns: store.turns, notice: store.notice)
+                TranscriptView(turns: store.turns, notice: store.notice, earlierComing: store.notice == TranscriptStore.earlierComing)
             }
         }
     }

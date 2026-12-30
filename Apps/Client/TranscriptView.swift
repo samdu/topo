@@ -10,6 +10,9 @@ struct TranscriptView: View {
     /// text arriving leaves the log's rows alone (`LogRows`).
     var writing: Turn?
     var notice: String?
+    /// The turns before these are still being read (`TranscriptStore.earlierComing`): they land
+    /// above what is on the screen, which stays where it is (`HoldsPlace`).
+    var earlierComing = false
     /// What holding a turn offers. The default offers nothing, which is what a screen with no
     /// voice behind it — the watch, the television, a viewer — shows.
     var replay = Replay()
@@ -126,6 +129,7 @@ struct TranscriptView: View {
             #endif
             // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
             .mascotVisible()
+            .modifier(HoldsPlace(coming: earlierComing))
             .onAppear { scroll(proxy, animated: false) }
             .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
@@ -265,6 +269,33 @@ struct TranscriptView: View {
         } else {
             proxy.scrollTo(end, anchor: .bottom)
         }
+    }
+}
+
+/// Keeps what is on the screen where it is as the history lands above it: while it is coming, and
+/// for a moment after, a change of the content's height is taken at the top. At any other time a
+/// reply growing at the end leaves someone reading further up where they are.
+private struct HoldsPlace: ViewModifier {
+    let coming: Bool
+    @State private var holds = false
+
+    func body(content: Content) -> some View {
+        anchored(content)
+            .task(id: coming) {
+                if coming { holds = true; return }
+                guard holds else { return }
+                // The rows that landed are laid out by the passes after the one that brought them.
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { holds = false }
+            }
+    }
+
+    @ViewBuilder private func anchored(_ content: Content) -> some View {
+        #if os(iOS)
+        content.defaultScrollAnchor(coming || holds ? .bottom : nil, for: .sizeChanges)
+        #else
+        content
+        #endif
     }
 }
 

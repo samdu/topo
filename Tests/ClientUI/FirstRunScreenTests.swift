@@ -57,9 +57,9 @@ final class FirstRunScreenTests: XCTestCase {
         let app = launch(log: "slow")
         let asked = Date()
         let last = app.staticTexts["Answer 1000"]
-        XCTAssertTrue(last.waitForExistence(timeout: 40), "the conversation's end was not drawn while the rest was on its way")
-        // The stand-in's feed answers a minute after it was first asked, which is after the launch.
-        XCTAssertLessThan(Date().timeIntervalSince(asked), 55, "the end came no sooner than the whole would have")
+        XCTAssertTrue(last.waitForExistence(timeout: 35), "the conversation's end was not drawn while the rest was on its way")
+        // The stand-in's feed answers 45 seconds after it was first asked, which is after the launch.
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 38, "the end came no sooner than the whole would have")
         attach(app, "first-read-end")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "first-run").firstMatch.exists,
                        "a conversation still arriving was taken for none")
@@ -67,19 +67,50 @@ final class FirstRunScreenTests: XCTestCase {
         ChatReading.raiseKeyboard(app)
         ChatReading.field(app).typeText("Still here")
         app.buttons["Send"].tap()
-        XCTAssertTrue(app.staticTexts["Still here"].waitForExistence(timeout: 20), "what was said is not in the transcript")
+        XCTAssertTrue(app.staticTexts["Still here"].waitForExistence(timeout: 10), "what was said is not in the transcript")
         attach(app, "first-read-said")
+        // No login answers, so the turn ends in a failure; from there nothing moves by itself.
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Unfinished'")).firstMatch.waitForExistence(timeout: 15))
+        app.swipeUp()
+        app.swipeUp()
+        staysPut(app.staticTexts["Still here"], in: app, until: asked.addingTimeInterval(60))
+        XCTAssertFalse(app.staticTexts["Answer 20"].exists)
+    }
 
-        // The rest arrives above, and what the person was looking at stays where it was.
-        let landing = expectation(description: "the feed's minute is over")
-        landing.isInverted = true
-        wait(for: [landing], timeout: max(0, 80 - Date().timeIntervalSince(asked)))
-        XCTAssertTrue(app.staticTexts["Still here"].isHittable, "the history's arrival moved the conversation off the screen")
-        attach(app, "first-read-arrived")
+    /// The rest arriving while the person reads further up moves nothing under them, and is there
+    /// to be scrolled to.
+    func testTheRestArrivingLeavesAReaderWhereTheyAre() {
+        clearOutboxAfter()
+        let app = launch(log: "slow")
+        let asked = Date()
+        XCTAssertTrue(app.staticTexts["Answer 1000"].waitForExistence(timeout: 35))
+        app.swipeDown(velocity: .slow)
+        let read = (985...998).reversed().map { app.staticTexts["Answer \($0)"] }.first { $0.exists && $0.isHittable }
+        guard let read else { return XCTFail("nothing further up is on the screen") }
+        staysPut(read, in: app, until: asked.addingTimeInterval(60))
         let older = app.staticTexts["Answer 960"]
         for _ in 0..<25 where !older.exists { app.swipeDown(velocity: .fast) }
         XCTAssertTrue(older.exists, "the older messages did not take their place above")
         attach(app, "first-read-older")
+    }
+
+    /// Nothing moves `element` on the screen from now to `end`, when the history has arrived.
+    private func staysPut(_ element: XCUIElement, in app: TopoApplication, until end: Date) {
+        // The scroll before this is over once two looks agree.
+        var from = element.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.5)
+            let now = element.frame
+            if now == from { break }
+            from = now
+        }
+        XCTAssertTrue(element.isHittable, "\(element) is not on the screen to begin with")
+        XCTAssertGreaterThan(end.timeIntervalSinceNow, 18, "the history may have arrived before this began")
+        attach(app, "before-the-rest")
+        Thread.sleep(forTimeInterval: max(0, end.timeIntervalSinceNow))
+        attach(app, "after-the-rest")
+        guard element.exists, element.isHittable else { return XCTFail("the history's arrival moved \(element) off the screen") }
+        XCTAssertEqual(element.frame.midY, from.midY, accuracy: 40, "the history's arrival moved \(element)")
     }
 
     /// What was said may stay on the line, which is on disk: the next suite's launch is not left it.

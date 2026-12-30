@@ -592,6 +592,7 @@ struct ChatView: View {
         let turns = shownTurns, writing = shownReply
         let drawn = !turns.isEmpty || writing != nil || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
         let view = TranscriptView(turns: turns, writing: writing, notice: harness.notice,
+                                  earlierComing: harness.notice == TranscriptStore.earlierComing,
                                   // Holding one of Topo's turns says it again, which is how a
                                   // typed turn's reply — never read aloud as it lands — is heard.
                                   replay: Replay(speaking: speaker.speaking,
