@@ -43,8 +43,11 @@ public struct NoSocketProbe: LeaseProbe {
 /// `PrimaryLease.acquire()` asks a probe only of a lease that has not expired, by its own clock, so
 /// a device that went away is claimed over one lease duration after its last renewal.
 public struct HolderProbe: LeaseProbe {
-    public init() {}
-    public func confirms(_ lease: Lease) async -> Bool { lease.answers }
+    /// The device that asks. Its own lease, held by a launch of it before this one, is nobody else
+    /// answering, and is claimed on.
+    let device: DeviceID?
+    public init(for device: DeviceID? = nil) { self.device = device }
+    public func confirms(_ lease: Lease) async -> Bool { lease.answers && lease.holder != device }
 
     /// Whether `device` is a hub: the one place this is decided. A hub names itself `mac-` and a
     /// whole UUID (`HubIdentity` in `Apps/TopoHub`), which no phone, pad, watch or TV mints: those
@@ -498,14 +501,18 @@ public actor TurnRunner {
     /// What one read of the lease says before it is asked for, where that could send the turn under
     /// `nonce` to a Mac first: `vacant` when nobody runs the mind, `held` when another device is
     /// answering. Nil when the lease is to be asked for with nothing looked at: no Mac has a place,
-    /// the brain has begun on the words, this device holds the lease or an earlier launch of it does.
+    /// the brain has begun on the words, this device holds the lease or an earlier launch of it does,
+    /// or a look a moment ago found a holder or failed: the turn goes by what the lease says now.
     private func lookedAhead(_ nonce: String) async throws -> LeaseOutcome? {
         guard order.ran.isEmpty || order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0,
               !away, !(await lease.isPrimary()), !(await brain.began(nonce: nonce)) else { return nil }
+        let kept = await lease.hasKeptLook
         do {
-            if let holder = try await lease.look() { return .held(by: holder) }
+            if let holder = try await lease.look() { return kept ? nil : .held(by: holder) }
         } catch {
-            if !(error is CancellationError) { away = true }
+            if error is CancellationError { throw error }
+            if kept { return nil }
+            away = true
             throw error
         }
         return await lease.lastReadIsOwn ? nil : .vacant(await lease.lastRead)
