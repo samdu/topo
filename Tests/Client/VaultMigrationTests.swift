@@ -617,7 +617,10 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertNil(same)
 
         put("the phone's", at: "Phone.md", in: device.obsidianVault)
-        _ = await pad.keepInICloudDrive(device.iCloudDriveRoot)
+        let shared = await pad.keepInICloudDrive(device.obsidianVault)
+        XCTAssertNil(shared)
+        let changed = await pad.keepInICloudDrive(device.iCloudDriveRoot)
+        XCTAssertNil(changed)
         clock.now += 61
         await phone.sync()
         try await eventually("the phone to hear") { phone.elsewhere != nil }
