@@ -72,6 +72,13 @@ final class FirstRunScreenTests: XCTestCase {
         // No login answers, so the turn ends in a failure, which leaves the transcript at its end.
         staysPut(app.staticTexts["Still here"], in: app, until: asked.addingTimeInterval(60))
         XCTAssertFalse(app.staticTexts["Answer 20"].exists)
+        // The control that asks again takes its room from under the last turn and not over it.
+        let again = app.buttons["Unfinished: ask \"Still here\" again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 60), "the turn did not end")
+        Thread.sleep(forTimeInterval: 1)
+        attach(app, "first-read-ended")
+        // Its time is under it, and shown too.
+        XCTAssertLessThanOrEqual(app.staticTexts["Still here"].frame.maxY + 20, again.frame.minY, "the control covers the last turn")
     }
 
     /// The rest arriving while the person reads further up moves nothing under them, and is there

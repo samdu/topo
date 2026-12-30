@@ -46,6 +46,9 @@ public actor TurnTail {
     private var overdue = 0
     /// What the last read reached, for the next to go on from.
     private var kept = Reached()
+    /// With `untilWhole`, the first turn of each device the last read gave: the next begins no later,
+    /// so a screen loses none from its top as turns are added at its end.
+    private var given: [DeviceID: Int64] = [:]
     /// Moved by `forget`: a read begun before it keeps nothing after.
     private var epoch = 0
     private var reading: Task<Transcript, any Error>?
@@ -53,7 +56,8 @@ public actor TurnTail {
     /// `limit` is how many of the log's last turns are read at the least. With `untilWhole`, once
     /// the whole log has been read every later read waits for the feed, which by then asks only
     /// for what changed: for a screen, whose transcript would otherwise lose its beginning
-    /// whenever the link is slow.
+    /// whenever the link is slow. And a read of the end that is not sure of what waits is not
+    /// answered with: a person's words are said over it once, and would be refused (`sure`).
     public init(patience: Duration = TurnTail.standardPatience, limit: Int, untilWhole: Bool = false, needed: @escaping Needed = { _ in [:] }) {
         self.patience = patience
         self.limit = limit
@@ -66,8 +70,8 @@ public actor TurnTail {
     /// time, so another would only wait behind it.
     func read(_ database: any RecordDatabase, feed: @escaping @Sendable () async throws -> Transcript) async throws -> Transcript {
         if untilWhole, whole { return try await feed() }
-        guard overdue == 0 else { return try await end(database).value }
         let asked = epoch
+        guard overdue == 0 else { return try await sure(try await end(database).value, database, asked: asked, feed: feed) }
         let feeding = Task { () -> Result<Transcript, any Error> in
             do { return .success(try await feed()) } catch { return .failure(error) }
         }
@@ -96,7 +100,27 @@ public actor TurnTail {
         let answer = await either.answer()
         end.cancel()
         guard let answer else { throw CancellationError() }
-        return try answer.get()
+        return try await sure(try answer.get(), database, asked: asked, feed: feed)
+    }
+
+    /// `read`, or, where a reader waits for a complete one (`untilWhole`) and it is not, the first
+    /// that is: the end read again, since a turn since can have settled it, or the feed's, whatever
+    /// that says.
+    private func sure(_ read: Transcript, _ database: any RecordDatabase, asked: Int,
+                      feed: @escaping @Sendable () async throws -> Transcript) async throws -> Transcript {
+        guard untilWhole else { return read }
+        var read = read
+        while !read.isComplete {
+            // The feed is looked for five times as often as the end is read: that costs no request.
+            for _ in 0..<5 where !whole && overdue > 0 { try await Task.sleep(for: patience) }
+            if whole { return try await self.read(database, feed: feed) }
+            // Signed out while it waited: the log may be another account's.
+            guard asked == epoch else { throw CancellationError() }
+            // The feed failed: it is asked for again.
+            if overdue == 0 { return try await self.read(database, feed: feed) }
+            read = try await end(database).value
+        }
+        return read
     }
 
     /// The feed's answer to a read begun at `asked`: the whole log, after which what was kept of
@@ -126,6 +150,7 @@ public actor TurnTail {
     func forget() {
         epoch += 1
         kept = Reached()
+        given = [:]
         whole = false
     }
 
@@ -152,8 +177,12 @@ public actor TurnTail {
             found = reached.newest
             for ref in there.keys { found[ref.device] = max(found[ref.device] ?? 0, ref.sequence) }
         }
-        let transcript = try await reached.window(of: limit, reaching: await needed(reached.newest), database)
-        if epoch == self.epoch { kept = reached }
+        let reaching = await needed(reached.newest).merging(given, uniquingKeysWith: min)
+        let transcript = try await reached.window(of: limit, reaching: reaching, database)
+        if epoch == self.epoch {
+            kept = reached
+            if untilWhole { given = transcript.before.mapValues { $0 + 1 } }
+        }
         let ms = (ContinuousClock.now - began) / Duration.milliseconds(1)
         Perf.mark("log.tail.read turns=\(transcript.turns.count) devices=\(reached.newest.count) ms=\(Int(ms))")
         return transcript

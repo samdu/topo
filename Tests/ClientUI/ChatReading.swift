@@ -239,7 +239,22 @@ enum ChatReading {
             dismissAccountAlert(timeout: 3)
         }
         XCTAssertTrue(app.keyboards.element.waitForExistence(timeout: 10), "the mark raised no keyboard", file: file, line: line)
+        dismissKeyboardTip(app)
     }
+
+    /// The first keyboard a new simulator shows is covered by iOS's word on sliding to type, until
+    /// its Continue is pressed. A person cannot type before that; a test can, and the keyboard then
+    /// drops and comes back under it, after which the transcript can lose its room for the keyboard.
+    private static func dismissKeyboardTip(_ app: TopoApplication) {
+        guard !tipLooked else { return }
+        tipLooked = true
+        let go = app.buttons["Continue"]
+        guard go.waitForExistence(timeout: 2) else { return }
+        go.tap()
+        _ = go.waitForNonExistence(timeout: 5)
+    }
+    /// Once a run: the simulator shows it once.
+    nonisolated(unsafe) private static var tipLooked = false
 
     /// A point in the transcript's own empty space: in the margin beside the turns, which no turn
     /// of any transcript is drawn in, a little under the navigation bar.
