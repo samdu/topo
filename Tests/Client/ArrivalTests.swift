@@ -1,6 +1,7 @@
 import CloudKit
 import TopoCore
 import TopoCoreTesting
+import TopoTurn
 import XCTest
 
 @testable import Topo
