@@ -263,10 +263,13 @@ final class DraftRowTests: XCTestCase {
         let app = ChatReading.launch(transcript: "long", tuning: "", softwareKeyboard: true)
         let last = app.staticTexts["Any time."]
         XCTAssertTrue(last.waitForExistence(timeout: 60), "the transcript's last turn is not drawn")
+        // Only a guest cuts a turn off, and a fresh simulator's downloads Claude Code first, which
+        // takes as long as the link does.
+        XCTAssertTrue(ChatReading.guestUp(app, timeout: 1200), "the guest did not come up: its download or its boot")
         ChatReading.raiseKeyboard(app)
         ChatReading.field(app).typeText("Still here")
         app.buttons["Send"].tap()
-        // No login answers, so the turn is cut off once the guest is up.
+        // No login answers, so the turn is cut off.
         let again = app.buttons["Unfinished: ask \"Still here\" again"]
         XCTAssertTrue(again.waitForExistence(timeout: 120), "the turn did not end")
         try settled(again)
