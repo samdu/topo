@@ -1703,6 +1703,9 @@ def decide_lane(faults, now):
     return out
 
 
+RUNNING_SUITE = "running a validation's suite now"   # as validate-host.sh status says it
+
+
 def decide_lent(statuses, waiting, unreached_before=frozenset()):
     """The lent Macs that take no suite while a run waits on buddybox, as
     ([(host, status)], the hosts not reached now). `statuses` maps each Mac
@@ -1718,7 +1721,7 @@ def decide_lent(statuses, waiting, unreached_before=frozenset()):
         return [], unreached
     stops = ("--check refuses", "--check could not run", "until it is unlocked", "until it is opened")
     out = [(host, text) for host, text in sorted(statuses.items())
-           if "running a validation's suite now" not in text
+           if RUNNING_SUITE not in text
            and (any(s in text for s in stops) or (host in unreached and host in unreached_before))]
     return out, unreached
 
@@ -3675,18 +3678,22 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
 
     # 16: a lent Mac that takes no suite while a run waits on buddybox: its own
     # --check refuses (its disk, say) or it is not reached, so every run sends
-    # its suites to buddybox's one slot. Said once a REPEAT while it stands. A
-    # pass with nobody waiting asks no Mac, so it ends nothing said: only a Mac
-    # seen taking suites does. "Not reached at two passes running" starts over.
+    # its suites to buddybox's one slot. Said once a REPEAT while it stands:
+    # a pass with nobody waiting asks no Mac, so it keeps what was said and
+    # drops only the marks of "not reached at two passes running". Nor is a Mac
+    # not reached, or one running a suite now, seen mended: a locked one still
+    # takes the suites its lock does not stop, and one mid-suite is not checked.
     try:
         if not sh.validation_waiting():
             state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lent:unreached:")}
         else:
             lent = set()
             before = {k[len("lent:unreached:"):] for k in state["fired"] if k.startswith("lent:unreached:")}
-            said_of, unreached = decide_lent(sh.lent_status(checkout), True, before)
-            for h in unreached:   # what was said of a Mac not reached now stands: it has not been seen mended
-                lent |= {f"lent:unreached:{h}", f"lent:{h}"}
+            statuses = sh.lent_status(checkout)
+            said_of, unreached = decide_lent(statuses, True, before)
+            lent |= {f"lent:{h}" for h, text in statuses.items() if h in unreached or RUNNING_SUITE in text}
+            for h in unreached:
+                lent.add(f"lent:unreached:{h}")
                 state["fired"].setdefault(f"lent:unreached:{h}", now.isoformat())
             for host, text in said_of:
                 key = f"lent:{host}"

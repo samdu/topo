@@ -2357,6 +2357,15 @@ class WholePass(unittest.TestCase):
             json.dump(state, f)
         self.assertTrue(self.lent_line(True, locked))
 
+    def test_a_locked_lent_mac_said_once_is_silent_after_running_a_suite_its_lock_does_not_stop(self):
+        locked = "flat-boi: " + Lent.LOCKED
+        self.assertTrue(self.lent_line(True, locked))
+        self.assertFalse(self.lent_line(True, locked + "; running a validation's suite now"))
+        self.assertFalse(self.lent_line(True, locked))
+        # Seen unlocked and idle, it is forgotten, and a lock after that is said at once.
+        self.assertFalse(self.lent_line(True, "flat-boi: " + Lent.HELD + "unlocked, its lid open"))
+        self.assertTrue(self.lent_line(True, locked))
+
     def test_a_lent_mac_not_reached_is_said_once_across_an_idle_pass_which_restarts_the_two_passes(self):
         gone = "flat-boi: not reached"
         self.assertFalse(self.lent_line(True, gone))
