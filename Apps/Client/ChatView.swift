@@ -232,7 +232,7 @@ struct ChatView: View {
             .overlay(alignment: .topLeading) { modelSlider }
             .animation(.easeInOut(duration: look.composer.duration), value: modelsOpen)
             // Topo, over all of it, where the look places him: roaming where the turns, the lines
-            // under them and the glass leave him room, on the glass, or at a pin; holding the
+            // over the pane and the glass leave him room, on the glass, or at a pin; holding the
             // first-run question up while it stands, which a thumb on the microphone does not
             // take away, since that is how it is answered.
             .mascotRoams(FirstRun.drawn(mascot.drawn, asks: asking), opacity: FirstRun.opacity(holding: micState.holding, asks: asking, held: look.composer.flank.heldOpacity),
@@ -411,7 +411,12 @@ struct ChatView: View {
         }
     }
 
-    /// A control under the transcript that sends something again: the line stopped on a failure,
+    /// Whether a control that sends something again stands over the pane (`lineButton`).
+    private var lineStands: Bool {
+        harness.hasWaiting || (harness.unfinishedWords != nil && !harness.busy)
+    }
+
+    /// A control over the pane that sends something again: the line stopped on a failure,
     /// or a turn the guest was cut off answering.
     private func lineButton(_ title: String, _ action: @escaping @MainActor () async -> Void) -> some View {
         Button {
@@ -421,6 +426,8 @@ struct ChatView: View {
                 .lineLimit(1)
         }
         .buttonStyle(.bordered)
+        // The turns scroll behind it, and its own fill lets them through.
+        .background(Color(.systemBackground), in: Capsule())
         .font(.footnote)
         .mascotObstacle()
         .padding(.bottom, 8)
@@ -610,7 +617,7 @@ struct ChatView: View {
                                   work: shownWork, liveWork: look.work.shown ? work?.live : nil,
                                   writingWork: look.work.shown ? shownWriting : nil, workOpened: work?.opened,
                                   askStep: look.work.shown ? askStep : nil, rowNonce: row.sent,
-                                  jumps: jumps)
+                                  jumps: jumps, lineStands: lineStands)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
             .overlay {
@@ -1336,7 +1343,7 @@ struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
     /// offer nobody answered is still there when the keyboard goes down.
     var keyboard: Bool
     @ViewBuilder var transcript: Transcript
-    /// What stands under the transcript, or nothing: a turn to send or ask again.
+    /// What stands over the pane, or nothing: a turn to send or ask again.
     @ViewBuilder var line: Line
     /// What stands over the pane while the keyboard is down, or nothing: the memory's offer.
     @ViewBuilder var card: Card
@@ -1352,25 +1359,25 @@ struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
         // is offered and not from what it is laid out at, since a pane that outgrew the column
         // would push the column's own edges out and be measured as room.
         GeometryReader { column in
-            VStack(spacing: 0) {
-                transcript
-                // A stack of its own, so that a line taken away is measured as no height and
-                // not left at its last.
-                VStack(spacing: 0) { line }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineTall = $0 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The composer is a bar under the transcript, and the inset is the whole of its
-            // declaration: the transcript scrolls under it while there is more to scroll, and
-            // at rest the last turn stops above it. What says whether anything is behind the
-            // pane is the presence, and not the modifier.
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
-                    VStack(spacing: 0) { if !keyboard { card } }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardTall = $0 }
-                    pane(ChatColumnRoom.left(of: column.size.height, line: lineTall, card: cardTall))
+            transcript
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The composer is a bar under the transcript, and the inset is the whole of its
+                // declaration: the transcript scrolls under it while there is more to scroll, and
+                // at rest the last turn stops above it. What says whether anything is behind the
+                // pane is the presence, and not the modifier. The line is in the inset with it and not
+                // under the transcript: a scroll view made shorter by a line that comes while the
+                // keyboard is up can lose its room for the keyboard, and the last turn is behind it.
+                .safeAreaInset(edge: .bottom) {
+                    VStack(spacing: 0) {
+                        // A stack of its own, so that a line taken away is measured as no height and
+                        // not left at its last.
+                        VStack(spacing: 0) { line }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineTall = $0 }
+                        VStack(spacing: 0) { if !keyboard { card } }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardTall = $0 }
+                        pane(ChatColumnRoom.left(of: column.size.height, line: lineTall, card: cardTall))
+                    }
                 }
-            }
         }
     }
 }

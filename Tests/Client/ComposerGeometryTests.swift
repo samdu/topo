@@ -513,7 +513,7 @@ final class ComposerGeometryTests: XCTestCase {
     /// and a card over the pane have taken theirs: in a column as short as the smallest screen's above a keyboard, told
     /// the keyboard is down so that the card is drawn, with the
     /// look's most lines at the most the reader takes and a draft longer than all of them, the
-    /// pane with the memory's offer over it, with a line to send again under the transcript, and
+    /// pane with the memory's offer over it, with a line to send again over it, and
     /// with both, stays under the column's top with the line still above the card.
     func testTheRoomIsWhatTheLineAndTheCardLeaveOfTheColumn() throws {
         let words = String(repeating: "and then the bins, the plants on the stairs and the post, ", count: 40)
