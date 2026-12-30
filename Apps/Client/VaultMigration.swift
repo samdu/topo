@@ -37,16 +37,20 @@ enum VaultMigration {
     ///
     /// `commit` is what makes the move real and is called once, after every file has been
     /// verified: it throws, and the move is off, with the home where it was.
+    ///
+    /// `leaving` and `entering` are the folders in iCloud Drive at either end, nil for the app's own.
     static func move(from source: URL, to destination: URL, device: DeviceID, at now: Date,
-                     level: Bool = false, emptying: Bool,
+                     level: Bool = false, leaving: VaultPlace? = nil, entering: VaultPlace? = nil, emptying: Bool,
                      commit: @escaping @Sendable () throws -> Void) async throws -> Outcome {
         try await coordinated(source: source, destination: destination) { source, destination in
-            let transfer = try VaultTransfer.copy(from: source, to: destination, device: device, at: now, level: level)
+            let left = entering.flatMap { VaultTransfer.left($0, keptIn: source) }
+            let transfer = try VaultTransfer.copy(from: source, to: destination, device: device, at: now, level: level, left: left)
+            if let place = entering ?? leaving { try VaultTransfer.keep(transfer, of: place, leaving: entering == nil, under: destination) }
             // The commit. Everything above can be done again; nothing above has changed the
             // source or said where the vault is.
             try commit()
             var outcome = Outcome(transfer: transfer)
-            if emptying { outcome.left = empty(source, of: carried(transfer)) }
+            if emptying { outcome.left = empty(source, of: carried(transfer) + [VaultTransfer.leftName]) }
             return outcome
         }
     }

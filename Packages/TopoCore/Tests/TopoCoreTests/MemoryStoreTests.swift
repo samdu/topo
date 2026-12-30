@@ -335,8 +335,7 @@ import TopoCoreTesting
         #expect(try await store.place() == .phone)
     }
 
-    /// Every device is in the one folder that is said, so nothing but a person's choice says another
-    /// over it, and only the device that said it takes it back.
+    /// One setting for every device: a person's choice on any of them changes it, and nothing else does.
     @Test func thePlaceIsOneSettingThatAPersonChanges() async throws {
         let vault = try #require(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "My vault"]))
         let other = try #require(VaultPlace.iCloudDrive(at: ["com~apple~CloudDocs", "Obsidian", "Memory"]))
@@ -353,6 +352,10 @@ import TopoCoreTesting
         #expect(try await store.setPlace(other, by: pad) == .phone)
         #expect(try await store.setPlace(.phone, by: pad) == .phone)
         #expect(try await store.setPlace(vault, by: phone) == .phone)
+        #expect(try await store.isInTopoByChoice())
+        // A choice said late does not undo one made since it: the pad had seen the vault set.
+        #expect(try await store.setPlace(other, by: pad, chosen: true, over: vault) == .phone)
+        #expect(try await store.setPlace(other, by: pad, chosen: true, over: .phone) == other)
     }
 
     /// A kind of place a later build adds is not taken for no setting by this one.

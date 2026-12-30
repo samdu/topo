@@ -108,18 +108,18 @@ final class VaultDownloadsTests: XCTestCase {
         XCTAssertEqual(report.waiting, [])
     }
 
-    /// What another device wrote over a file that is here comes only when it is asked for, and no pass
-    /// waits for it. The mirror's own folder is a move's to ask for.
-    func testAStaleCopyIsAskedForAndNotWaitedOn() async {
+    /// What another device wrote over a file that is here comes only when it is asked for. No pass waits
+    /// for it, and a move does, the mirror's own folder with it: what it carries stands everywhere.
+    func testAStaleCopyIsAskedForAndOnlyAMoveWaits() async {
         let folder = makeFolder()
         write("# Today", to: "notes/today.md", in: folder)
         write("{}", to: ".topo/mirror.json", in: folder)
         for (baseline, expected) in [(false, ["today.md"]), (true, ["mirror.json", "today.md"])] {
             let asked = Names()
-            let report = await VaultDownloads.warm(folder, baseline: baseline, status: { _ in .downloaded },
-                                                   startDownload: { asked.add($0.lastPathComponent) }, now: { .now }, sleep: { _ in XCTFail("it waited") })
+            let report = await VaultDownloads.warm(folder, timeout: .milliseconds(50), baseline: baseline, status: { _ in .downloaded },
+                                                   startDownload: { asked.add($0.lastPathComponent) }, now: { .now }, sleep: { try? await Task.sleep(for: $0 / 50) })
             XCTAssertEqual(asked.all.sorted(), expected)
-            XCTAssertTrue(report.isEmpty)
+            XCTAssertEqual(report.waiting, baseline ? [".topo/mirror.json", "notes/today.md"] : [])
         }
     }
 

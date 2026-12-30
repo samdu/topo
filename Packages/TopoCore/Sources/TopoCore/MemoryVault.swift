@@ -397,7 +397,7 @@ public enum VaultPlace: Hashable, Sendable {
         }
     }
 
-    var url: String {
+    public var url: String {
         switch self {
         case .phone: "phone:"
         case .iCloudDrive(let path): Self.scheme + path.joined(separator: "/")

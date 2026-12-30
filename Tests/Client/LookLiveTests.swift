@@ -182,8 +182,7 @@ final class LookLiveTests: XCTestCase {
         let refusal = await memory.keepInICloudDrive(picked)
         XCTAssertNil(refusal)
         XCTAssertEqual(memory.home, .iCloudDrive(picked: picked, folder: picked))
-        try await write(#"{"bubble": {"cornerRadius": 21}}"#, to: path, in: database,
-                        at: t0.addingTimeInterval(60))
+        try Data(#"{"bubble": {"cornerRadius": 21}}"#.utf8).write(to: picked.appendingPathComponent(LookDocument.name))
         await memory.sync()
 
         XCTAssertEqual(memory.look.bubble.cornerRadius, 21)

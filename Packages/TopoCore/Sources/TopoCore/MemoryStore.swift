@@ -91,15 +91,23 @@ public struct MemoryStore: Sendable {
         try await database.fetch(VaultPlace.recordID)?.string("url").flatMap(VaultPlace.init(url:))
     }
 
+    /// Whether a person has set the memory to Topo's own storage, which a first launch has not.
+    public func isInTopoByChoice() async throws -> Bool {
+        try await database.fetch(VaultPlace.recordID)?.string("url") == VaultPlace.phoneChosen
+    }
+
     /// Sets where the memory is for every device of the person's, and answers what is set after. It is
     /// one setting for the account: `chosen` is a person's choice on `device` just now, and the one
     /// thing that changes a setting made. Unasked, a device only fills in one nobody has made, which
     /// the storage a device begins on is not. A value this build cannot read is a setting too.
+    ///
+    /// `over` is the setting the person had seen: a choice said late does not undo one made since.
     @discardableResult
-    public func setPlace(_ place: VaultPlace, by device: DeviceID, chosen: Bool = false) async throws -> VaultPlace? {
+    public func setPlace(_ place: VaultPlace, by device: DeviceID, chosen: Bool = false, over seen: VaultPlace? = nil) async throws -> VaultPlace? {
         let url = place == .phone && chosen ? VaultPlace.phoneChosen : place.url
         return try await set(VaultRemote(url: url, branch: device.rawValue), at: VaultPlace.recordID) { found in
             guard let said = found.string("url"), said != url else { return found.string("url") != nil }
+            if chosen, let seen, let other = VaultPlace(url: said), other != seen, other != place { return true }
             return !chosen && (said != VaultPlace.phone.url || place == .phone)
         }.string("url").flatMap(VaultPlace.init(url:))
     }

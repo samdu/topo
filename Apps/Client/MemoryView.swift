@@ -38,7 +38,7 @@ struct MemoryView: View {
                 Section {
                     Button(memory.elsewhere == nil ? "Keep memory in iCloud Drive…" : "Choose the folder…") { picking = true }
                         .disabled(memory.isMoving)
-                    if memory.home.folder != nil || isLost {
+                    if memory.home.folder != nil || isLost || memory.elsewhere != nil {
                         Button(isLost ? "Go on without the folder" : "Keep memory in Topo") {
                             confirmingComeHome = true
                         }

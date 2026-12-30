@@ -353,14 +353,15 @@ final class VaultMigrationTests: XCTestCase {
         }
         XCTAssertEqual(held.wait(timeout: .now() + 10), .success)
 
-        let move = Task { await memory.keepInICloudDrive(device.obsidianVault) }
+        let move = Task { [phone, t0] in
+            try await VaultMigration.move(from: device.local, to: device.obsidianVault, device: phone, at: t0, emptying: true) {}
+        }
         // While the write is held the copy cannot have run: nothing of it is in the destination.
         for _ in 0..<200 { await Task.yield() }
         XCTAssertNil(text("Groceries.md", in: device.obsidianVault))
         release.signal()
 
-        let refusal = await move.value
-        XCTAssertNil(refusal)
+        _ = try await move.value
         // What the editor wrote is what was carried, whole.
         XCTAssertEqual(text("Groceries.md", in: device.obsidianVault), "eggs, milk")
     }
@@ -489,15 +490,17 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertNil(pad.offer)
         XCTAssertNil(pad.elsewhere)
         XCTAssertNil(contents(of: other.local))
-        XCTAssertEqual(contents(of: device.obsidianVault), [".topo/mirror.json", "Groceries.md", "Old.md", "Pad.md"])
+        XCTAssertEqual(contents(of: device.obsidianVault), [".topo/carried.json", ".topo/mirror.json", "Groceries.md", "Old.md", "Pad.md"])
         XCTAssertEqual(text("Groceries.md", in: device.obsidianVault), "eggs, milk")
 
         // Taken back to Topo's own storage on the pad, it is for the phone too, with what the folder held.
         let back = await pad.keepOnThisPhone()
         XCTAssertNil(back)
-        XCTAssertEqual(contents(of: device.obsidianVault), [".topo/mirror.json", "Groceries.md", "Old.md", "Pad.md"])
+        XCTAssertEqual(contents(of: device.obsidianVault), [".topo/carried.json", ".topo/mirror.json", "Groceries.md", "Old.md", "Pad.md"])
         let said = try await MemoryStore(database: database).place()
         XCTAssertEqual(said, .phone)
+        // Written in the folder after the pad took its copy, and before the phone has heard.
+        put("late", at: "Late.md", in: device.obsidianVault)
         clock.now += 61
         await phone.sync()
         try await eventually("the phone to follow") { phone.home == .local && phone.lastSync == clock.now && !phone.isMoving }
@@ -506,6 +509,66 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertNil(text("Gone.md", in: device.local))
         XCTAssertFalse((contents(of: device.local) ?? []).contains { $0.contains("Conflicted copy") })
         XCTAssertNil(phone.elsewhere)
+        XCTAssertEqual(text("Late.md", in: device.local), "late")
+        try await eventually("the phone's to reach the store") { phone.lastReport?.pushed.map(\.string) == ["Late.md"] }
+    }
+
+    /// Back in Topo's own storage, what is changed and deleted there stands when the same folder is
+    /// chosen again: what the folder last held is what each is weighed by.
+    func testTheSameFolderChosenAgainTakesWhatWasDoneSince() async throws {
+        let device = makeDevice()
+        let database = InMemoryRecordDatabase()
+        for name in ["Groceries.md", "Gone.md"] { try await write("eggs", to: VaultPath(name)!, in: database, as: hub, at: t0) }
+        let memory = memory(database, on: device)
+        await memory.sync()
+        _ = await memory.keepInICloudDrive(device.obsidianVault)
+        put("eggs, milk", at: "Groceries.md", in: device.obsidianVault)
+        let back = await memory.keepOnThisPhone()
+        XCTAssertNil(back)
+        put("eggs, milk, tea", at: "Groceries.md", in: device.local)
+        try FileManager.default.removeItem(at: device.local.appendingPathComponent("Gone.md"))
+        let again = await memory.keepInICloudDrive(device.obsidianVault)
+        XCTAssertNil(again)
+        XCTAssertEqual(contents(of: device.obsidianVault), [".topo/carried.json", ".topo/mirror.json", "Groceries.md"])
+        XCTAssertEqual(text("Groceries.md", in: device.obsidianVault), "eggs, milk, tea")
+        XCTAssertNil(contents(of: device.local))
+    }
+
+    /// A sign-out while a move still waits for the turn in flight ends both, and the choice goes with it:
+    /// the next sign-in says nothing for the other devices to follow.
+    func testASignOutAsTheWayBackBeginsNeitherSticksNorChooses() async throws {
+        let device = makeDevice()
+        let database = InMemoryRecordDatabase()
+        try await write("eggs", to: groceries, in: database, as: hub, at: t0)
+        let bookmarks = InMemoryBookmarkStore()
+        let memory = memory(database, on: device, bookmarks: bookmarks)
+        await memory.sync()
+        _ = await memory.keepInICloudDrive(device.obsidianVault)
+        let set = try await MemoryStore(database: database).place()
+        let turn = Turn()
+        memory.writer = turn
+        let back = Task { await memory.keepOnThisPhone() }
+        try await eventually("the move to wait for the turn") { turn.waiting }
+        memory.forget()
+        turn.end()
+        _ = await back.value
+        try await eventually("the sign-out to finish") { try bookmarks.load() == nil && !FileManager.default.fileExists(atPath: device.local.path) }
+        XCTAssertFalse(memory.isMoving)
+        memory.signedIn()
+        await memory.sync()
+        let said = try await MemoryStore(database: database).place()
+        XCTAssertNotNil(set)
+        XCTAssertEqual(said, set)
+        XCTAssertEqual(memory.elsewhere, set)
+    }
+
+    /// A turn in flight that a move waits for.
+    private final class Turn: VaultWriter {
+        private var move: CheckedContinuation<Void, Never>?
+        var waiting: Bool { move != nil }
+        func pause() async { await withCheckedContinuation { move = $0 } }
+        func resume() {}
+        func end() { move?.resume(); move = nil }
     }
 
     /// The way back is not said while the store lacks what the folder held: the others would fill from it.
@@ -559,12 +622,16 @@ final class VaultMigrationTests: XCTestCase {
         await phone.sync()
         try await eventually("the phone to hear") { phone.elsewhere != nil }
         let made = try XCTUnwrap(pad.home.folder)
-        // The folder it is in now stays as it is, and nothing of it is carried over.
+        // The pad deletes one it brought, and the phone goes on writing in the folder before.
+        try FileManager.default.removeItem(at: made.appendingPathComponent("Phone.md"))
+        put("later", at: "Later.md", in: device.obsidianVault)
         let joined = await phone.keepInICloudDrive(device.iCloudDriveRoot)
         XCTAssertNil(joined)
         XCTAssertEqual(phone.home.folder, made)
         XCTAssertNil(phone.elsewhere)
-        XCTAssertEqual(text("Phone.md", in: device.obsidianVault), "the phone's")
+        XCTAssertEqual(text("Later.md", in: made), "later")
+        XCTAssertNil(text("Phone.md", in: made), "a note deleted in the new folder came back")
+        XCTAssertEqual(text("Phone.md", in: device.obsidianVault), "the phone's", "the folder before is left whole")
     }
 
     /// A folder iCloud has not brought whole says nothing of what it holds, and nothing goes into it.
@@ -706,9 +773,9 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertNil(refused)
         let moved = try await store.place()
         XCTAssertEqual(moved, .iCloudDrive(["iCloud~md~obsidian", "Documents", "Memory"]))
-        // By the move itself and not by a pass after it.
+        // By the move itself, after the pass it begins with and before the one it ends with.
         let said = await database.said
-        XCTAssertEqual(said, [before])
+        XCTAssertEqual(said, [before + 1])
     }
 
     /// A second device made primary keeps its memory on itself, and the Mac stays in the first's folder.

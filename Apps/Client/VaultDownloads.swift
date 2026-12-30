@@ -17,7 +17,7 @@ import Foundation
 /// a note just written on this phone, before iCloud has taken it up — and asking for one throws;
 /// `.downloaded` is a local copy that is merely out of date, which reads as text either way and
 /// which the next pass sees the newer of. Waiting on any of those is a wait that answers nothing
-/// about a file that is perfectly readable. A stale copy is asked for and not waited on: what another
+/// about a file that is perfectly readable. A stale copy is asked for, and only a move waits on it: what another
 /// device wrote comes here no other way, and a pass soon after reads it.
 enum VaultDownloads {
     /// How long the files a pass asked for are waited for. A bound, because the wait is a pass of
@@ -88,10 +88,12 @@ enum VaultDownloads {
                      now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
                      sleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) async -> Report {
         var report = Report()
-        for stale in pending(in: folder, baseline: baseline, as: .downloaded, status: status) {
-            try? startDownload(folder.appending(path: stale))
-        }
         report.asked = pending(in: folder, baseline: baseline, status: status)
+        let stale = pending(in: folder, baseline: baseline, as: .downloaded, status: status)
+        // A move carries what is here, and one out of date would stand for the newer everywhere.
+        if baseline { report.asked = (report.asked + stale).sorted() } else {
+            for stale in stale { try? startDownload(folder.appending(path: stale)) }
+        }
         guard !report.asked.isEmpty else { return report }
         var outstanding: [String: URL] = [:]
         for relative in report.asked {
@@ -108,7 +110,10 @@ enum VaultDownloads {
             // Anything but `.notDownloaded` is bytes the scan can read: `.current`, and
             // `.downloaded`, which is here with a newer copy known elsewhere. Waiting on
             // `.current` alone spends the whole bound on a file that has already landed.
-            for (relative, url) in outstanding where status(url) != .notDownloaded {
+            // A move waits for it, as it does for a file that began out of date.
+            for (relative, url) in outstanding {
+                let now = status(url)
+                guard now != .notDownloaded, !(baseline && now == .downloaded) else { continue }
                 report.arrived.append(relative)
                 outstanding[relative] = nil
             }

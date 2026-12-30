@@ -103,6 +103,10 @@ public enum VaultTransfer {
         public var skipped: [String] = []
         /// Whether `.topo/mirror.json` was carried. False when the source had none.
         public var baseline = false
+        /// Files the source has deleted since the two were level, taken out of the destination.
+        public var removed: [String] = []
+        /// What every file of the source said, by digest.
+        public var digests: [String: String] = [:]
     }
 
     /// Why a transfer stopped. Each one leaves the destination holding whatever had already been
@@ -137,12 +141,44 @@ public enum VaultTransfer {
 
     /// The baseline, which is carried and is not a vault path.
     public static let baselineName = ".topo/mirror.json"
+    /// What was carried into a shared folder as it was made, and what one held as this device left it:
+    /// the first in the folder, the second in the app's own. Neither is a sync's.
+    public static let carriedName = ".topo/carried.json"
+    public static let leftName = ".topo/left.json"
+
+    private struct Kept: Codable {
+        var place: String
+        var files: [String: String]
+        init(place: String, files: [String: String]) { (self.place, self.files) = (place, files) }
+        init?(json: Data) {
+            guard let kept = try? JSONDecoder().decode(Kept.self, from: json) else { return nil }
+            self = kept
+        }
+    }
+
+    /// Keeps what a copy carried in the folder it went into, once, and what was left in the app's own.
+    public static func keep(_ outcome: Outcome, of place: VaultPlace, leaving: Bool, under root: URL) throws {
+        let name = leaving ? leftName : carriedName
+        if !leaving, try standing(name, under: root) != nil { return }
+        try self.place(JSONEncoder().encode(Kept(place: place.url, files: outcome.digests)), at: name, under: root)
+    }
+
+    /// What `place` held as this device last left it, kept in the app's own folder; nil for another.
+    public static func left(_ place: VaultPlace, keptIn root: URL) -> [String: String]? {
+        FileManager.default.contents(atPath: url(of: leftName, under: root).path(percentEncoded: false))
+            .flatMap(Kept.init(json:)).flatMap { $0.place == place.url ? $0.files : nil }
+    }
 
     /// Copies every file of the vault from `source` into `destination` and reads each one back.
     /// Throws at the first file that cannot be read, written or verified.
-    /// `level` is the source having just been synced with the store in full.
+    ///
+    /// What each file is weighed by is what the two last had in common: `left`, what the destination
+    /// held as this device last left it, or else the destination's own baseline. `level` is the source
+    /// being the newer of the two wherever the destination still says that: just synced with the store
+    /// in full, or the folder being left. The baseline is written last, so a copy cut short leaves no
+    /// word that the files it had not come to were ever there.
     public static func copy(from source: URL, to destination: URL, device: DeviceID,
-                            at now: Date, level: Bool = false) throws -> Outcome {
+                            at now: Date, level: Bool = false, left: [String: String]? = nil) throws -> Outcome {
         var outcome = Outcome()
         let disk = FileManager.default
         try disk.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -152,7 +188,11 @@ public enum VaultTransfer {
         var taken = Set(vaultPaths(in: destination))
 
         // What the destination and the store last had in common, by path, where it is a memory already.
-        let joined = try standing(baselineName, under: destination).map(VaultMirror.digests(inBaseline:))
+        let its = try standing(baselineName, under: destination).map(VaultMirror.digests(inBaseline:))
+        let joined = left ?? its
+        // What was carried in as the folder was made is known to it too, whatever it says now.
+        let carried = try left == nil ? standing(carriedName, under: destination).flatMap(Kept.init(json:))?.files : nil
+        var baseline: Data?
 
         let found = entries(in: source)
         outcome.skipped = found.skipped
@@ -168,13 +208,12 @@ public enum VaultTransfer {
                 throw Failure.unreadable(relative)
             }
             if let collision = obstruction(to: relative, under: destination) { throw collision }
-            if relative == baselineName, joined != nil, !level {
+            if relative == baselineName, its != nil, !level {
                 outcome.known.append(relative)
                 continue
             }
             if relative == baselineName {
-                try place(data, at: baselineName, under: destination)
-                outcome.baseline = true
+                baseline = data
                 continue
             }
             if ThingAgent.isKept(relative) {
@@ -194,11 +233,13 @@ public enum VaultTransfer {
             }
             var landing = path
             let there = try standing(relative, under: destination)
-            if there != data, let shown = joined?[relative], shown == digest(data) {
+            let own = digest(data)
+            outcome.digests[relative] = own
+            if there != data, joined?[relative] == own || carried?[relative] == own {
                 outcome.known.append(relative)
                 continue
             }
-            if let there, !(level && joined?[relative] == digest(there)) || there == data {
+            if let there, there == data || !(level && joined?[relative] == digest(there)) {
                 if there == data {
                     outcome.identical.append(relative)
                     continue
@@ -215,6 +256,18 @@ public enum VaultTransfer {
             taken.insert(landing)
             try place(data, at: landing.string, under: destination)
             if landing == path { outcome.copied.append(relative) }
+        }
+        if level {
+            let kept = Set(found.files + found.skipped)
+            for (relative, shown) in (joined ?? [:]).sorted(by: { $0.key < $1.key }) where !kept.contains(relative) && VaultPath(relative) != nil {
+                guard let there = try standing(relative, under: destination), digest(there) == shown else { continue }
+                do { try disk.removeItem(at: url(of: relative, under: destination)) } catch { throw Failure.unwritable(relative) }
+                outcome.removed.append(relative)
+            }
+        }
+        if let baseline {
+            try place(baseline, at: baselineName, under: destination)
+            outcome.baseline = true
         }
         outcome.skipped.sort()
         outcome.known.sort()
