@@ -223,4 +223,80 @@ import TopoCoreTesting
         await #expect(throws: TurnRunnerError.self) { try await runner.answerPending(model: .sonnet) }
         #expect(brain.requests.count == TurnRunner.failuresBeforeStandingDown + 1)
     }
+
+    // MARK: What starts no mind
+
+    /// A login found gone while the turn looks at the lease abandons it. Mutant: the claim made
+    /// under a mark taken after that, whose heartbeats then lock every other device out.
+    @Test func aTurnWhoseLoginEndsBeforeItsClaimClaimsNothing() async throws {
+        let store = InMemoryRecordDatabase(), clock = Elapsed()
+        let feed = FeedBehind(store)
+        let brain = ScriptedBrain(.success("never"))
+        let (runner, lease) = try await makeRunner(database: feed, device: Self.phone.rawValue, brain: brain, probe: HolderProbe(), clock: clock)
+        feed.beforeFetch = {
+            feed.beforeFetch = nil
+            await lease.abandon()
+        }
+        await #expect(throws: TurnRunnerError.self) { try await runner.run("bins?", model: .sonnet, nonce: "n1", known: []) }
+        #expect(!(await lease.isPrimary()))
+        #expect(await Self.lease(store) == nil)
+        #expect(brain.requests.isEmpty)
+    }
+
+    /// The hub's inbox writes a person's turn, and a Mac that slept before answering it leaves it
+    /// at the log's head. Mutant: a phone starting the mind for it.
+    @Test func theInboxsWordsStartNoMindAndAPersonsAfterThemDo() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: nil)
+        let log = TurnLog(database: db)
+        let mac = try await log.writer(for: Self.macA)
+        _ = try await mac.append(.person, Inbox.heading + "\n\na parcel came", continuing: try await log.read())
+        let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("here")), probe: HolderProbe(), clock: clock)
+        for _ in 0..<5 {
+            clock.advance(60)
+            #expect(try await runner.answerPending(model: .sonnet) == nil)
+        }
+        #expect(await Self.lease(db) == nil)
+        _ = try await log.writer(for: Self.watch).append(.person, "bins?", continuing: try await log.read())
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        clock.advance(ClaimOrder.step)
+        #expect(try await runner.answerPending(model: .sonnet)?.text == "here")
+    }
+
+    /// Displaced as its reply was ready, a phone holds the reply as owed though the Mac has written
+    /// it. Mutant: the Mac's lapsed lease claimed, with nobody having sent, to find that out.
+    @Test func anOwedReplyAnotherDeviceWroteIsOwedNoMoreAndClaimsNothing() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: nil)
+        let brain = ScriptedBrain()
+        brain.owes = OwedReply(parents: [TurnRef(device: Self.phone, sequence: 1)], nonce: "r1", text: "hi")
+        let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: brain, probe: HolderProbe(), clock: clock)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(brain.owes == nil)
+        #expect(await Self.lease(db) == nil)
+    }
+
+    /// The app leaves the front inside the Mac's place: this device answers now.
+    @Test func aHurriedPassWaitsForNobody() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: Self.phone)
+        let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("here")), probe: HolderProbe(), clock: clock)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        await runner.hurry()
+        #expect(try await runner.answerPending(model: .sonnet)?.text == "here")
+    }
+
+    /// The hub's loop sleeps until its place. Mutant: the place left standing once the turn was
+    /// answered elsewhere, which would have the loop ask without a pause.
+    @Test func aSecondMacsPlaceIsSaidAndGoesOnceNothingWaits() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: Self.phone)
+        let (runner, _) = try await makeRunner(database: db, device: Self.macB.rawValue, brain: ScriptedBrain(), probe: HolderProbe(), clock: clock)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(await runner.claimsIn == ClaimOrder.macStep)
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: Self.macA).append(.assistant, "tonight", continuing: try await log.read())
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(await runner.claimsIn == nil)
+    }
 }

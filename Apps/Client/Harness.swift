@@ -335,6 +335,8 @@ final class Harness {
     /// The hub's lease this device last wrote a limb's turn under (`nudgeHub`), which a heads-up
     /// goes to. Cleared by a sign-out, a demotion, and any turn that does not find a hub holding it.
     private var hubLease: Lease?
+    /// The timer of a turn left for a Mac to start the mind for (`answerIfNobodyDoes`).
+    private var handOff: Task<Void, Never>?
     /// A limb's turns this device wrote for a hub to answer, by ref, with each turn's mark, until a
     /// read finds their reply: the reply's arrival is a mark of its own (`turn.limb.reply.shown`).
     private var limbTurns: [TurnRef: String] = [:]
@@ -675,7 +677,13 @@ final class Harness {
     /// its lease no longer, so it lapses within one duration and another device can answer. Dropping
     /// the lease alone leaves its heartbeats running, and every other device defers to a lease that
     /// is renewed.
+    ///
+    /// The passes under way and a turn's wait for a Mac go with it; a send still in flight claims
+    /// nothing after it (`TurnRunner.run`).
     func letLeaseGo() async {
+        handOff?.cancel()
+        handOff = nil
+        passes.forEach { $0.cancel() }
         await lease?.abandon()
     }
 
@@ -694,6 +702,8 @@ final class Harness {
         reads += 1
         inFlight?.cancel()
         inFlight = nil
+        handOff?.cancel()
+        handOff = nil
         carrying.forEach { $0.cancel() }
         carrying = []
         attempting = nil
@@ -1573,12 +1583,19 @@ final class Harness {
         switch outcome {
         case .held(let held): lease = held
         case .unreachable(let held): lease = held
-        // Nobody runs the mind: the Mac that last did is told a turn waits for it to start.
-        case .vacant(let last?): lease = last
-        case .vacant(nil), .primary, .contended:
+        // Nobody runs the mind: the Mac that last did is told a turn waits for it to start,
+        // though another device ran it since.
+        case .vacant(let last):
+            guard let mac = last.flatMap({ HolderProbe.isHub($0.holder) ? $0 : nil }) ?? LastHub.read(defaults) else {
+                hubLease = nil
+                return
+            }
+            lease = mac
+        case .primary, .contended:
             hubLease = nil
             return
         }
+        LastHub.keep(lease, defaults)
         guard lease.answers, lease.endpoint != nil else {
             hubLease = nil
             return
@@ -2131,12 +2148,31 @@ final class Harness {
         let waiting = Task { [weak self] in
             guard (try? await pause(.seconds(ClaimOrder.step + 0.1))) != nil else { return }
             guard let self, self.login == login, !Task.isCancelled else { return }
+            self.handOff = nil
             if self.answeringLoop { await self.wake() } else { await self.answerPending() }
         }
-        carrying.insert(waiting)
-        Task { [weak self] in
-            await waiting.value
-            self?.carrying.remove(waiting)
+        handOff?.cancel()
+        handOff = waiting
+    }
+
+    static let leavingPasses = 3
+
+    /// The app is leaving the front while a turn waits for a Mac to start the mind: the wait would
+    /// be suspended with the app, so this device answers now if no Mac has. Nil when nothing waits;
+    /// otherwise the pass, which the way out holds the guest up for until it has the turn
+    /// (`GuestLifecycle.handingOff`).
+    func answerBeforeLeaving() -> Task<Void, Never>? {
+        guard let handOff, let runner else { return nil }
+        handOff.cancel()
+        self.handOff = nil
+        let login = self.login, pause = self.pause
+        return Task {
+            // The zone's feed can be a moment behind the save, and a pass then finds nothing.
+            for _ in 0..<Self.leavingPasses {
+                await runner.hurry()
+                await answerPending()
+                guard self.login == login, turns.last?.role == .person, (try? await pause(.seconds(1))) != nil else { return }
+            }
         }
     }
 
@@ -2488,3 +2524,21 @@ protocol HubHeadsUp: AnyObject, Sendable {
     func cancel()
 }
 #endif
+
+/// The last Mac's lease this device was told of, kept across launches: where a turn is said to be
+/// waiting when nobody runs the mind and another device ran it last. An address that has changed
+/// since costs a nudge that does not arrive.
+enum LastHub {
+    static let key = "topo.harness.lastHub"
+
+    static func keep(_ lease: Lease, _ defaults: UserDefaults) {
+        guard HolderProbe.isHub(lease.holder), lease.answers, let endpoint = lease.endpoint else { return }
+        defaults.set(["holder": lease.holder.rawValue, "endpoint": endpoint, "epoch": lease.epoch], forKey: key)
+    }
+
+    static func read(_ defaults: UserDefaults) -> Lease? {
+        guard let kept = defaults.dictionary(forKey: key), let holder = kept["holder"] as? String,
+              let endpoint = kept["endpoint"] as? String, let epoch = kept["epoch"] as? Int64 else { return nil }
+        return Lease(holder: DeviceID(holder), endpoint: endpoint, epoch: epoch, expiresAt: .distantPast, answers: true)
+    }
+}
