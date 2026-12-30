@@ -164,7 +164,7 @@ import TopoCoreTesting
                                   now: clock.now, monotonic: clock.uptime, sleep: HubLeaseTests.parked)
         guard case .primary = try await before.takeOver() else { Issue.record("the last launch's claim"); return }
         let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("here")),
-                                               probe: HolderProbe(), clock: clock, standing: .mine)
+                                               probe: HolderProbe(for: Self.phone), clock: clock, standing: .mine)
         #expect(try await runner.run("bins?", model: .sonnet, nonce: "n1", known: known).assistant.text == "here")
     }
 
@@ -176,7 +176,7 @@ import TopoCoreTesting
                                   now: clock.now, monotonic: clock.uptime, sleep: HubLeaseTests.parked)
         guard case .primary = try await before.takeOver() else { Issue.record("the last launch's claim"); return }
         let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("here")),
-                                               probe: HolderProbe(), clock: clock)
+                                               probe: HolderProbe(for: Self.phone), clock: clock)
         #expect(try await runner.run("bins?", model: .sonnet, nonce: "n1").assistant.text == "here")
     }
 

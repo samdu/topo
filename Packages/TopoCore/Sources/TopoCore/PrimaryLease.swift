@@ -304,6 +304,9 @@ public actor PrimaryLease {
         return try answer.get()
     }
 
+    /// Whether the next `look()` gives again what an earlier one found, and asks nothing.
+    public var hasKeptLook: Bool { keptLook() != nil }
+
     private func keptLook() -> Result<Lease?, any Error>? {
         guard let looked, monotonic() - looked.at < timing.heartbeat else { return nil }
         return looked.answer
@@ -423,9 +426,7 @@ public actor PrimaryLease {
                 continue
             }
 
-            // This device's own lease, held by an instance before this one (the app relaunched inside
-            // it), is nobody else answering: it is claimed on, and the probe is not asked.
-            let alive = lease.holder == device ? false : await probe.confirms(lease)
+            let alive = await probe.confirms(lease)
             guard generation == began else { return .contended }
             if alive {
                 forget()

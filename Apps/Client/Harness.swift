@@ -2338,7 +2338,7 @@ final class Harness {
     /// look a launch makes before it has a runner and the runner it then makes share it.
     private func leaseOfThisDevice() -> PrimaryLease {
         if let lease { return lease }
-        let lease = PrimaryLease(database: database, device: device, endpoint: nil, answers: true, probe: HolderProbe(),
+        let lease = PrimaryLease(database: database, device: device, endpoint: nil, answers: true, probe: HolderProbe(for: device),
                                  sleep: leaseSleep)
         self.lease = lease
         return lease
