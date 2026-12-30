@@ -78,10 +78,10 @@ final class ReplyLayoutTests: XCTestCase {
 
         let writing = Turn(ref: TurnRef(device: DeviceID("writing"), sequence: 0), parents: [], role: .assistant,
                            text: text, at: Date(), nonce: TranscriptView.writingNonce)
-        let ended = TranscriptView(turns: [person, writing], work: ["n1": steps], liveWork: nil, writingWork: "n1").laid
+        let ended = TranscriptView(turns: [person], writing: writing, work: ["n1": steps], liveWork: nil, writingWork: "n1").laid
         XCTAssertEqual(ended.nonces[writing.ref], "n1")
         XCTAssertEqual(ended.layouts["n1"]?.cut, true)
-        XCTAssertNil(TranscriptView(turns: [person, writing], work: ["n1": steps]).laid.layouts["n1"],
+        XCTAssertNil(TranscriptView(turns: [person], writing: writing, work: ["n1": steps]).laid.layouts["n1"],
                      "with no turn named, the written reply is drawn whole")
     }
 
