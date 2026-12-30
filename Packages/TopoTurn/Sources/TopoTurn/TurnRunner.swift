@@ -229,7 +229,7 @@ public actor TurnRunner {
             standing = .elsewhere
             let holder = try? await lease.look()
             try Task.checkCancellation()
-            if let holder { throw TurnRunnerError.notPrimary(.held(holder)) }
+            if let holder { throw TurnRunnerError.notPrimary(.held(by: holder)) }
             throw TurnRunnerError.notPrimary(.vacant(await lease.lastRead))
         }
         // With no read of the log to go on, the turn is asked once it is saved, as a turn in the
