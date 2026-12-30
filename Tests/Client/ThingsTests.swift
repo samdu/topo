@@ -892,7 +892,7 @@ final class ThingsTests: XCTestCase {
             }
             return read
         }
-        let held: Set = ["Mute", "Model", "Settings"]
+        let held: Set = ["Mute replies", "Model", "Settings"]
         var read = try await titles(until: held)
         XCTAssertEqual(read, held)
         XCTAssertEqual(told, true)
