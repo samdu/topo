@@ -139,6 +139,35 @@ import TopoCoreTesting
         #expect(next.assistant.text == "at once")
     }
 
+    /// Mutant: the Mac's place kept while this phone is the one answering, which would hold up
+    /// every turn of a running mind.
+    @Test func aPhoneThatHoldsTheLeaseAnswersAtOnceAndHearsAhead() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: nil)
+        let known = try await TurnLog(database: db).read().ordered
+        let brain = ScriptedBrain(.success("at once"))
+        brain.hears = true
+        let (runner, lease) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: brain, probe: HolderProbe(),
+                                                   clock: clock, standing: .mine)
+        guard case .primary = try await lease.takeOver() else { Issue.record("the phone's claim"); return }
+        #expect(try await runner.run("bins?", model: .sonnet, nonce: "n1", known: known).assistant.text == "at once")
+        #expect(brain.heard.count == 1)
+    }
+
+    /// The app relaunched inside its own lease: the mind was here a moment ago, so the turn is not
+    /// left to a Mac, which would defer to that lease.
+    @Test func aRelaunchInsideItsOwnLeaseIsNotVacant() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: nil)
+        let known = try await TurnLog(database: db).read().ordered
+        let before = PrimaryLease(database: db, device: Self.phone, endpoint: nil, answers: true, probe: HolderProbe(),
+                                  now: clock.now, monotonic: clock.uptime, sleep: HubLeaseTests.parked)
+        guard case .primary = try await before.takeOver() else { Issue.record("the last launch's claim"); return }
+        let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("here")),
+                                               probe: HolderProbe(), clock: clock, standing: .mine)
+        #expect(try await runner.run("bins?", model: .sonnet, nonce: "n1", known: known).assistant.text == "here")
+    }
+
     @Test func aMacThatClaimsInItsPlaceIsLeftToAnswer() async throws {
         let db = InMemoryRecordDatabase(), clock = Elapsed()
         try await Self.log(db, repliedBy: Self.macA, sentBy: Self.phone)

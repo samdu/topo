@@ -492,14 +492,15 @@ public actor TurnRunner {
     private func vacant(_ nonce: String) async -> Bool {
         guard order.ran.isEmpty || order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0,
               !away, !(await lease.isPrimary()), !(await brain.began(nonce: nonce)) else { return false }
-        guard let holder = try? await lease.look() else { return false }
-        return holder == nil
+        guard let holder = try? await lease.look(), holder == nil else { return false }
+        return !(await lease.lastReadIsOwn)
     }
 
     /// Whether a pass may claim the lease, which this device does not hold, for the person's turns
     /// waiting in `seen`: not before its place in the order (`ClaimOrder`), counted from when it
-    /// first found them waiting, nor while it stands down. Nothing else is a reason to claim, so a
-    /// pass with no such turn never asks.
+    /// first found them waiting, nor while it stands down. Nothing else is a reason to claim: a pass
+    /// with nothing waiting has returned before it asks this. One told of a turn just saved that
+    /// the feed does not show yet may.
     private func mayClaim(for seen: Transcript, skipping unresolved: Set<TurnRef>) -> Bool {
         order.note(seen.ordered)
         claimsIn = nil
@@ -507,7 +508,10 @@ public actor TurnRunner {
         let turns = seen.heads.compactMap { seen[$0] }.filter { $0.role == .person && !unresolved.contains($0.ref) }
         guard let newest = turns.max(by: { $0.at < $1.at }) else { return true }
         let heads = Set(turns.map(\.ref)), at = now()
-        if waiting?.heads != heads { waiting = (heads, leftAt ?? at) }
+        if waiting?.heads != heads {
+            let left = newest.ref.device == writer.device ? leftAt : nil
+            waiting = (heads, left ?? at)
+        }
         leftAt = nil
         guard at >= standsDownUntil else {
             claimsIn = standsDownUntil - at
@@ -582,6 +586,7 @@ public actor TurnRunner {
             if waitedForMacs { macsSkippedUntil = now() + Self.macsSkipped }
         case .held(let by), .unreachable(let by):
             standing = .elsewhere
+            leftAt = nil
             if HolderProbe.isHub(by.holder) { macsSkippedUntil = -.infinity }
         case .vacant, .contended: break
         }

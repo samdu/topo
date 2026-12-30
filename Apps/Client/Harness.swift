@@ -2063,8 +2063,12 @@ final class Harness {
             // The guest is warmed as the chat runs, so it is up by the time the words are; this
             // waits for nothing.
             if let guest { Task { await guest.warm() } }
+            var next = interval
             if await passHasWork(by: justRead) {
                 await answerPending()
+                // A turn waiting on this device's place in the order is answered then, not at the
+                // interval.
+                if let claims = await runner?.claimsIn { next = min(interval, .seconds(max(claims, 0.05))) }
             } else {
                 // The log read whole with nothing to answer, which is all a pass that ran would
                 // have found: a pass's failure is no longer true.
@@ -2076,10 +2080,6 @@ final class Harness {
                 await refreshUnfinished()
             }
             served.forEach { $0.resume() }
-            if woken { continue }
-            // A turn waiting on this device's place in the order is answered then, not at the interval.
-            var next = interval
-            if let claims = await runner?.claimsIn { next = min(interval, .seconds(max(claims, 0.05))) }
             if woken { continue }
             let pausing = Task { [pause, next] in try await pause(next) }
             sleeping = pausing

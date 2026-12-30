@@ -220,6 +220,9 @@ public actor PrimaryLease {
     private var looked: (at: TimeInterval, answer: Result<Lease?, any Error>)?
     /// The lease as the record had it at the last `look()` that read it, lapsed or not.
     public private(set) var lastRead: Lease?
+    /// The record as last looked at is this device's own lease, unexpired: one an earlier launch
+    /// of the app held, which this one may claim on.
+    public var lastReadIsOwn: Bool { lastRead.map { $0.holder == device && !$0.isExpired(at: now()) } ?? false }
 
     /// - Parameters:
     ///   - now: the wall clock the record's expiry is written and read in;
