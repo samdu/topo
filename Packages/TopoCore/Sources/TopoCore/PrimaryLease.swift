@@ -519,7 +519,7 @@ public actor PrimaryLease {
 
     /// Stops counting this device primary and stops its heartbeats, without touching the
     /// record, which lapses on its own within one duration. For a claim whose owner cannot
-    /// keep it (a takeover whose role records failed to land): the alternative is a lease
+    /// keep it (a login that ended): the alternative is a lease
     /// renewed forever by nobody, which answers no turns and blocks every other device.
     /// It does not wait for the operations called before it, under way or waiting their turn:
     /// each writes nothing more, and what one already sent holds nothing here when it is

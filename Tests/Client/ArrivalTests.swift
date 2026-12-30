@@ -19,9 +19,9 @@ final class ArrivalTests: XCTestCase {
         guard case .primary = try await lease.acquire() else { return XCTFail("claim") }
     }
 
-    private func register(_ database: InMemoryRecordDatabase, _ id: DeviceID, _ kind: Device.Kind) async throws {
+    private func register(_ database: InMemoryRecordDatabase, _ id: DeviceID, _ kind: Device.Kind, seen: Date = Date()) async throws {
         _ = try await DeviceDirectory(database: database).register(Device(
-            id: id, name: "x", kind: kind, publicKey: "", registeredAt: Date(), seenAt: Date()))
+            id: id, name: "x", kind: kind, publicKey: "", registeredAt: seen, seenAt: seen))
     }
 
     private func others(_ database: any RecordDatabase) async -> Bool? {
@@ -34,6 +34,8 @@ final class ArrivalTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         try await register(db, me, .phone)
         try await register(db, DeviceID("tv-1"), .tv)
+        // One put in a drawer long ago does not count.
+        try await register(db, DeviceID("ios-old"), .phone, seen: Date(timeIntervalSinceNow: -40 * 24 * 3600))
         try await lease(db, holder: me)
         let alone = await others(db)
         XCTAssertEqual(alone, false)

@@ -2410,7 +2410,7 @@ final class HarnessIntegrationTests: XCTestCase {
     /// defers to for as long as the app is open.
     func testEveryEndOfALoginLetsTheLeaseGo() async throws {
         let ends: [(String, @MainActor (Harness) async -> Void)] = [
-            ("sign-out", { await $0.forget() }), ("demotion", { await $0.demote() }), ("login gone", { await $0.letLeaseGo() }),
+            ("sign-out", { await $0.forget() }), ("sign-out to a client", { await $0.becomeClient() }), ("login gone", { await $0.letLeaseGo() }),
         ]
         for (name, end) in ends {
             let db = InMemoryRecordDatabase()

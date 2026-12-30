@@ -9,7 +9,7 @@ import TopoCore
 /// waits for none of this.
 ///
 /// Read from the private CloudKit records: a lease another device held, or another Mac, phone or
-/// pad on record (`Device`). It claims nothing and writes nothing. What was found is kept, so a
+/// pad on record (`Device`), in the last 30 days. It claims nothing and writes nothing. What was found is kept, so a
 /// later launch draws at once, and is read again at each launch and each end of a login.
 @MainActor
 @Observable
@@ -70,11 +70,16 @@ final class Arrival {
         return false
     }
 
+    /// How lately another device was here to count: one put away for good answers nothing.
+    private static let recent: TimeInterval = 30 * 24 * 3600
+
     private static func read(_ database: any RecordDatabase, besides device: DeviceID) async throws -> Bool {
         do {
-            if let holder = try await database.fetch(Lease.recordID).flatMap(Lease.init(record:))?.holder, holder != device { return true }
+            let since = Date(timeIntervalSinceNow: -recent)
+            if let lease = try await database.fetch(Lease.recordID).flatMap(Lease.init(record:)),
+               lease.holder != device, lease.expiresAt > since { return true }
             return try await DeviceDirectory(database: database).all()
-                .contains { $0.id != device && [.mac, .phone, .pad].contains($0.kind) }
+                .contains { $0.id != device && [.mac, .phone, .pad].contains($0.kind) && $0.seenAt > since }
         } catch where TopoCloudKit.meansNoLogYet(error) {
             // Nothing has been written on this Apple ID yet: no zone, so no other device.
             return false
