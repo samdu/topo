@@ -78,6 +78,16 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         TurnTail(patience: .milliseconds(50), limit: limit, needed: needed)
     }
 
+    /// The whole log, once the feed that was left behind has answered.
+    private func eventuallyWhole(_ log: TurnLog) async throws -> Transcript {
+        for _ in 0..<200 {
+            let read = try await log.read()
+            if read.before.isEmpty { return read }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try await log.read()
+    }
+
     @Test func aFeedThatDoesNotAnswerIsNotWaitedFor() async throws {
         let last = try await history()
         let store = Unwalked(db)
@@ -194,6 +204,57 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(read.turns.count == 4)
         #expect(read.heads == [last])
         #expect(read.isComplete)
+    }
+
+    /// Saved now and said long ago, or said and never seen by the others: nothing shows which, so
+    /// the end is not taken for the whole of what waits, and the feed is.
+    @Test func anOldLastTurnNobodyContinuesIsNotPassedOver() async throws {
+        let last = try await history()
+        let late = turn(old, 31, .person, parents: [TurnRef(device: old, sequence: 30)], minute: -9000)
+        _ = try await db.save([late.record])
+        let zone = Unwalked(db)
+        let log = TurnLog(database: zone, tail: tail())
+        let read = try await log.read()
+        #expect(!read.isComplete)
+        #expect(read.missing == [late.ref])
+        #expect(read.turns.contains { $0.ref == last })
+        zone.open()
+        #expect(try await eventuallyWhole(log).heads == [late.ref, last].sorted())
+        // Continued since, it holds nothing up.
+        _ = try await db.save([turn(hub, 300, .assistant, parents: [last, late.ref].sorted(), minute: 601).record])
+        let again = try await TurnLog(database: Unwalked(db), tail: tail()).read()
+        #expect(again.isComplete)
+        #expect(again.heads == [TurnRef(device: hub, sequence: 300)])
+    }
+
+    /// Where the others' runs are held from before it, it is known to be a head, and is one.
+    @Test func anOldLastTurnIsAHeadWhereNothingCouldContinueIt() async throws {
+        let left = turn(old, 1, .person, parents: [], minute: -9000)
+        var turns = [left]
+        for n in 1...Int64(50) {
+            turns.append(turn(phone, n, .person, parents: n == 1 ? [] : [TurnRef(device: phone, sequence: n - 1)], minute: Double(n)))
+        }
+        _ = try await db.save(turns.map(\.record))
+        let read = try await TurnLog(database: Unwalked(db), tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [left.ref, TurnRef(device: phone, sequence: 50)].sorted())
+    }
+
+    /// A thousand turns said at one moment, and the last of another device that the first of them
+    /// continues: no more than the reach is read of them, whoever needs what.
+    @Test(arguments: [false, true]) func aDenseRunIsReadNoFurtherThanTheReach(needed: Bool) async throws {
+        var turns = [turn(old, 1, .person, parents: [], minute: 0)]
+        for n in 1...Int64(1000) { turns.append(turn(phone, n, .person, parents: [turns.last!.ref], minute: 0)) }
+        _ = try await db.save(turns.map(\.record))
+        let zone = Unwalked(db)
+        let phone = self.phone
+        let end = TurnTail(patience: .milliseconds(50), limit: 40, needed: { _ in needed ? [phone: 1] : [:] })
+        let read = try await TurnLog(database: zone, tail: end).read()
+        #expect(read.isComplete)
+        #expect(read.turns.count == 401)
+        #expect(read.before[phone] == 600)
+        #expect(read.heads == [TurnRef(device: phone, sequence: 1000)])
+        #expect(zone.idsAsked < 700)
     }
 
     @Test func aFeedThatComesBeforeItsEndIsTaken() async throws {
