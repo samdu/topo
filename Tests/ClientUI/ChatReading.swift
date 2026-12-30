@@ -213,6 +213,14 @@ enum ChatReading {
         return poll(app, timeout: timeout, seen: &seen, wanted)
     }
 
+    /// Waits, bounded, for the guest's home to be mounted, which is after everything the guest runs
+    /// from has downloaded and it has booted. Answers whether it was.
+    static func guestUp(_ app: TopoApplication, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while chat(app)?.guestHome != true, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.5)) }
+        return chat(app)?.guestHome == true
+    }
+
     /// The field in the glass. A vertically growing `TextField` is a text view to XCUITest, and a
     /// one-line one is a text field, so both are asked for by the label the pane gives it. It is
     /// one view in both of the pane's forms, and the system's text view stays in the accessibility

@@ -19,6 +19,8 @@ struct Thing: Identifiable, Equatable, Sendable {
     var symbol: String
     /// The live page it shows, for one that is not a page of its own.
     var address: URL?
+    /// The addresses a page of its own may ask through `topo.fetch`, and no other.
+    var reaches: [ThingReach] = []
     /// The folder's own files, by name.
     var files: [String: String]
     /// Why it cannot be shown, said on the shelf and by `topo thing`.
@@ -61,25 +63,94 @@ struct Thing: Identifiable, Equatable, Sendable {
             thing.trouble = "its folder's name must be lowercase letters, digits and hyphens, at most 40"
             return thing
         }
-        if let text = files[about] {
+        var about: [String: Any] = [:]
+        if let text = files[Self.about] {
             guard let read = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
-                thing.trouble = "\(about) is not a JSON object"
+                thing.trouble = "\(Self.about) is not a JSON object"
                 return thing
             }
+            about = read
             // A title or a symbol that is not text costs the Thing its name or its mark and no more.
             if let title = (read["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { thing.title = title }
             if let symbol = read["symbol"] as? String, !symbol.isEmpty { thing.symbol = symbol }
             if let url = read["url"], !(url is NSNull) {
                 guard let address = (url as? String).flatMap({ URL(string: $0) }), address.scheme?.lowercased() == "https", address.host() != nil else {
-                    thing.trouble = "the url in \(about) is not an https address"
+                    thing.trouble = "the url in \(Self.about) is not an https address"
                     return thing
                 }
                 thing.address = address
                 return thing
             }
         }
-        if files[page] == nil { thing.trouble = "it has no \(page), and \(about) names no url" }
+        if let connects = about["connects"], !(connects is NSNull) {
+            guard let list = connects as? [[String: Any]], list.count <= ThingReach.most else {
+                thing.trouble = "connects in \(Self.about) is not a list of at most \(ThingReach.most) addresses"
+                return thing
+            }
+            for one in list {
+                guard let reach = ThingReach(one), !thing.reaches.contains(where: { $0.address == reach.address }) else {
+                    thing.reaches = []
+                    thing.trouble = "an address in connects is not {\"to\": \"https://host\", \"for\": \"what for\"} alone and once, with a key's name and header if it takes one"
+                    return thing
+                }
+                thing.reaches.append(reach)
+            }
+        }
+        if files[page] == nil { thing.trouble = "it has no \(page), and \(Self.about) names no url" }
         return thing
+    }
+}
+
+/// An `https` address by its host and port, and nothing after them.
+struct ThingAddress: Hashable, Sendable {
+    let host: String
+    let port: Int
+
+    var text: String { "https://\(host)" + (port == 443 ? "" : ":\(port)") }
+
+    /// The address `url` is at; nil for one that is not `https` or carries a user or a password.
+    init?(of url: URL) {
+        guard url.scheme?.lowercased() == "https", url.user() == nil, url.password() == nil,
+              let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty else { return nil }
+        self.host = host
+        port = url.port ?? 443
+    }
+}
+
+/// An address a Thing's page may ask: what for, in Topo's words, and the key it takes, if it does.
+struct ThingReach: Equatable, Sendable {
+    /// Names the key and the header it goes in. The key itself is the person's to give, and is in
+    /// `ThingKeys`, never in the memory.
+    struct Key: Equatable, Sendable {
+        var name: String
+        var header: String
+        var prefix: String
+    }
+    static let most = 20
+
+    var address: ThingAddress
+    var purpose: String
+    var key: Key?
+
+    init?(_ read: [String: Any]) {
+        guard let url = (read["to"] as? String).flatMap({ URL(string: $0) }), let address = ThingAddress(of: url),
+              ["", "/"].contains(url.path()), url.query() == nil, url.fragment() == nil,
+              let purpose = Self.words(read["for"], most: 120) else { return nil }
+        (self.address, self.purpose) = (address, purpose)
+        guard let key = read["key"], !(key is NSNull) else { return }
+        guard let key = key as? [String: Any], let name = Self.words(key["name"], most: 40),
+              let header = key["header"] as? String, header.wholeMatch(of: /[A-Za-z0-9-]{1,64}/) != nil,
+              !["host", "cookie", "content-length", "connection", "transfer-encoding", "proxy-authorization"].contains(header.lowercased()) else { return nil }
+        let prefix = key["prefix"] as? String ?? ""
+        guard prefix.wholeMatch(of: /[A-Za-z0-9 =:_-]{0,32}/) != nil else { return nil }
+        self.key = Key(name: name, header: header, prefix: prefix)
+    }
+
+    /// One line of plain text, since the person is shown it beside a question.
+    private static func words(_ value: Any?, most: Int) -> String? {
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.count <= most,
+              !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }) else { return nil }
+        return text
     }
 }
 
