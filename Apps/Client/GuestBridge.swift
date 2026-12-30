@@ -339,7 +339,7 @@ actor GuestBridge: Brain {
     /// count moved — the guest's own turn included — and neither does `owed`.
     private var login = 0
     /// Whether the last save of the ledger failed, so that the one on disk is behind.
-    private var unsaved = false
+    private var ledgerBehind = false
     /// Whether a sign-out is under way (`forget`).
     private var forgetting = false
     /// The guest's turns on inputs given ahead of their turn, by input: each is listened to by a
@@ -767,7 +767,7 @@ actor GuestBridge: Brain {
         if !said.isEmpty {
             ledger.unasked = (ledger.unasked ?? []) + said.map { .init(nonce: "unasked/\($0.id)", text: $0.text, session: $0.session) }
         }
-        if !said.isEmpty || (unsaved && ledger.unasked?.isEmpty == false) { try? save() }
+        if !said.isEmpty || (ledgerBehind && ledger.unasked?.isEmpty == false) { try? save() }
         guard ledger.early?.contains(where: { $0.bound == nil }) != true else { return nil }
         return ledger.unasked?.first.map { UnaskedWords(nonce: $0.nonce, text: $0.text) }
     }
@@ -1358,9 +1358,9 @@ actor GuestBridge: Brain {
     }
 
     private func save() throws {
-        unsaved = true
+        ledgerBehind = true
         try ledger.save(file)
-        unsaved = false
+        ledgerBehind = false
     }
 
     /// Where the bridge's failures are told: at `notice`, which the phone keeps, so a run read
