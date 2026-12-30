@@ -157,23 +157,16 @@ struct ThingsBeside<Chat: View>: View {
         let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
         let both = ThingsPlan.fitsBoth(screen)
         let (fold, folded) = Self.fold(proxy)
-        let share = desk.share(for: plan, folded: folded)
-        return ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: share,
-                            writing: desk.chatIsWritten) {
+        return ThingsSplit(plan: plan, fold: fold, folded: folded, bounds: CGRect(origin: .zero, size: proxy.size),
+                           isWide: screen.width > screen.height, desk: desk) {
             things(both: both).modifier(ThingsShown(shown: plan != .chat))
+        } chat: {
             chat.environment(\.toThings, toThings(plan))
                 .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
                 .environment(\.thingsFitBesideChat, both)
                 .environment(\.chatIsShown, plan != .things)
                 .modifier(ThingsShown(shown: plan != .things))
-            if plan.showsBoth {
-                ThingsDivider(plan: plan, bounds: CGRect(origin: .zero, size: proxy.size), fold: fold, folded: folded, desk: desk)
-                    // Turned under a finger, it is another line and the drag is over: an iPad has them
-                    // side by side both ways up.
-                    .id("\(plan.key) \(screen.width > screen.height)")
-            }
         }
-        .coordinateSpace(.named(ThingsDivider.space))
     }
 
     private func things(both: Bool) -> ThingsView {
@@ -192,6 +185,41 @@ struct ThingsBeside<Chat: View>: View {
     private static func fold(_ proxy: GeometryProxy) -> (CGRect?, folded: Bool) {
         guard #available(iOS 27.1, *), let crease = proxy.reservedRegions(kind: .division, options: .includeInactive).first else { return (nil, false) }
         return (crease.frame, crease.isActive)
+    }
+}
+
+/// The two halves and the line between them. It alone reads where the line is, so a drag lays the
+/// halves out again at each step and runs nothing else of theirs: they are made by the view above,
+/// and are the same values from one step to the next.
+private struct ThingsSplit<Things: View, Chat: View>: View {
+    var plan: ThingsPlan
+    var fold: CGRect?
+    var folded: Bool
+    var bounds: CGRect
+    var isWide: Bool
+    var desk: ThingsDesk
+    private var things: Things
+    private var chat: Chat
+
+    init(plan: ThingsPlan, fold: CGRect?, folded: Bool, bounds: CGRect, isWide: Bool, desk: ThingsDesk,
+         @ViewBuilder things: () -> Things, @ViewBuilder chat: () -> Chat) {
+        (self.plan, self.fold, self.folded, self.bounds, self.isWide, self.desk) = (plan, fold, folded, bounds, isWide, desk)
+        (self.things, self.chat) = (things(), chat())
+    }
+
+    var body: some View {
+        ThingsHalves(plan: plan, fold: fold, chatFirst: desk.chatFirst, share: desk.share(for: plan, folded: folded),
+                     writing: desk.chatIsWritten) {
+            things
+            chat
+            if plan.showsBoth {
+                ThingsDivider(plan: plan, bounds: bounds, fold: fold, folded: folded, desk: desk)
+                    // Turned under a finger, it is another line and the drag is over: an iPad has them
+                    // side by side both ways up.
+                    .id("\(plan.key) \(isWide)")
+            }
+        }
+        .coordinateSpace(.named(ThingsDivider.space))
     }
 }
 
