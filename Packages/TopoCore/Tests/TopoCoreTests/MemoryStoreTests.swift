@@ -361,13 +361,13 @@ import TopoCoreTesting
     /// A kind of place a later build adds is not taken for no setting by this one.
     @Test func aPlaceThisBuildCannotReadStandsUntilAPersonChooses() async throws {
         let base = InMemoryRecordDatabase()
-        var record = Record(type: VaultRemote.recordType, id: VaultPlace.recordID)
+        var record = Record(type: VaultRemote.recordType, id: RecordID("memory/home"))
         record["url"] = .string("github:someone/memory")
         record["branch"] = .string("pad")
         _ = try await base.save(record)
         let store = MemoryStore(database: base)
         #expect(try await store.setPlace(.phone, by: DeviceID("phone")) == nil)
-        #expect(try await base.fetch(VaultPlace.recordID)?.string("url") == "github:someone/memory")
+        #expect(try await base.fetch(RecordID("memory/home"))?.string("url") == "github:someone/memory")
         #expect(try await store.setPlace(.phone, by: DeviceID("phone"), chosen: true) == .phone)
     }
 
