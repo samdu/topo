@@ -104,6 +104,10 @@ public actor TurnRunner {
     /// another writer keeps winning the record.
     static let takeBacks = 3
 
+    /// Whether this device can run the mind now: an iPhone or iPad signed in to Claude. One that is
+    /// not claims nothing and asks its brain nothing: what is said on it goes in the log for
+    /// another device to answer.
+    private let runsMind: @Sendable () -> Bool
     /// Who goes first when nobody runs the mind, by the log as this device has read it.
     private var order = ClaimOrder()
     /// The person's turns a pass found waiting with nobody running the mind, and since when, on
@@ -154,8 +158,10 @@ public actor TurnRunner {
     /// `standing` is what the device knew when it last ran, for a launch that kept it. `now` is
     /// the clock a pass's renewal is aged on (`askWithin`); tests move it by hand.
     public init(log: TurnLog, writer: TurnWriter, lease: PrimaryLease, brain: any Brain, standing: Standing = .unknown,
+                runsMind: @escaping @Sendable () -> Bool = { true },
                 now: @escaping @Sendable () -> TimeInterval = PrimaryLease.continuousUptime) {
         self.standing = standing
+        self.runsMind = runsMind
         self.log = log
         self.writer = writer
         self.lease = lease
@@ -219,6 +225,13 @@ public actor TurnRunner {
         // The person sent this here, now: whatever failed before is tried again.
         standsDownUntil = -.infinity
         if let known { order.note(known) }
+        guard runsMind() else {
+            standing = .elsewhere
+            let holder = try? await lease.look()
+            try Task.checkCancellation()
+            if let holder { throw TurnRunnerError.notPrimary(.held(holder)) }
+            throw TurnRunnerError.notPrimary(.vacant(await lease.lastRead))
+        }
         // With no read of the log to go on, the turn is asked once it is saved, as a turn in the
         // log is, and the brain is told everything the log holds that it has not seen.
         var hearing: Task<Bool, Never>? = nil
@@ -466,7 +479,7 @@ public actor TurnRunner {
     private var hearsAhead: Bool {
         get async {
             noteYield(to: await lease.yielded)
-            guard away || standing == .mine else { return false }
+            guard runsMind(), away || standing == .mine else { return false }
             if await lease.isPrimary() { return true }
             do {
                 let answering = try await lease.look()
@@ -546,6 +559,19 @@ public actor TurnRunner {
             }
             throw error
         }
+    }
+
+    /// The person asked for the mind to run on this device: the lease is taken from whoever holds
+    /// it, live or not, and the device displaced yields.
+    public func takeHere() async throws -> LeaseOutcome {
+        guard runsMind() else { return .vacant(nil) }
+        standsDownUntil = -.infinity
+        let outcome = try await lease.takeOver()
+        if case .primary = outcome {
+            (standing, away) = (.mine, false)
+            (waiting, claimsIn, leftAt) = (nil, nil, nil)
+        }
+        return outcome
     }
 
     /// The person asked here for a turn to be answered: a device standing down tries again now.
@@ -647,6 +673,7 @@ public actor TurnRunner {
     /// answered too long before the turn came is sent again beside the fetch.
     public func answerPending(since mark: Int?, choosingFrom: @Sendable (_ said: ClaudeModel?) async -> ClaudeModel,
                               coming: (@Sendable () async -> Coming)? = nil) async throws -> Turn? {
+        guard runsMind() else { return nil }
         let mark = if let mark { mark } else { await lease.abandons }
         return try await answering(since: mark, choosing: choosingFrom, coming: coming)
     }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The life of a login, as the features that hold work under it see it. Every way a login ends —
-/// the settings sheet (`SignOut`), a takeover (`Takeover`), a viewer's arrival (`ViewerArrival`),
+/// the settings sheet (`SignOut`)
 /// and the phase leaving signed in on its own (`SignIn.refresh` finding the login gone, which
 /// `DefaultSurface.follow` hears) — moves the epoch and runs the teardowns here, so a feature
 /// registers once and is ended on all of them.

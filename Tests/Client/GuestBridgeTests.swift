@@ -325,7 +325,7 @@ final class GuestBridgeTests: XCTestCase {
         relay.tell(.update(.ended(.answered(.init(isError: false, subtype: "success", text: "", session: "S1",
                                                   duration: .milliseconds(10), window: 200_000)))))
 
-        for leave in [{ await harness.demote() }, { await harness.forget() }] as [@MainActor () async -> Void] {
+        for leave in [{ await harness.becomeClient() }, { await harness.forget() }] as [@MainActor () async -> Void] {
             let leaving = Task { await leave() }
             try await eventually("the guest to be told to forget") { guest.forgetting }
             XCTAssertNil(harness.lastCompaction)
@@ -1448,7 +1448,7 @@ final class GuestBridgeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: ledgerFile.path), "no ledger to forget")
         harness.willSend("and then")
 
-        await harness.demote()
+        await harness.becomeClient()
         let turns = try await log(db)
         XCTAssertEqual(turns.map(\.text), ["the word is marmalade", "Noted.", "and then"], "what was waiting was lost")
         XCTAssertFalse(FileManager.default.fileExists(atPath: ledgerFile.path), "a viewer kept the ledger")
@@ -1473,7 +1473,7 @@ final class GuestBridgeTests: XCTestCase {
         for _ in 0..<500 where harness.writing != "Marmalade is" { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(harness.writing, "Marmalade is", "the reply was never drawn as written")
 
-        await harness.demote()
+        await harness.becomeClient()
         XCTAssertNil(harness.writing, "a viewer kept the row of a reply nobody is writing")
         guest.finishHanging(with: "Marmalade is a preserve.")
         await sending.value
@@ -2739,7 +2739,7 @@ extension GuestBridgeTests {
         try await eventually("the turn saved and with the guest") {
             try await self.log(db).last?.text == "still being answered" && guest.inputs.count == 1
         }
-        await harness.demote()
+        await harness.becomeClient()
         guest.finishHanging(with: "late")
         await sending.value
         try await Task.sleep(for: .milliseconds(100))
@@ -3715,7 +3715,7 @@ extension GuestBridgeTests {
         let sending = Task { await harness.retry() }
         try await eventually("the first with the guest") { guest.inputs.count == 2 }
         try await Task.sleep(for: .milliseconds(100))
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         await db.stall(false)
         await demoting.value
@@ -3851,7 +3851,7 @@ extension GuestBridgeTests {
 
 extension GuestBridgeTests {
 
-    // (d) A demotion with a second message parked behind the first's guest turn. `demote()` moves the
+    // (d) A demotion with a second message parked behind the first's guest turn. `becomeClient()` moves the
     // harness's login and then reads and writes the log before it reaches `brain.forget()`; the
     // guest finishes the first inside that window.
     func testADemotionStillSavingGivesTheGuestTheWordsThatWereWaiting() async throws {
@@ -3868,7 +3868,7 @@ extension GuestBridgeTests {
         let sending = Task { await harness.retry() }
         try await eventually("the first with the guest") { guest.inputs.count == 2 }
         try await Task.sleep(for: .milliseconds(100))
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         // The demotion is under way, its writes of the line still out. The guest finishes the first.
         guest.finishHanging(with: "late")
@@ -3897,7 +3897,7 @@ extension GuestBridgeTests {
         harness.willSend("from before the demotion")
         let sending = Task { await harness.retry() }
         try await eventually("the guest asked for") { guest.readyHeld }
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         guest.releaseReady()
         try await Task.sleep(for: .milliseconds(300))
@@ -4040,7 +4040,7 @@ extension GuestBridgeTests {
     /// whose turn is saved, and a second message parked behind that turn in the bridge. Another
     /// device takes over; this phone has asked the lease nothing since, so its runner still
     /// stands `mine`. iCloud turns slow to take a write, the demotion begins and waits on its
-    /// write of the line, and the guest finishes the first inside that wait (`demote()` has
+    /// write of the line, and the guest finishes the first inside that wait (`becomeClient()` has
     /// told the bridge to stop the second, and it does). Then `meanwhile` happens on the main
     /// actor, with the demotion still waiting.
     private func aDemotionWaitingOnItsWrites(_ meanwhile: Meanwhile) async throws
@@ -4075,7 +4075,7 @@ extension GuestBridgeTests {
             looping = Task { await harness.answering(every: .seconds(5)) }
             try await eventually("the loop mid-pass") { await gate.waiting }
         }
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         guest.finishHanging(with: "late")
         try await Task.sleep(for: .milliseconds(300))
@@ -4108,7 +4108,7 @@ extension GuestBridgeTests {
         XCTAssertTrue(after.replies.isEmpty)
     }
 
-    /// A. `demote()` moves `login` first and keeps `runner` and `pending` live across its awaits,
+    /// A. `becomeClient()` moves `login` first and keeps `runner` and `pending` live across its awaits,
     /// and sets `busy = false` before its writes. The answering loop checks `login` only after
     /// `retryStoppedLine` (Harness.swift:1053-1054), so a pass begun before the demotion drains
     /// the line under the new login: `hearLine()` gives the guest what `stopHearing` stopped.
@@ -4233,7 +4233,7 @@ extension GuestBridgeTests {
         try await Task.sleep(for: .milliseconds(100))
         let looping = Task { await harness.answering(every: .seconds(5)) }
         try await Task.sleep(for: .milliseconds(100))
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await Task.sleep(for: .milliseconds(100))
         guest.finishHanging(with: "late")
         try await Task.sleep(for: .milliseconds(300))
@@ -4346,7 +4346,7 @@ extension GuestBridgeTests {
         try await eventually("the send reaching iCloud") { await zone.waiting }
         // The far end of the takeover: the demotion begins, and waits on its write of the line.
         await db.hold(true)
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await eventually("the demotion waiting on its write") { await db.waiting }
         XCTAssertTrue(harness.busy, "control: the demotion holds the line")
         XCTAssertTrue(guest.inputs.isEmpty, "control: nothing given before the demotion")
@@ -4387,7 +4387,7 @@ extension GuestBridgeTests {
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
         await db.hold(true)
         harness.willSend("said before the demotion")
-        let demoting = Task { await harness.demote() }
+        let demoting = Task { await harness.becomeClient() }
         try await eventually("the demotion waiting on its write") { await db.waiting }
         let typing = Task { await harness.send("typed while the demotion waits") }
         try await Task.sleep(for: .milliseconds(400))

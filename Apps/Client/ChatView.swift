@@ -9,7 +9,7 @@ import TopoTurn
 struct ChatView: View {
     @Environment(Harness.self) private var harness
     @Environment(SignIn.self) private var signIn
-    @Environment(RoleSelector.self) private var roleSelector
+    @Environment(Arrival.self) private var arrival
     @Environment(Memory.self) private var memory
     @Environment(Connections.self) private var connections
     /// The first-run question has been answered on this device, so it is not asked twice.
@@ -339,17 +339,6 @@ struct ChatView: View {
                 await harness.answering(every: Self.loopInterval)
             }
         }
-        .task {
-            // The far end of a takeover: another device wrote this one's role as viewer, so it
-            // stops answering, forgets its login, and the root shows the viewer screen.
-            while !Task.isCancelled {
-                if await roleSelector.demotionRecorded() {
-                    await takeover.act()
-                    return
-                }
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            }
-        }
         // Topo on the glass wears the model the harness asks and the context of its last reply.
         .onChange(of: harnessFacts, initial: true) { _, facts in
             mascot.harness(model: facts.model, tokens: facts.context, limit: facts.limit)
@@ -514,21 +503,11 @@ struct ChatView: View {
         }
     }
 
-    /// The far end of a takeover, built here for the same reason as the way out below.
-    private var takeover: Takeover {
-        Takeover(moveEpoch: { LoginLife.shared.moveEpoch() }, forgetShares: { ShareStore.shared()?.close() }, demoteHarness: { await harness.demote() }, acceptDemotion: { roleSelector.acceptDemotion() },
-                 stopSpeaking: { speaker.stop() }, forgetMemory: { memory.forget() },
-                 runTeardowns: { LoginLife.shared.runTeardowns() },
-                 forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .takeover) },
-                 forgetConnections: { connections.forget() },
-                 forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })
-    }
-
     /// The way out, built here because this is where the things it ends are in scope, and
-    /// handed to the settings sheet. The far end of a takeover, below, ends the same things by
-    /// its own path, since a demotion writes what is waiting into the log first.
+    /// handed to the settings sheet. On a device that stays a client of the
+    /// person's others, what is waiting goes into the log first and the transcript stays.
     private var signOut: SignOut {
-        SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { await harness.forget() },
+        SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { if arrival.others == true { await harness.becomeClient() } else { await harness.forget() } },
                 forgetMemory: { memory.forget() }, runTeardowns: { LoginLife.shared.runTeardowns() }, forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .signOut) },
                 forgetConnections: { connections.forget() },
                 forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })

@@ -40,8 +40,6 @@ private final class Device {
                               throw RecordDatabaseError.unavailable(underlying: CocoaError(.featureUnsupported))
                           }
                       },
-                      // The device's role record, as the phone reads it after each read of a slot.
-                      mayWrite: { [db, name] in try await DeviceRole.read(DeviceID(name), from: db)?.role != .viewer },
                       compose: { [self] slot, owed, read in compose(slot, owed, read) },
                       owed: owed, keep: { [self] in
                           if keepFails { throw CocoaError(.fileWriteUnknown) }
@@ -594,42 +592,6 @@ private func toggles(_ surface: SurfaceRecord?) -> [String: Bool]? {
         #expect(phone.writes.mark("desk") == 0)
     }
 
-
-    /// A phone a takeover demoted, whose login has not ended yet, writes nothing over what the new
-    /// primary wrote: its role record, read after the slot's record, says viewer. Its write stays
-    /// owed until the login ends and drops it.
-    @Test func aDemotedPhoneWritesNothingOverTheNewPrimarys() async throws {
-        let old = Device("ios-old", db: db)
-        let new = Device("ios-new", db: db)
-        old.reachable = false
-        old.set("lamps", name: "old's")
-        await old.writes.flush()
-        // The takeover: the old phone's role record first, then the new primary's write.
-        _ = try await db.save([DeviceRole(device: DeviceID("ios-old"), role: .viewer, setBy: DeviceID("ios-new"),
-                                          at: Date()).record(over: db)])
-        new.set("lamps", name: "new's")
-        await new.writes.flush()
-        old.reachable = true
-        await old.writes.flush()
-        #expect(Device.copy(try #require(try await live(db)).document, revision: 0)?.name == "new's")
-        #expect(old.writes.owed == ["lamps": .whole], "kept until its login ends")
-
-        // A takeover landing between the old phone's read and its save: refused for its tag, and
-        // read again with the role.
-        let older = Device("ios-older", db: db)
-        older.set("lamps", name: "older's")
-        let once = Once()
-        await db.setBeforeSave { saved in
-            guard saved.first?.string("runner") == "ios-older", once.first() else { return }
-            _ = try? await db.save([DeviceRole(device: DeviceID("ios-older"), role: .viewer, setBy: DeviceID("ios-new"),
-                                               at: Date()).record(over: db)])
-            await MainActor.run { new.set("lamps", name: "new's again") }
-            await new.writes.flush()
-        }
-        await older.writes.flush()
-        await db.setBeforeSave(nil)
-        #expect(Device.copy(try #require(try await live(db)).document, revision: 0)?.name == "new's again")
-    }
 
     /// A write expected while an earlier save was out, and then not made, owes what was owed after
     /// that save was made, though the landing moved the slot's mark: nothing of the old copy is

@@ -7,8 +7,8 @@ import UIKit
 /// diagnostics.
 ///
 /// It says what Topo is and not how it is. The badge has one state because nothing on this phone
-/// measures standing: `RoleSelector` holds the role decided at launch and `PrimaryReader` reads a
-/// lease's freshness, and neither is a measurement of whether the mind can be reached. A colour
+/// measures standing: `PrimaryReader` reads a
+/// lease's freshness, which is not a measurement of whether the mind can be reached. A colour
 /// for that waits on a reader that measures it; the glass is a parameter, so what arrives then is
 /// another `Look.Jewel` and not another view.
 struct TopoBadge: View {

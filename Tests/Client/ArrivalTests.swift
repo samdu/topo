@@ -1,0 +1,178 @@
+import CloudKit
+import TopoCore
+import TopoCoreTesting
+import XCTest
+
+@testable import Topo
+
+/// Whether the person has Topo on another device, which decides what one that is not signed in to
+/// Claude shows.
+@MainActor
+final class ArrivalTests: XCTestCase {
+    private let me = DeviceID("ios-test")
+
+    private func defaults() -> UserDefaults { UserDefaults(suiteName: "topo.tests.\(UUID().uuidString)")! }
+
+    private func lease(_ database: InMemoryRecordDatabase, holder: DeviceID) async throws {
+        let lease = PrimaryLease(database: database, device: holder, endpoint: nil, probe: NoSocketProbe(),
+                                 sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        guard case .primary = try await lease.acquire() else { return XCTFail("claim") }
+    }
+
+    private func register(_ database: InMemoryRecordDatabase, _ id: DeviceID, _ kind: Device.Kind) async throws {
+        _ = try await DeviceDirectory(database: database).register(Device(
+            id: id, name: "x", kind: kind, publicKey: "", registeredAt: Date(), seenAt: Date()))
+    }
+
+    private func others(_ database: any RecordDatabase) async -> Bool? {
+        let arrival = Arrival(database: database, device: me, defaults: defaults())
+        await arrival.look()
+        return arrival.others
+    }
+
+    func testAnotherDeviceIsFoundByItsRecordOrItsLeaseAndThisOneIsNot() async throws {
+        let db = InMemoryRecordDatabase()
+        try await register(db, me, .phone)
+        try await register(db, DeviceID("tv-1"), .tv)
+        try await lease(db, holder: me)
+        let alone = await others(db)
+        XCTAssertEqual(alone, false)
+        try await register(db, DeviceID("ios-pad"), .pad)
+        let registered = await others(db)
+        XCTAssertEqual(registered, true)
+
+        let leased = InMemoryRecordDatabase()
+        try await lease(leased, holder: DeviceID("mac-test"))
+        let held = await others(leased)
+        XCTAssertEqual(held, true)
+    }
+
+    func testALookWritesNothingAndIsKept() async throws {
+        let db = InMemoryRecordDatabase()
+        let kept = defaults()
+        let first = Arrival(database: db, device: me, defaults: kept)
+        XCTAssertFalse(Arrival.hasDecided(kept))
+        await first.look()
+        XCTAssertEqual(first.others, false)
+        XCTAssertTrue(Arrival.hasDecided(kept))
+        let lease = await db.current(Lease.recordID)
+        XCTAssertNil(lease, "a first launch claimed the mind")
+        try await register(db, DeviceID("ios-pad"), .pad)
+        let second = Arrival(database: db, device: me, defaults: kept)
+        XCTAssertEqual(second.others, false, "a relaunch did not draw from what was kept")
+        await second.look()
+        XCTAssertEqual(second.others, true)
+    }
+
+    func testNoZoneYetIsNoOtherDevice() async {
+        let found = await others(ZoneGate(InMemoryRecordDatabase()))
+        XCTAssertEqual(found, false)
+    }
+
+    func testAnUnreadableRecordDecidesNothing() async {
+        let kept = defaults()
+        let arrival = Arrival(database: Failing(), device: me, defaults: kept)
+        await arrival.look()
+        XCTAssertNil(arrival.others)
+        XCTAssertNotNil(arrival.trouble)
+        XCTAssertFalse(Arrival.hasDecided(kept))
+    }
+
+    /// #436: iCloud that does not answer decides nothing, the next attempt is given longer, and a
+    /// request that ignores its cancellation holds nothing up.
+    func testAReadThatRunsOutDecidesNothingAndIsGivenLonger() async throws {
+        let db = InMemoryRecordDatabase()
+        try await lease(db, holder: DeviceID("ios-phone"))
+        let slow = Stalling(db, ignoresCancellation: true)
+        let bounds = Slept()
+        let arrival = Arrival(database: slow, device: me, defaults: defaults(), deadline: { bound in
+            await bounds.add(bound)
+            if await slow.answers { try await Task.sleep(for: .seconds(3600)) }
+        })
+        await arrival.look()
+        XCTAssertNil(arrival.others)
+        XCTAssertEqual(arrival.trouble, "iCloud hasn't answered in 5 seconds. Topo will keep asking.")
+        await arrival.look()
+        XCTAssertEqual(arrival.trouble, "iCloud hasn't answered in 10 seconds. Topo will keep asking.")
+        await slow.answer()
+        await arrival.look()
+        XCTAssertEqual(arrival.others, true)
+        XCTAssertNil(arrival.trouble)
+        let asked = await bounds.all
+        XCTAssertEqual(asked, [5, 10, 20])
+        XCTAssertEqual((0...6).map(Arrival.readBound(after:)), [5, 10, 20, 40, 60, 60, 60])
+    }
+}
+
+private struct Failing: RecordDatabase {
+    struct Down: Error {}
+    func save(_ records: [Record]) async throws -> [Record] { throw RecordDatabaseError.unavailable(underlying: Down()) }
+    func fetch(_ ids: [RecordID]) async throws -> [RecordID: Record] { throw RecordDatabaseError.unavailable(underlying: Down()) }
+    func query(_ query: RecordQuery) async throws -> [Record] { throw RecordDatabaseError.unavailable(underlying: Down()) }
+    func records(ofType type: String) async throws -> [Record] { throw RecordDatabaseError.unavailable(underlying: Down()) }
+}
+
+/// A database whose zone does not exist until `open()`: every call before that is CloudKit's
+/// `zoneNotFound`, which is what a fresh Apple ID answers.
+private actor ZoneGate: ForwardingDatabase {
+    let wrapped: InMemoryRecordDatabase
+    nonisolated var base: any RecordDatabase { wrapped }
+    private var isOpen = false
+    init(_ wrapped: InMemoryRecordDatabase) { self.wrapped = wrapped }
+    func open() { isOpen = true }
+    private func check() throws {
+        if !isOpen { throw RecordDatabaseError.rejected(underlying: CKError(.zoneNotFound)) }
+    }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.save(records) }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { try check(); return try await base.fetch(ids) }
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.query(query) }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.records(ofType: type) }
+}
+
+/// A database that never answers until `answer()`: every call before that waits until it is
+/// cancelled, as a CloudKit that keeps a first launch waiting does.
+private actor Stalling: ForwardingDatabase {
+    let wrapped: InMemoryRecordDatabase
+    nonisolated var base: any RecordDatabase { wrapped }
+    /// The records whose fetch stalls; nil stalls every call.
+    let only: Set<RecordID>?
+    /// Whether a stalled call goes on waiting when it is cancelled, as a request that does not
+    /// stop when it is no longer wanted does.
+    let ignoresCancellation: Bool
+    private(set) var answers = false
+    private(set) var saves = 0
+    /// Calls that reached a stall.
+    private(set) var stalled = 0
+    init(_ wrapped: InMemoryRecordDatabase, only: Set<RecordID>? = nil, ignoresCancellation: Bool = false) {
+        self.wrapped = wrapped
+        self.only = only
+        self.ignoresCancellation = ignoresCancellation
+    }
+    /// The calls waiting out a cancellation, resumed by `answer()`. A continuation, not a loop of
+    /// sleeps: a cancelled task's sleep returns at once, and the loop would spin on the actor.
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    func answer() {
+        answers = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+    private func stall(_ ids: [RecordID]? = nil) async throws {
+        if let only, let ids, only.isDisjoint(with: ids) { return }
+        guard !answers else { return }
+        stalled += 1
+        if ignoresCancellation {
+            await withCheckedContinuation { waiting.append($0) }
+            return
+        }
+        while !answers { try await Task.sleep(for: .milliseconds(10)) }
+    }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] { saves += 1; try await stall(); return try await base.save(records) }
+    func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] { try await stall(ids); return try await base.fetch(ids) }
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] { try await stall(); return try await base.query(query) }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] { try await stall(); return try await base.records(ofType: type) }
+}
+
+private actor Slept {
+    private(set) var all: [TimeInterval] = []
+    func add(_ seconds: TimeInterval) { all.append(seconds) }
+}

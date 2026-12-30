@@ -1,58 +1,49 @@
 import SwiftUI
 import TopoAuth
 
-/// The client's role is decided at first launch from the CloudKit records (`RoleSelector`): a
-/// phone or pad becomes primary and shows sign-in when nothing is primary yet, and a viewer
-/// otherwise. The watch and TV are always viewers.
+/// An iPhone or iPad signed in to Claude shows the chat, and so does one that is not when the
+/// person has Topo on another device, which answers what is said here. Only one with nobody to
+/// answer it shows the sign-in instead (`Arrival`). The watch and TV never sign in.
 struct RootView: View {
     #if os(iOS)
     @Environment(SignIn.self) private var signIn
-    @Environment(Harness.self) private var harness
-    @Environment(Memory.self) private var memory
-    @Environment(Connections.self) private var connections
-    #endif
-    #if os(iOS)
-    @Environment(RoleSelector.self) private var roleSelector
+    @Environment(Arrival.self) private var arrival
     #endif
 
     var body: some View {
         #if os(iOS)
-        switch roleSelector.role {
-        case nil:
-            DecidingView(trouble: roleSelector.trouble) { await roleSelector.decide() }
-        case .viewer:
-            // A viewer holds no login and keeps nothing waiting. One found here (the keychain
-            // outlives a delete of the app while the lease or the role record names another
-            // device or says viewer; a demotion decided at launch leaves an outbox on disk)
-            // puts what was waiting into the log as a limb's turns and drops the login.
-            // A viewer holds no login, so it draws no picture from a home a login left behind.
-            ViewerRootView().environment(\.turnImageFiles, nil).task {
-                #if DEBUG
-                // A debug launch that sends takes primary as the viewer's control does, before
-                // the arrival would drop the login it was launched with (`DebugRun.takePrimary`).
-                if await DebugRun.takePrimary(roleSelector, adopt: { harness.adopt($0) }) { return }
-                #endif
-                await ViewerArrival(moveEpoch: { LoginLife.shared.moveEpoch() },
-                                    forgetShares: { ShareStore.shared()?.close() },
-                                    holdsLogin: { signIn.phase == .signedIn || harness.hasWaiting },
-                                    demoteHarness: { await harness.demote() },
-                                    forgetMemory: { memory.forget() },
-                                    loginStands: { LoginLife.shared.standing },
-                                    runTeardowns: { LoginLife.shared.runTeardowns() },
-                                    forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .viewerArrival) },
-                                    forgetConnections: { connections.forget() },
-                                    forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) }).act()
-            }
-        case .primary:
-            // Signed in, it is the chat, which asks the first-run question itself once the log
-            // has been read and holds nothing (`FirstRun.asks`): a returning person's log has
-            // turns, and nothing here knows that before the read.
-            if signIn.phase != .signedIn {
-                SignInView().environment(\.turnImageFiles, nil)
+        @Bindable var arrival = arrival
+        let signedIn = signIn.phase == .signedIn
+        Group {
+            if signedIn || arrival.others == true {
+                // The chat asks the first-run question itself once the log has been read and holds
+                // nothing (`FirstRun.asks`): a returning person's log has turns, and nothing here
+                // knows that before the read. A login's beginning and end each begin the chat
+                // again, since its answering loop ends with the login. With no login there is no
+                // guest's home to draw a picture from.
+                if signedIn {
+                    ThingsBeside { ChatView() }.id(true)
+                } else {
+                    ThingsBeside { ChatView() }.environment(\.turnImageFiles, nil).id(false)
+                }
+            } else if arrival.others == nil {
+                DecidingView(trouble: arrival.trouble) { await arrival.look() }
             } else {
-                ThingsBeside { ChatView() }
+                SignInView().environment(\.turnImageFiles, nil)
             }
         }
+        .sheet(isPresented: $arrival.signingIn) {
+            NavigationStack {
+                SignInView().toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Not now") { signIn.cancel(); arrival.signingIn = false }
+                    }
+                }
+            }
+        }
+        .onChange(of: signedIn) { _, now in if now { arrival.signingIn = false } }
+        // Another device may have come or gone since this was last known.
+        .task(id: signedIn) { if arrival.others != nil || signedIn { await arrival.look() } }
         #elseif os(watchOS)
         WatchRootView()
         #elseif os(tvOS)

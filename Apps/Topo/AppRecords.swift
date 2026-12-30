@@ -28,7 +28,7 @@ enum AppRecords {
     #endif
 
     /// Where the records live, CloudKit or this phone (`RecordRoute`), decided once per install.
-    static let route = RecordRoute(file: routeFile, decided: { RoleSelector.hasDecided(.standard) },
+    static let route = RecordRoute(file: routeFile, decided: { Arrival.hasDecided(.standard) },
                                    account: account)
 
     static func database() -> any ZoneDatabase {

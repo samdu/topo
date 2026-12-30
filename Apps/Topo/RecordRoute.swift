@@ -8,14 +8,14 @@ import TopoCore
 ///
 /// The route is decided once per install and the journal's file is what records it: the route
 /// is local exactly when the file exists. It is made at the install's first decision alone —
-/// no role kept yet (`RoleSelector.hasDecided`) and no file — and only when CloudKit says this
+/// records never read (`Arrival.hasDecided`) and no file — and only when CloudKit says this
 /// phone has no iCloud account (`CKAccountStatus.noAccount`). An account that is there in any
 /// state (`available`, `restricted`, `temporarilyUnavailable`) is CloudKit, as is any install
-/// that has decided its role without a file: a phone that has been on iCloud and is signed out
+/// that has read them without a file: a phone that has been on iCloud and is signed out
 /// of it later stays on iCloud, whose refusal says so, rather than starting a second log on the
 /// phone. A status CloudKit cannot give (`couldNotDetermine`, a throw) decides nothing: it is
 /// asked again, backing off, and every call waits for an answer rather than failing for want of
-/// one, so the first reads' bound (`RoleSelector.firstReadBound`) runs out on it as on a store
+/// one, so the first reads' bound (`Arrival.readBound`) runs out on it as on a store
 /// that has not answered, and nothing is claimed or kept over a store nobody chose.
 ///
 /// The route is never switched while the app runs.
@@ -98,7 +98,7 @@ actor RecordRoute {
         while true {
             switch try? await account() {
             case .noAccount?:
-                // Read again at the answer: a role kept while the account was being asked, or
+                // Read again at the answer: a read kept while the account was being asked, or
                 // one the defaults could not show until now (a launch before first unlock reads
                 // them empty), is an install that has decided, and stays on CloudKit.
                 if decided() { return .cloud }

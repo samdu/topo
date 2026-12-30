@@ -11,6 +11,10 @@ struct SettingsView: View {
     let signOut: SignOut
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
+    @Environment(SignIn.self) private var signIn
+    @Environment(Arrival.self) private var arrival
+    @Environment(Harness.self) private var harness
+    @State private var confirmingHere = false
     @State private var showDiagnostics = false
     @State private var showAbout = false
     @State private var showVocabulary = false
@@ -26,6 +30,8 @@ struct SettingsView: View {
     @AppStorage(CompileCache.requested) private var clearRequested = false
 
     /// The toggle's identifier, for the UI suite.
+    static let runHere = "settings-run-here"
+    static let signInHere = "settings-sign-in-here"
     static let noiseSuppression = "settings-noise-suppression"
     static let workingSounds = "settings-working-sounds"
     static let earcons = "settings-earcons"
@@ -126,7 +132,26 @@ struct SettingsView: View {
                     Button("About Topo") { showAbout = true }
                 }
                 Section {
-                    Button("Sign out", role: .destructive) { Task { await signOut.act() } }
+                    if signIn.phase == .signedIn {
+                        if arrival.others == true, harness.runsElsewhere {
+                            Button("Run Topo here") { confirmingHere = true }
+                                .accessibilityIdentifier(SettingsView.runHere)
+                        }
+                        Button("Sign out", role: .destructive) { Task { await signOut.act() } }
+                    } else {
+                        Button("Sign in to Claude to run Topo here") { dismiss(); arrival.signingIn = true }
+                            .accessibilityIdentifier(SettingsView.signInHere)
+                    }
+                } footer: {
+                    if signIn.phase != .signedIn {
+                        Text("What you send from here is answered by your other devices that are signed in to Claude.")
+                    }
+                }
+                .confirmationDialog("Run Topo here?", isPresented: $confirmingHere, titleVisibility: .visible) {
+                    Button("Run Topo here") { dismiss(); Task { await harness.runHere() } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("The device running Topo now stops, and a reply it is part way through is started again here.")
                 }
                 #if DEBUG
                 // Last, and a debug build's alone: the sliders.
@@ -274,81 +299,6 @@ struct SignOut {
         forgetSurfaces()
         forgetConnections()
         forgetLogin()
-    }
-}
-
-/// The far end of a takeover: another device wrote this one's role as viewer. A value for the same
-/// reason `SignOut` is one, since what it ends is the login and everything held under it.
-///
-/// No step has a default, so a caller that leaves one out does not compile.
-struct Takeover {
-    /// The login's epoch, first, as at a sign-out.
-    var moveEpoch: @MainActor () -> Void
-    /// What was shared and not yet sent goes, and its door shuts, before anything is waited for.
-    var forgetShares: @MainActor () -> Void
-    /// What was waiting goes into the log first, while the chat and its task still stand.
-    var demoteHarness: @MainActor () async -> Void
-    /// Then the role flips.
-    var acceptDemotion: @MainActor () -> Void
-    /// The login goes, so the reply being read goes with it, as at a sign-out.
-    var stopSpeaking: @MainActor () -> Void
-    /// A viewer holds no login and keeps no memory.
-    var forgetMemory: @MainActor () -> Void
-    /// What features registered to end with the login, just before the surfaces go.
-    var runTeardowns: @MainActor () -> Void
-    /// Nor the widgets and controls the mind wrote, which would go on drawing and running.
-    var forgetSurfaces: @MainActor () -> Void
-    /// Nor any of its person's connections, and a connect in flight saves nothing after this.
-    var forgetConnections: @MainActor () -> Void
-    /// The tokens, last.
-    var forgetLogin: @MainActor () -> Void
-
-    @MainActor func act() async {
-        moveEpoch()
-        forgetShares()
-        await demoteHarness()
-        acceptDemotion()
-        stopSpeaking()
-        forgetMemory()
-        runTeardowns()
-        forgetSurfaces()
-        forgetConnections()
-        forgetLogin()
-    }
-}
-
-/// A phone that finds itself a viewer at launch — the keychain outlives a delete of the app while
-/// the lease or the role record names another device or says viewer, and a demotion decided at launch leaves an outbox on disk. What was waiting
-/// goes into the log as a limb's turns and the login and the memory go; the surfaces and a
-/// connection's token go whether or not there was a login, since the app group and the keychain
-/// item are their own and outlive one. The epoch moves whether or not there was a login, and the
-/// registered teardowns run unless the login's end has run them already: at a launch nothing has,
-/// while the arrival a takeover's role change brings about follows the takeover's own teardowns.
-struct ViewerArrival {
-    var moveEpoch: @MainActor () -> Void
-    var forgetShares: @MainActor () -> Void
-    var holdsLogin: @MainActor () -> Bool
-    var demoteHarness: @MainActor () async -> Void
-    var forgetMemory: @MainActor () -> Void
-    /// Whether the login's end has yet to run its teardowns (`LoginLife.standing`).
-    var loginStands: @MainActor () -> Bool
-    var runTeardowns: @MainActor () -> Void
-    var forgetSurfaces: @MainActor () -> Void
-    var forgetConnections: @MainActor () -> Void
-    var forgetLogin: @MainActor () -> Void
-
-    @MainActor func act() async {
-        moveEpoch()
-        forgetShares()
-        let held = holdsLogin()
-        if held {
-            await demoteHarness()
-            forgetMemory()
-        }
-        if loginStands() { runTeardowns() }
-        forgetSurfaces()
-        forgetConnections()
-        if held { forgetLogin() }
     }
 }
 #endif

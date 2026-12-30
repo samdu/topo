@@ -56,12 +56,6 @@ final class SurfaceSync {
         }
         writes = SurfaceWrites(
             records: records, runner: runner, ensureZone: ensureZone,
-            // The phone's role record, read after each read of a slot: a phone a takeover demoted
-            // writes nothing more, though its login has not ended yet.
-            mayWrite: {
-                guard let records = records() else { return false }
-                return try await DeviceRole.read(DeviceID(runner), from: records.database)?.role != .viewer
-            },
             compose: { slot, owed, read in
                 // No group to read is nothing to send just now.
                 store()?.target(slot: slot, owed: owed, over: read) ?? .later

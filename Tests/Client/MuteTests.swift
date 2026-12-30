@@ -78,8 +78,7 @@ final class MuteTests: XCTestCase {
         let harness = Harness(database: db, device: DeviceID("phone"), ensureZone: {}, defaults: defaults,
                               brain: Unanswering())
         let signIn = SignIn(login: SignedIn(), cache: LoginCache(defaults: defaults))
-        let roles = RoleSelector(database: db, device: DeviceID("phone"), defaults: defaults,
-                                 isSignedIn: { true }, ensureZone: {})
+        let arrival = Arrival(database: db, device: DeviceID("phone"), defaults: defaults)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let memory = Memory(directory: folder, store: MemoryStore(database: db), device: DeviceID("phone"),
@@ -89,7 +88,7 @@ final class MuteTests: XCTestCase {
 
         let ticker = Ticker()
         let chat = Host(ticker: ticker)
-            .environment(harness).environment(signIn).environment(roles).environment(memory)
+            .environment(harness).environment(signIn).environment(arrival).environment(memory)
             .environment(connections).environment(input).environment(speaker).environment(conversation)
             .environment(Mascot())
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
