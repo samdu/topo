@@ -669,6 +669,36 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(harness.turns.count, 204)
     }
 
+    /// Where the log's end does not show whether an old turn was ever answered, what is said waits
+    /// for the rest of the log, as it does on a phone that reads no end, and does not fail.
+    func testWordsSaidOverAnUnsureEndWaitForTheHistory() async throws {
+        let db = InMemoryRecordDatabase()
+        let log = TurnLog(database: db)
+        let old = try await log.writer(for: DeviceID("ios-old")), writer = try await log.writer(for: DeviceID("ios-earlier"))
+        let left = try await old.append(.person, "left unanswered", parents: [], at: Date(timeIntervalSinceNow: -9_000_000))
+        var last: [TurnRef] = []
+        for n in 1...600 {
+            last = [try await writer.append(n % 2 == 1 ? .person : .assistant, "line \(n).", parents: last).ref]
+        }
+        let slow = UnansweredFeed(db)
+        addTeardownBlock { slow.open() }
+        let defaults = makeDefaults()
+        let harness = Harness(database: slow, device: phone, ensureZone: {}, defaults: defaults,
+                              brain: brain(ScriptedTransport((200, reply("here"))), device: phone, defaults: defaults), leaseSleep: parked,
+                              pause: { _ in throw CancellationError() }, readPatience: .milliseconds(50))
+        let sending = Task { await harness.send("are you there") }
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertNil(harness.error)
+        let before = try await log.read()
+        XCTAssertFalse(before.turns.values.contains { $0.text == "are you there" })
+        slow.open()
+        await sending.value
+        XCTAssertNil(harness.error)
+        XCTAssertEqual(harness.turns.suffix(2).map(\.text), ["are you there", "here"])
+        let after = try await log.read()
+        XCTAssertFalse(after.heads.contains(left.ref), "the turn left unanswered was passed over")
+    }
+
     /// A sign-out during a turn closes it.
     func testASignOutClosesAnOpenTurn() async throws {
         let db = InMemoryRecordDatabase()
