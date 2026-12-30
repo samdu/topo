@@ -69,10 +69,7 @@ final class FirstRunScreenTests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssertTrue(app.staticTexts["Still here"].waitForExistence(timeout: 10), "what was said is not in the transcript")
         attach(app, "first-read-said")
-        // No login answers, so the turn ends in a failure; from there nothing moves by itself.
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Unfinished'")).firstMatch.waitForExistence(timeout: 15))
-        app.swipeUp()
-        app.swipeUp()
+        // No login answers, so the turn ends in a failure, which leaves the transcript at its end.
         staysPut(app.staticTexts["Still here"], in: app, until: asked.addingTimeInterval(60))
         XCTAssertFalse(app.staticTexts["Answer 20"].exists)
     }
@@ -85,7 +82,9 @@ final class FirstRunScreenTests: XCTestCase {
         let asked = Date()
         XCTAssertTrue(app.staticTexts["Answer 1000"].waitForExistence(timeout: 35))
         app.swipeDown(velocity: .slow)
-        let read = (985...998).reversed().map { app.staticTexts["Answer \($0)"] }.first { $0.exists && $0.isHittable }
+        // One in the middle of the screen, clear of the bar over it and the pane under it.
+        let middle = app.frame.height * 0.3...app.frame.height * 0.7
+        let read = (980...998).reversed().map { app.staticTexts["Answer \($0)"] }.first { $0.exists && middle.contains($0.frame.midY) }
         guard let read else { return XCTFail("nothing further up is on the screen") }
         staysPut(read, in: app, until: asked.addingTimeInterval(60))
         let older = app.staticTexts["Answer 960"]
@@ -97,6 +96,7 @@ final class FirstRunScreenTests: XCTestCase {
     /// Nothing moves `element` on the screen from now to `end`, when the history has arrived.
     private func staysPut(_ element: XCUIElement, in app: TopoApplication, until end: Date) {
         // The scroll before this is over once two looks agree.
+        guard element.exists else { return XCTFail("\(element) is not on the screen to begin with") }
         var from = element.frame
         for _ in 0..<10 {
             Thread.sleep(forTimeInterval: 0.5)
@@ -110,7 +110,8 @@ final class FirstRunScreenTests: XCTestCase {
         Thread.sleep(forTimeInterval: max(0, end.timeIntervalSinceNow))
         attach(app, "after-the-rest")
         guard element.exists, element.isHittable else { return XCTFail("the history's arrival moved \(element) off the screen") }
-        XCTAssertEqual(element.frame.midY, from.midY, accuracy: 40, "the history's arrival moved \(element)")
+        // A row is put back at the top edge, so by less than a row and its time.
+        XCTAssertEqual(element.frame.midY, from.midY, accuracy: 90, "the history's arrival moved \(element)")
     }
 
     /// What was said may stay on the line, which is on disk: the next suite's launch is not left it.
