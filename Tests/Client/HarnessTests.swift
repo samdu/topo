@@ -106,7 +106,7 @@ final class HarnessIntegrationTests: XCTestCase {
 
     /// A person's turn written the way a watch or a pad writes one: a limb continuing the log.
     @discardableResult
-    fileprivate func limb(_ database: any RecordDatabase, _ text: String, device: String = "watch") async throws -> Turn {
+    fileprivate func limb(_ database: any RecordDatabase, _ text: String, device: String = "watch-1") async throws -> Turn {
         let log = TurnLog(database: database)
         let writer = try await log.writer(for: DeviceID(device))
         return try await writer.append(.person, text, continuing: try await log.read())
@@ -1249,7 +1249,7 @@ final class HarnessIntegrationTests: XCTestCase {
             (529, #"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
             (200, reply("Tonight.")))
         let harness = harness(db, defaults: makeDefaults(), transport: transport)
-        let person = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        let person = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.refresh()
         await harness.answerPending()
 
@@ -1270,7 +1270,7 @@ final class HarnessIntegrationTests: XCTestCase {
             (529, #"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#))
         let harness = harness(db, defaults: makeDefaults(), transport: transport)
         await harness.refresh()
-        let person = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        let person = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.answerPending()
 
         let failed = try await log(db).map(\.text)
@@ -1285,7 +1285,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let harness = Harness(database: db, ensureZone: {}, defaults: makeDefaults(),
                               brain: AnswerFails(error: GuestBridgeError.failed(GuestBridge.owedFirst)))
-        _ = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        _ = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.refresh()
         await harness.answerPending()
 
@@ -1298,7 +1298,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let brain = FailsOnceStopped()
         let harness = Harness(database: db, ensureZone: {}, defaults: makeDefaults(), brain: brain)
-        _ = try await TurnLog(database: db).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        _ = try await TurnLog(database: db).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
         await harness.refresh()
         let pass = Task { await harness.answerPending() }
         try await eventually("the brain asked") { brain.asked }
@@ -3060,7 +3060,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let transport = ScriptedTransport((200, reply("second brain")))
         transport.duringRequest = { _ = try? await hubLease.acquire() }
         let phone = harness(db, defaults: makeDefaults(), transport: transport)
-        _ = try await TurnLog(database: store).writer(for: DeviceID("pad")).append(.person, "bins?", parents: [], nonce: "p1")
+        _ = try await TurnLog(database: store).writer(for: DeviceID("tv-1")).append(.person, "bins?", parents: [], nonce: "p1")
 
         await db.refuseReads(true, with: CKError(.networkUnavailable))
         await phone.answerPending()

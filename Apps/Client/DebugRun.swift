@@ -44,7 +44,7 @@ enum DebugRun {
     /// `empty` answers every read with nothing, which is a log with no turns, and `unread`
     /// fails every read, so the chat stays as it is before its first one. Neither takes a
     /// save: what is said stays on the line, drawn as a turn on its way. `slow` is a new phone's:
-    /// a long conversation (`SlowLog`) whose zone feed answers nothing for its first minute, and
+    /// a long conversation (`SlowLog`) whose zone feed answers nothing for its first 45 seconds, and
     /// a save is taken. Nil when the variable is absent or names none.
     static func log(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> (any RecordDatabase)? {
         switch environment[logVariable] {
@@ -55,11 +55,11 @@ enum DebugRun {
         }
     }
 
-    /// Two thousand turns in memory, and a zone feed that takes a minute from its first asking, as
+    /// Two thousand turns in memory, and a zone feed that takes 45 seconds from its first asking, as
     /// iCloud's does on a phone with no copy of the log (`ZoneMirror`).
     actor SlowLog: RecordDatabase {
         static let exchanges = 1000
-        static let wait: Duration = .seconds(60)
+        static let wait: Duration = .seconds(45)
         private let base = InMemoryRecordDatabase()
         private var seeding: Task<Void, Never>?
         private var ready: Task<Void, Never>?
