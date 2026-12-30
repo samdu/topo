@@ -134,9 +134,16 @@ import TopoCoreTesting
         #expect(await runner.claimsIn == nil)
 
         // The Mac did not come: once this lease has lapsed too, the next send is not held up for it.
-        clock.advance(60)
+        clock.advance(TurnRunner.macsSkipped - 10)
         let next = try await runner.run("and now?", model: .sonnet, nonce: "n2", known: try await log.read().ordered)
         #expect(next.assistant.text == "at once")
+
+        // The Mac may have woken since: it has its place again.
+        clock.advance(TurnRunner.macsSkipped + 1)
+        do {
+            _ = try await runner.run("still there?", model: .sonnet, nonce: "n3", known: try await log.read().ordered)
+            Issue.record("expected the turn to be left to the Mac")
+        } catch TurnRunnerError.notPrimary(.vacant) {}
     }
 
     /// Mutant: the Mac's place kept while this phone is the one answering, which would hold up

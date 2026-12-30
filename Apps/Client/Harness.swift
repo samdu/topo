@@ -2573,7 +2573,6 @@ protocol HubHeadsUp: AnyObject, Sendable {
     /// Closes the heads-up: the hub's wait for its turn ends.
     func cancel()
 }
-#endif
 
 /// The last Mac's lease this device was told of, kept across launches: where a turn is said to be
 /// waiting when nobody runs the mind and another device ran it last. An address that has changed
@@ -2592,3 +2591,4 @@ enum LastHub {
         return Lease(holder: DeviceID(holder), endpoint: endpoint, epoch: epoch, expiresAt: .distantPast, answers: true)
     }
 }
+#endif
