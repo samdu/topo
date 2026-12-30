@@ -227,6 +227,16 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(again.heads == [TurnRef(device: hub, sequence: 300)])
     }
 
+    /// A reply of a device whose clock is a month behind is after what it answers all the same.
+    @Test func aReplyDatedLongBeforeWhatItAnswersIsTheHead() async throws {
+        let last = try await history()
+        let reply = turn(hub, 300, .assistant, parents: [last], minute: -40_000)
+        _ = try await db.save([reply.record])
+        let read = try await TurnLog(database: Unwalked(db), tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [reply.ref])
+    }
+
     /// Where the others' runs are held from before it, it is known to be a head, and is one.
     @Test func anOldLastTurnIsAHeadWhereNothingCouldContinueIt() async throws {
         let left = turn(old, 1, .person, parents: [], minute: -9000)
