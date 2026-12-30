@@ -12,6 +12,8 @@ extension EnvironmentValues {
     @Entry var thingsFitBesideChat = false
     /// Whether the chat is on the screen, in front or beside the Things.
     @Entry var chatIsShown = true
+    /// The chat's buttons are drawn by the Things' bar, which is the one beside the side strip.
+    @Entry var chatBarIsInThings = false
 }
 
 /// Where the Things and the chat go on a screen. Both stay in the tree in every arrangement, so
@@ -119,6 +121,11 @@ enum ThingsPlan: Equatable {
             : CGRect(x: bounds.minX, y: start, width: bounds.width, height: length)
     }
 
+    /// Whether the Things are between the chat and the strip at the screen's side.
+    func chatIsApart(from strip: HorizontalEdge?, chatFirst: Bool) -> Bool {
+        self == .beside && strip == (chatFirst ? .trailing : .leading)
+    }
+
     private func extent(of bounds: CGRect) -> (CGFloat, CGFloat) {
         self == .beside ? (bounds.minX, bounds.maxX) : (bounds.minY, bounds.maxY)
     }
@@ -154,40 +161,47 @@ extension ThingsDesk {
 /// The signed-in screen: the chat with the Things beside it, or one of the two with a button to
 /// the other.
 struct ThingsBeside<Chat: View>: View {
+    var desk = ThingsDesk.shared
+    var controls = ChatStrip.shared
+    /// The side the strip is on where a test says it: the system's own word cannot be set.
+    var strip: HorizontalEdge?
     @ViewBuilder var chat: Chat
     @Environment(Memory.self) private var memory
-    private let desk = ThingsDesk.shared
 
     var body: some View {
-        GeometryReader { proxy in
-            halves(proxy)
+        if #available(iOS 27.1, *) {
+            StripEdge { edge in GeometryReader { halves($0, strip: strip ?? edge) } }
+        } else {
+            GeometryReader { halves($0, strip: strip) }
         }
     }
 
-    private func halves(_ proxy: GeometryProxy) -> some View {
+    private func halves(_ proxy: GeometryProxy, strip: HorizontalEdge?) -> some View {
         // The keyboard is one of the insets, so the screen is the same size with it up.
         let insets = proxy.safeAreaInsets
         let screen = CGSize(width: proxy.size.width + insets.leading + insets.trailing,
                             height: proxy.size.height + insets.top + insets.bottom)
         let plan = ThingsPlan.plan(for: screen, inFront: desk.inFront, putAway: desk.putAway)
         let both = ThingsPlan.fitsBoth(screen)
+        let apart = plan.chatIsApart(from: strip, chatFirst: desk.chatFirst)
         let (fold, folded) = Self.fold(proxy)
         return ThingsSplit(plan: plan, fold: fold, folded: folded, bounds: CGRect(origin: .zero, size: proxy.size),
                            isWide: screen.width > screen.height, desk: desk) {
-            things(both: both).modifier(ThingsShown(shown: plan != .chat))
+            things(both: both, chat: apart ? controls.controls : nil).modifier(ThingsShown(shown: plan != .chat))
         } chat: {
             chat.environment(\.toThings, toThings(plan))
                 .environment(\.thingsFitBesideNotices, screen.width >= ThingsPlan.leastBar)
                 .environment(\.thingsFitBesideChat, both)
                 .environment(\.chatIsShown, plan != .things)
+                .environment(\.chatBarIsInThings, apart)
                 .modifier(ThingsShown(shown: plan != .things))
         }
     }
 
-    private func things(both: Bool) -> ThingsView {
+    private func things(both: Bool, chat: ChatControls?) -> ThingsView {
         ThingsView(things: memory.things, desk: desk,
                    keep: { memory.keep($0, over: $1, for: $2, answer: $3) },
-                   toChat: { desk.toChat(both: both) })
+                   toChat: { desk.toChat(both: both) }, chat: chat)
     }
 
     private func toThings(_ plan: ThingsPlan) -> (@MainActor () -> Void)? {
@@ -201,6 +215,15 @@ struct ThingsBeside<Chat: View>: View {
         guard #available(iOS 27.1, *), let crease = proxy.reservedRegions(kind: .division, options: .includeInactive).first else { return (nil, false) }
         return (crease.frame, crease.isActive)
     }
+}
+
+/// Hands on the side the system has its strip on, or nil where it has none.
+@available(iOS 27.1, *)
+private struct StripEdge<Content: View>: View {
+    @Environment(\.toolbarVerticalEdge) private var edge
+    @ViewBuilder var content: (HorizontalEdge?) -> Content
+
+    var body: some View { content(edge) }
 }
 
 /// The two halves and the line between them. It alone reads where the line is, so a step of a drag
