@@ -3675,22 +3675,26 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
 
     # 16: a lent Mac that takes no suite while a run waits on buddybox: its own
     # --check refuses (its disk, say) or it is not reached, so every run sends
-    # its suites to buddybox's one slot. Said once a REPEAT while it stands.
+    # its suites to buddybox's one slot. Said once a REPEAT while it stands. A
+    # pass with nobody waiting asks no Mac, so it ends nothing said: only a Mac
+    # seen taking suites does. "Not reached at two passes running" starts over.
     try:
-        lent = set()
-        if sh.validation_waiting():
+        if not sh.validation_waiting():
+            state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lent:unreached:")}
+        else:
+            lent = set()
             before = {k[len("lent:unreached:"):] for k in state["fired"] if k.startswith("lent:unreached:")}
             said_of, unreached = decide_lent(sh.lent_status(checkout), True, before)
-            lent |= {f"lent:unreached:{h}" for h in unreached}
-            for h in unreached:
+            for h in unreached:   # what was said of a Mac not reached now stands: it has not been seen mended
+                lent |= {f"lent:unreached:{h}", f"lent:{h}"}
                 state["fired"].setdefault(f"lent:unreached:{h}", now.isoformat())
             for host, text in said_of:
                 key = f"lent:{host}"
                 lent.add(key)
                 say(key, f"{host} is lent to validation and takes no suite while runs wait on buddybox: {text}. "
                          f"`scripts/validate-host.sh status` on buddybox says it again once that is mended.")
-        state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lent:") or k in lent}
-        state["fired"].pop("lent:read", None)
+            state["fired"] = {k: v for k, v in state["fired"].items() if not k.startswith("lent:") or k in lent}
+            state["fired"].pop("lent:read", None)
     except (RuntimeError, OSError) as ex:
         say("lent:read", f"could not read the lent Macs: {ex}")
 

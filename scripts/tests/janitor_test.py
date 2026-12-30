@@ -2301,7 +2301,7 @@ class WholePass(unittest.TestCase):
         runs = {HEAD: [run()], head8: [run(number=8)]}
         return head8, self.scripted(prs=prs, runs=runs, **kw)
 
-    def test_a_lent_mac_that_refuses_is_said_while_a_run_waits_and_forgotten_after(self):
+    def test_a_lent_mac_that_refuses_is_said_while_a_run_waits_and_forgotten_once_mended(self):
         Bridge.received = []
         queue = os.path.join(self.work, "Library", "Caches", "topo-validate", "queue")
         os.makedirs(queue)
@@ -2326,6 +2326,47 @@ class WholePass(unittest.TestCase):
         os.remove(os.path.join(queue, "0000115566770913-0096103"))
         p, calls = self.run_pass(self.scripted(lent_status=refusing))
         self.assertNotIn("bash -s -- status", calls)
+
+    def lent_line(self, run_waits, status):
+        """One pass with a run waiting or none, and whether it said flat-boi takes no suite."""
+        Bridge.received = []
+        queue = os.path.join(self.work, "Library", "Caches", "topo-validate", "queue")
+        os.makedirs(queue, exist_ok=True)
+        ticket = os.path.join(queue, "0000115566770913-0096103")
+        if run_waits:
+            with open(ticket, "w") as f:
+                f.write(f"{os.getpid()}\nMon Dec  7 04:15:43 2026\nbuddy/x e71c753\ntopo_ui\n")
+        elif os.path.exists(ticket):
+            os.remove(ticket)
+        p, calls = self.run_pass(self.scripted(lent_status=status, lstart={str(os.getpid()): "Mon Dec  7 04:15:43 2026"}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual("bash -s -- status" in calls, run_waits)
+        said = "\n".join([m["body"]["text"] for m in Bridge.received] + self.undelivered())
+        return "flat-boi is lent to validation" in said
+
+    def test_a_lent_mac_said_once_is_silent_when_a_run_waits_again_after_an_idle_pass(self):
+        locked = "flat-boi: " + Lent.LOCKED
+        self.assertTrue(self.lent_line(True, locked))
+        self.assertFalse(self.lent_line(False, locked))
+        self.assertIn("lent:flat-boi", self.state_file()["fired"])
+        self.assertFalse(self.lent_line(True, locked))
+        # The REPEAT still ends the silence.
+        state = self.state_file()
+        state["fired"]["lent:flat-boi"] = ago(janitor.REPEAT + timedelta(minutes=1))
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        self.assertTrue(self.lent_line(True, locked))
+
+    def test_a_lent_mac_not_reached_is_said_once_across_an_idle_pass_which_restarts_the_two_passes(self):
+        gone = "flat-boi: not reached"
+        self.assertFalse(self.lent_line(True, gone))
+        self.assertFalse(self.lent_line(False, gone))
+        self.assertNotIn("lent:unreached:flat-boi", self.state_file()["fired"])
+        self.assertFalse(self.lent_line(True, gone), "the first of two passes running again")
+        self.assertTrue(self.lent_line(True, gone))
+        self.assertFalse(self.lent_line(False, gone))
+        self.assertFalse(self.lent_line(True, gone))
+        self.assertFalse(self.lent_line(True, gone), "said already, inside the REPEAT")
 
     def test_two_green_prs_merge_in_sequence_the_second_updated_and_revalidated_first(self):
         head8, s = self.sequenced()
