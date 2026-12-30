@@ -73,13 +73,18 @@ struct Turn: Hashable {
         return Turn.withoutThing(text)
     }
 
-    /// The line naming the open Thing: TopoCore's `OpenThing`.
-    private static let openThing = #/\[Open: things/[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?, [^\r\n]*?\]\n\n/#
+    /// The line naming the open Thing: TopoCore's `OpenThing`. It is a pattern in a string because
+    /// Swift's own regular expressions need iOS 16, and Womble runs on 15.
+    private static let openThing = #"\[Open: things/[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?, [^\r\n]*?\]\n\n"#
 
     private static func withoutThing(_ text: String) -> String {
-        let rest = text.prefixMatch(of: openThing).map { String(text[$0.range.upperBound...]) } ?? text
-        let form = rest.drop(while: { String($0) == spokenEscape })
-        return form.count < rest.count && form.prefixMatch(of: openThing) != nil ? String(rest.dropFirst(spokenEscape.count)) : rest
+        let rest = endOfThing(in: text).map { String(text[$0...]) } ?? text
+        let form = String(rest.drop(while: { String($0) == spokenEscape }))
+        return form.count < rest.count && endOfThing(in: form) != nil ? String(rest.dropFirst(spokenEscape.count)) : rest
+    }
+
+    private static func endOfThing(in text: String) -> String.Index? {
+        text.range(of: openThing, options: [.regularExpression, .anchored])?.upperBound
     }
 
     /// Nil if the record is not a well-formed turn: a sequence below 1 is not
