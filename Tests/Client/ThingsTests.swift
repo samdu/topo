@@ -755,14 +755,14 @@ final class ThingsTests: XCTestCase {
             }
             return read
         }
-        let held: Set = ["Mute replies", "Model", "Settings"]
+        let own: Set = ["Show chat"], held = own.union(["Mute replies", "Model", "Settings"])
         var read = try await titles(until: held)
         XCTAssertEqual(read, held)
         XCTAssertEqual(told, true)
 
         desk.chatFirst = false
-        read = try await titles(until: [])
-        XCTAssertEqual(read, [], "the chat's own bar touches the strip")
+        read = try await titles(until: own)
+        XCTAssertEqual(read, own, "the chat's own bar touches the strip")
         XCTAssertEqual(told, false)
 
         desk.chatFirst = true
@@ -770,8 +770,8 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(read, held)
         login.runTeardowns()
         XCTAssertNil(strip.controls)
-        read = try await titles(until: [])
-        XCTAssertEqual(read, [])
+        read = try await titles(until: own)
+        XCTAssertEqual(read, own)
     }
 
     func testTheBoundaryGoesWhereItIsPutAndLeavesEachItsLeast() throws {
