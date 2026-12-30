@@ -1190,9 +1190,11 @@ final class Harness {
         // A launch that was the one answering kept that from before it could know whether the
         // lease moved: it looks at the lease (`PrimaryLease.look()`, bounded), and the guest
         // hears as soon as the look names nobody else answering, or fails.
+        let first = ClaimOrder(known ?? []).wait(for: device, sentBy: device) == 0
         let looking = standing == .mine ? Task { [lease = leaseOfThisDevice()] in
             let clear: Bool
-            do { clear = try await lease.look() == nil } catch { clear = !(error is CancellationError) }
+            // With a Mac that may start, nobody answering is no reason to: the runner decides.
+            do { clear = try await lease.look() == nil && first } catch { clear = !(error is CancellationError) }
             if clear, !Task.isCancelled { waiting.cancel() }
         } : nil
         defer { looking?.cancel() }
@@ -1456,6 +1458,7 @@ final class Harness {
                 Perf.mark("turn.limb.saved \(turnMark)")
                 show(person)
                 nudgeHub(outcome, for: person)
+                if case .vacant = outcome { answerIfNobodyDoes() }
                 info = Self.limbInfo(outcome)
                 status = nil
                 return true
@@ -1558,11 +1561,13 @@ final class Harness {
         switch outcome {
         case .held(let held): lease = held
         case .unreachable(let held): lease = held
-        case .primary, .contended:
+        // Nobody runs the mind: the Mac that last did is told a turn waits for it to start.
+        case .vacant(let last?): lease = last
+        case .vacant(nil), .primary, .contended:
             hubLease = nil
             return
         }
-        guard HubLeaseProbe.answers(lease), lease.endpoint != nil else {
+        guard lease.answers, lease.endpoint != nil else {
             hubLease = nil
             return
         }
@@ -2072,7 +2077,11 @@ final class Harness {
             }
             served.forEach { $0.resume() }
             if woken { continue }
-            let pausing = Task { [pause] in try await pause(interval) }
+            // A turn waiting on this device's place in the order is answered then, not at the interval.
+            var next = interval
+            if let claims = await runner?.claimsIn { next = min(interval, .seconds(max(claims, 0.05))) }
+            if woken { continue }
+            let pausing = Task { [pause, next] in try await pause(next) }
             sleeping = pausing
             let slept = await withTaskCancellationHandler { await pausing.result } onCancel: { pausing.cancel() }
             sleeping = nil
@@ -2101,6 +2110,22 @@ final class Harness {
         woken = true
         sleeping?.cancel()
         await withCheckedContinuation { wakers.append($0) }
+    }
+
+    /// A turn was left for a Mac to start the mind for: once its place has passed, a pass here
+    /// answers it if no Mac has (`TurnRunner.claimsIn`). It is cancelled as a pass is.
+    private func answerIfNobodyDoes() {
+        let login = self.login, pause = self.pause
+        let waiting = Task { [weak self] in
+            guard (try? await pause(.seconds(ClaimOrder.step + 0.1))) != nil else { return }
+            guard let self, self.login == login, !Task.isCancelled else { return }
+            if self.answeringLoop { await self.wake() } else { await self.answerPending() }
+        }
+        carrying.insert(waiting)
+        Task { [weak self] in
+            await waiting.value
+            self?.carrying.remove(waiting)
+        }
     }
 
     /// One pass: if the log's newest turns are the person's with no reply, answer them as primary.
@@ -2194,6 +2219,7 @@ final class Harness {
     func answerAgain(_ ref: TurnRef) async {
         if unfinished?.ref == ref { await askAgain(); return }
         guard replyFailed.contains(ref) else { return }
+        await runner?.personAsked()
         if answeringLoop { await wake() } else { await answerPending() }
     }
 
@@ -2218,6 +2244,7 @@ final class Harness {
     func askAgain() async {
         guard unfinished != nil, let guest else { return }
         await guest.askAgain()
+        await runner?.personAsked()
         unfinished = nil
         failure = nil
         if answeringLoop { await wake() } else { await answerPending() }
@@ -2254,7 +2281,7 @@ final class Harness {
     /// look a launch makes before it has a runner and the runner it then makes share it.
     private func leaseOfThisDevice() -> PrimaryLease {
         if let lease { return lease }
-        let lease = PrimaryLease(database: database, device: device, endpoint: nil, probe: HubLeaseProbe(),
+        let lease = PrimaryLease(database: database, device: device, endpoint: nil, answers: true, probe: HolderProbe(),
                                  sleep: leaseSleep)
         self.lease = lease
         return lease
@@ -2312,14 +2339,14 @@ final class Harness {
     /// What the chat says when a turn went into the log for another device's primary to answer:
     /// the words are saved, who answers them, and that the reply comes here. It is a notice in the
     /// navigation bar, so it is short enough for two lines beside the badge on the narrowest phone.
-    /// A hub's lease is never out of reach: the phone has no socket to it, and the lease answers
-    /// a hub's only while it is fresh (`HubLeaseProbe`), which is the Mac answering.
+    /// A lease that says it answers is never out of reach while it is fresh (`HolderProbe`).
     static func limbInfo(_ outcome: LeaseOutcome) -> String {
         switch outcome {
         case .primary: "Saved. The reply will appear here."
-        case .held(let lease) where HubLeaseProbe.answers(lease),
-             .unreachable(let lease) where HubLeaseProbe.answers(lease):
+        case .held(let lease) where HolderProbe.isHub(lease.holder),
+             .unreachable(let lease) where HolderProbe.isHub(lease.holder):
             "Saved. Your Mac will answer here."
+        case .vacant: "Saved. Starting Topo…"
         case .held(let by): "Saved. \(by.holder.rawValue) will answer here."
         case .unreachable(let lease): "Saved. \(lease.holder.rawValue) will answer; it's out of reach now."
         case .contended: "Saved. Another device will answer here."

@@ -2,22 +2,25 @@ import Foundation
 import TopoCore
 import TopoTurn
 
-/// The hub's mind: while it is on and the Mac is awake, this Mac holds the primary lease and
-/// answers the person's turns from the log through a resident native Claude Code
-/// (`NativeBrain`), one pass at a time (`TurnRunner.answerPending`).
+/// The hub's mind: while it is on and the Mac is awake, this Mac may answer the person's turns
+/// from the log through a resident native Claude Code (`NativeBrain`), one pass at a time
+/// (`TurnRunner.answerPending`), and does while it holds the primary lease.
 ///
-/// **The lease.** Taken from whoever holds it (`PrimaryLease.takeOver()`) once each time the mind
-/// starts: turned on, the hub launched with it on, and each wake from sleep. Kept from then on by
+/// **The lease.** Taken from whoever holds it (`PrimaryLease.takeOver()`) only when a person asks
+/// this Mac for the mind: the switch turned on, or Try again. A launch with the switch on, a login,
+/// an update, a restart after a crash and a wake take nothing: the mind stands by, its process
+/// up and the lease unclaimed, until a person's turn waits that nobody is answering, and then
+/// claims it ahead of every phone (`ClaimOrder`). Kept from then on by
 /// the lease's own heartbeats, which every write it answers starts, and by the runner's writes,
-/// each a batch with a heartbeat. Before every pass a lease this Mac does not hold is asked for
-/// with `acquire()`, never taken: a holder this Mac yielded to keeps it until it lapses, so a
-/// phone that took it is not taken from on a timer. Every stop is `abandon()`, which stops the
+/// each a batch with a heartbeat. One that lapsed under it is taken back only while the record is
+/// still its own (`PrimaryLease.resume`). Every stop is `abandon()`, which stops the
 /// heartbeats at once and lets the record lapse one duration later, and then `settled()`, which
 /// waits for a write of the lease already out; there is no release.
 ///
 /// **Starting**, in this order, so the lease is never held by a mind that cannot answer: Claude
 /// Code's login is asked (`MindLogin`), the resident process is started, the runner made, then the
-/// lease taken. A takeover that cannot be sent is sent again, backing off, until it is answered.
+/// lease taken, by a start a person asked for. A takeover that cannot be sent is sent again,
+/// backing off, until it is answered.
 ///
 /// **Stopping.** Turning it off cancels the pass under way, abandons the lease and shuts the
 /// process down; sleep does the same but leaves the process, which the Mac suspends with
@@ -74,7 +77,9 @@ public actor HubMind {
         /// Started, and holding off the start's takeover while a phone answers the person's turn
         /// at the log's head (`HubMind.HoldOff`).
         case deferring
-        /// The loop is running.
+        /// The loop is running, the lease unclaimed since the start: a person's turn starts the mind.
+        case standby
+        /// The loop is running, and has held the lease.
         case answering
         /// On, with the Mac asleep: nothing is written until it wakes.
         case asleep
@@ -168,6 +173,8 @@ public actor HubMind {
     private let observe: @Sendable (Snapshot) -> Void
 
     private var on = false
+    /// The start under way or run was one a person asked for: it takes the lease.
+    private var asked = false
     private var asleep = false
     /// A sleep is stopping the session and cutting its turn (`willSleep`), and a wake came meanwhile.
     private var settlingSleep = false
@@ -304,12 +311,13 @@ public actor HubMind {
 
     // MARK: - The switch, sleep and wake
 
-    /// Starts the mind: login, process, runner, takeover, loop. Nothing when already on.
-    public func turnOn() async {
+    /// Starts the mind: login, process, runner, loop, and the takeover before it when a person
+    /// `asked`, which a launch that finds the switch on did not. Nothing when already on.
+    public func turnOn(asked: Bool = true) async {
         guard !on else { return }
         on = true
         if asleep { phase = .asleep; await publish(); return }
-        begin()
+        begin(asked: asked)
     }
 
     /// Stops the loop and the pass under way, lets the lease go and shuts the process down, and
@@ -343,7 +351,7 @@ public actor HubMind {
         if wokeMeanwhile {
             wokeMeanwhile = false
             asleep = false
-            if on { begin() }
+            if on { begin(asked: false) }
             return
         }
         guard on else { return }
@@ -351,7 +359,7 @@ public actor HubMind {
         await publish()
     }
 
-    /// The Mac woke: the mind starts again, taking the lease over once. A wake that comes while
+    /// The Mac woke: the mind stands by again, taking the lease from nobody. A wake that comes while
     /// the sleep before it is still stopping the session and cutting its turn waits for that: the
     /// sleep starts the mind when it is done.
     public func didWake() async {
@@ -359,14 +367,14 @@ public actor HubMind {
         if settlingSleep { wokeMeanwhile = true; return }
         asleep = false
         guard on else { return }
-        begin()
+        begin(asked: false)
     }
 
     /// Starts a mind that stopped (signed out, not started) again, from the login. Nothing while
     /// it runs, is off or the Mac is asleep.
     public func tryAgain() {
         guard on, !asleep, case .stopped = phase else { return }
-        begin()
+        begin(asked: true)
     }
 
     /// Asks for a pass. Nothing while the loop is not running. A pass waiting on a heads-up reads
@@ -385,7 +393,7 @@ public actor HubMind {
         guard !passing, requested == nil, coming == nil else { return false }
         switch phase {
         case .fetching, .starting, .deferring: return false
-        case .off, .answering, .asleep, .stopped: return true
+        case .off, .standby, .answering, .asleep, .stopped: return true
         }
     }
 
@@ -414,6 +422,8 @@ public actor HubMind {
     /// runs now, as a push's does, and the call returns true once the pass that read the log after
     /// it has ended, false at once when this Mac holds no such lease or the loop is not answering
     /// (off, asleep, stopped, starting or holding off), and false if the mind stops meanwhile.
+    /// A lease of this Mac's that it no longer holds is taken as a word that a turn waits for it
+    /// to start the mind: the pass claims by the log and the lease, as any pass does.
     /// Any number of nudges during a pass are one more pass after it; a forged one costs a read.
     ///
     /// With `stream`, the reply to the turn `mark` names is handed to it as the mind writes it
@@ -422,8 +432,8 @@ public actor HubMind {
     /// returns. What it is handed is the reply's words and where its messages and tool calls
     /// begin, nothing of a tool's; and only while this call stands, which a stop of the mind ends.
     public func nudge(holder: DeviceID, epoch: Int64, mark: String, stream: ReplyCast.Hand? = nil) async -> Bool {
-        guard on, !asleep, session != nil, phase == .answering, await holds(holder, epoch: epoch),
-              on, !asleep, session != nil, phase == .answering else { return false }
+        guard on, !asleep, session != nil, running, await hears(holder, epoch: epoch),
+              on, !asleep, session != nil, running else { return false }
         Perf.mark("hub.nudge.received nudge=\(mark)\(stream == nil ? "" : " stream")")
         let following = stream.map { cast.follow(mark, $0) }
         defer { if let following { cast.stop(following) } }
@@ -540,6 +550,16 @@ public actor HubMind {
         return held.holder == holder && held.epoch == epoch
     }
 
+    /// The loop runs, whether the lease has been claimed or not.
+    private var running: Bool { phase == .answering || phase == .standby }
+
+    /// Whether a nudge for the lease `holder` at `epoch` is for this Mac: the lease it holds, or
+    /// one of its own that lapsed, while it holds none.
+    private func hears(_ holder: DeviceID, epoch: Int64) async -> Bool {
+        if await lease.isPrimary() { return await holds(holder, epoch: epoch) }
+        return holder == device
+    }
+
     public func snapshot() async -> Snapshot {
         Snapshot(phase: phase, login: loginState, holds: await lease.isPrimary(), lastPass: lastPass,
                  passes: passes, takeovers: takeovers, mind: await brain.describe(),
@@ -551,7 +571,8 @@ public actor HubMind {
 
     // MARK: - Inside
 
-    private func begin() {
+    private func begin(asked: Bool) {
+        self.asked = asked
         generation += 1
         failures = 0
         let g = generation
@@ -642,8 +663,11 @@ public actor HubMind {
             return
         }
         guard current(g), let runner = await made(g) else { return }
-        guard await heldOff(g), await tookOver(g, since: mark) else { return }
-        phase = .answering
+        if asked {
+            guard await heldOff(g), await tookOver(g, since: mark) else { return }
+        }
+        guard current(g) else { return }
+        phase = asked ? .answering : .standby
         requested = .start
         await publish()
         while current(g) {
@@ -729,7 +753,7 @@ public actor HubMind {
         let goReason = holding ? nil : "none"
         if now.timeIntervalSince(began) >= bound { return .go("bound") }
         guard leaseRead else { return .hold(nil) }
-        guard let lease, lease.holder != device, !HubLeaseProbe.isHub(lease.holder) else { return .go(goReason ?? "holder") }
+        guard let lease, lease.holder != device, !HolderProbe.isHub(lease.holder) else { return .go(goReason ?? "holder") }
         guard !lease.isExpired(at: now) else { return .go(goReason ?? "lapsed") }
         guard let transcript else { return .hold(nil) }
         // A turn the feed has not shown yet is not in the heads: a log read short of its end says
@@ -760,7 +784,7 @@ public actor HubMind {
                 leaseRead = false
             }
             let read = now()
-            if leaseRead, let lease, lease.holder != device, !HubLeaseProbe.isHub(lease.holder), !lease.isExpired(at: read) {
+            if leaseRead, let lease, lease.holder != device, !HolderProbe.isHub(lease.holder), !lease.isExpired(at: read) {
                 transcript = try? await log.read()
             }
             guard current(g) else { return false }
@@ -815,7 +839,7 @@ public actor HubMind {
         if waiting == pausing { waiting = nil }
     }
 
-    /// One pass: the lease asked for if this Mac does not hold it, then whatever waits answered.
+    /// One pass: whatever waits answered, the lease claimed for it by the runner if nobody holds it.
     /// Every claim of it is made since the session's `mark`, so none is made after a stop's
     /// abandon. A reason to stop the mind, or nil.
     private func pass(_ runner: TurnRunner, _ source: Trigger, _ g: Int, since mark: Int,
@@ -823,12 +847,12 @@ public actor HubMind {
         passes += 1
         clock.begin(source.rawValue)
         if !(await lease.isPrimary()) {
-            // Lapsed, or taken: asked for, never taken from a holder this Mac yielded to.
+            // Its own, lapsed under it with nobody having claimed: taken back. Any other is claimed
+            // by the runner alone, for a person's turn that waits.
             do {
-                let outcome = try await lease.acquire(since: mark)
-                Perf.mark("hub.lease.acquire \(Self.name(of: outcome))")
+                if try await lease.resume(since: mark) { Perf.mark("hub.lease.resume") }
             } catch {
-                Perf.mark("hub.lease.acquire.failed \(Self.kind(of: error))")
+                Perf.mark("hub.lease.resume.failed \(Self.kind(of: error))")
             }
         }
         let outcome: Pass.Outcome
@@ -879,10 +903,12 @@ public actor HubMind {
             }
             outcome = .failed(Self.kind(of: error))
         }
+        let holds = await lease.isPrimary()
         guard current(g) else {
             clock.end("cancelled")
             return (nil, nil)
         }
+        if phase == .standby, holds { phase = .answering }
         clock.end(Self.name(of: outcome))
         lastPass = Pass(outcome: outcome, trigger: source, at: Date())
         await publish()
@@ -969,6 +995,7 @@ public actor HubMind {
         case .primary: "primary"
         case .held: "held"
         case .unreachable: "unreachable"
+        case .vacant: "vacant"
         case .contended: "contended"
         }
     }
@@ -1006,6 +1033,7 @@ extension HubMind.Phase {
         case .fetching: "fetching"
         case .starting: "starting"
         case .deferring: "deferring"
+        case .standby: "standby"
         case .answering: "answering"
         case .asleep: "asleep"
         case .stopped(let stop): "stopped " + HubMind.name(of: stop)

@@ -2505,7 +2505,7 @@ extension GuestBridgeTests {
         let guest = ScriptedGuest(home: home, script: [])
         let relaunched = GuestBridge(conversation: guest, ledger: ledgerFile)
         let log = TurnLog(database: db)
-        let lease = PrimaryLease(database: db, device: phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        let lease = PrimaryLease(database: db, device: phone, endpoint: nil, probe: HolderProbe(), sleep: parked)
         let again = TurnRunner(log: log, writer: try await log.writer(for: phone), lease: lease, brain: relaunched)
         let result = try await again.run("capital of France?", model: .sonnet, nonce: "n1", known: nil)
         XCTAssertEqual(result.assistant.text, "Paris.")

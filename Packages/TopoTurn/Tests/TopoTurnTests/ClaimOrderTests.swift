@@ -1,0 +1,184 @@
+import Foundation
+import Testing
+import TopoCore
+import TopoCoreTesting
+@testable import TopoTurn
+
+/// Who starts the mind when nobody runs it: only a message nobody has answered does, Macs first,
+/// then the device in hand, then the rest by who ran it last.
+@Suite struct ClaimOrderTests {
+    static let macA = DeviceID("mac-" + UUID().uuidString.lowercased())
+    static let macB = DeviceID("mac-" + UUID().uuidString.lowercased())
+    static let phone = DeviceID("ios-1A2B3C4D"), pad = DeviceID("ios-5E6F7A8B"), watch = DeviceID("watch-1A2B3C4D")
+    static let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    static func turn(_ device: DeviceID, _ n: Int64, _ role: Turn.Role, at: TimeInterval, after: [TurnRef] = []) -> Turn {
+        Turn(ref: TurnRef(device: device, sequence: n), parents: after, role: role, text: "x", at: start + at)
+    }
+
+    static func ran(_ devices: DeviceID...) -> ClaimOrder {
+        ClaimOrder(devices.enumerated().map { turn($1, 1, .assistant, at: -Double($0)) })
+    }
+
+    @Test func macsGoFirstTheMostRecentAheadThenTheDeviceInHandThenTheRest() {
+        let order = Self.ran(Self.phone, Self.macB, Self.pad, Self.macA)
+        func wait(_ device: DeviceID, from sender: DeviceID = Self.pad) -> TimeInterval { order.wait(for: device, sentBy: sender) }
+        #expect(wait(Self.macB) == 0)
+        #expect(wait(Self.macA) == ClaimOrder.macStep)
+        // The device in hand waits for a Mac alone, though the phone ran the mind since.
+        #expect(wait(Self.pad) == ClaimOrder.step)
+        #expect(wait(Self.phone) == 2 * ClaimOrder.step)
+        // Every place is its own: no two devices claim at once.
+        let all = [Self.macA, Self.macB, Self.pad, Self.phone].map { wait($0) }
+        #expect(Set(all).count == all.count)
+    }
+
+    @Test func aSenderThatRunsNoMindKeepsNoPlace() {
+        let order = Self.ran(Self.phone, Self.pad)
+        #expect(order.wait(for: Self.phone, sentBy: Self.watch) == 0)
+        #expect(order.wait(for: Self.pad, sentBy: Self.watch) == ClaimOrder.step)
+    }
+
+    @Test func aPhoneAloneWaitsForNobody() {
+        #expect(ClaimOrder().wait(for: Self.phone, sentBy: Self.phone) == 0)
+        #expect(Self.ran(Self.phone).wait(for: Self.phone, sentBy: Self.phone) == 0)
+        #expect(Self.ran(Self.macA, Self.phone).wait(for: Self.phone, sentBy: Self.phone, skippingMacs: true) == 0)
+    }
+
+    /// Mutant: a read of the log's end alone forgetting the Mac that last answered before it.
+    @Test func aReadOfTheLogsEndKeepsWhoRanBeforeIt() {
+        var order = Self.ran(Self.macA, Self.phone)
+        order.note([Self.turn(Self.pad, 9, .assistant, at: 50), Self.turn(Self.phone, 9, .person, at: 60)])
+        #expect(order.ran == [Self.pad, Self.macA, Self.phone])
+    }
+
+    // MARK: The runner
+
+    /// A log whose last reply is `device`'s, then a message `sender` sent.
+    static func log(_ db: InMemoryRecordDatabase, repliedBy device: DeviceID, sentBy sender: DeviceID?) async throws {
+        let log = TurnLog(database: db)
+        let asker = try await log.writer(for: phone)
+        let person = try await asker.append(.person, "hello", continuing: try await log.read())
+        let answerer = device == phone ? asker : try await log.writer(for: device)
+        _ = try await answerer.append(.assistant, "hi", parents: [person.ref], nonce: "r1")
+        guard let sender else { return }
+        let writer = sender == phone ? asker : sender == device ? answerer : try await log.writer(for: sender)
+        _ = try await writer.append(.person, "bins?", continuing: try await log.read())
+    }
+
+    static func lease(_ db: InMemoryRecordDatabase) async -> Lease? { await db.current(Lease.recordID).flatMap(Lease.init(record:)) }
+
+    /// The owner's rule: silence moves nothing. The Mac's lease has lapsed and nothing waits, so no
+    /// pass of a phone's touches the lease, however long it goes on.
+    @Test func withNothingWaitingNoPassEverClaims() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: nil)
+        let hub = PrimaryLease(database: db, device: Self.macA, endpoint: nil, answers: true, probe: HolderProbe(),
+                               now: clock.now, monotonic: clock.uptime, sleep: HubLeaseTests.parked)
+        guard case .primary = try await hub.takeOver() else { Issue.record("the hub's claim"); return }
+        let before = await Self.lease(db)
+        let (runner, lease) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(), probe: HolderProbe(), clock: clock)
+        for _ in 0..<50 {
+            clock.advance(60)
+            #expect(try await runner.answerPending(model: .sonnet) == nil)
+        }
+        #expect(await Self.lease(db) == before)
+        #expect(!(await lease.isPrimary()))
+    }
+
+    /// Mutant: a phone's fresh lease claimed over by another phone's send, as when only a Mac's
+    /// was deferred to: two minds at once.
+    @Test func aPhoneDefersToAnotherPhoneThatIsAnswering() async throws {
+        let db = InMemoryRecordDatabase()
+        let pad = PrimaryLease(database: db, device: Self.pad, endpoint: nil, answers: true, probe: HolderProbe(), sleep: HubLeaseTests.parked)
+        guard case .primary = try await pad.acquire() else { Issue.record("the pad's claim"); return }
+        let brain = ScriptedBrain(.success("no"))
+        brain.hears = true
+        let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: brain, probe: HolderProbe())
+        do {
+            _ = try await runner.run("bins?", model: .sonnet, nonce: "n1", known: [])
+            Issue.record("expected not primary")
+        } catch TurnRunnerError.notPrimary(.held(let by)) {
+            #expect(by.holder == Self.pad)
+        }
+        #expect(brain.heard.isEmpty && brain.requests.isEmpty)
+        #expect(await pad.isPrimary())
+    }
+
+    @Test func aSendWithNobodyRunningIsLeftToTheMacAndThenAnsweredHere() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: nil)
+        let known = try await TurnLog(database: db).read().ordered
+        let brain = ScriptedBrain(.success("from the phone"), .success("at once"))
+        brain.hears = true
+        let (runner, lease) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: brain, probe: HolderProbe(),
+                                                   clock: clock, standing: .mine)
+        // Mutant: the brain told the words ahead of the Mac's place, since this phone ran last.
+        do {
+            _ = try await runner.run("bins?", model: .sonnet, nonce: "n1", known: known)
+            Issue.record("expected the turn to be left to the Mac")
+        } catch TurnRunnerError.notPrimary(.vacant) {}
+        #expect(brain.heard.isEmpty)
+        #expect(await Self.lease(db) == nil)
+        // The caller writes it as a limb's.
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: Self.phone).append(.person, "bins?", continuing: try await log.read(), nonce: "n1")
+
+        clock.advance(ClaimOrder.step - 0.5)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(await runner.claimsIn == 0.5)
+        #expect(await Self.lease(db) == nil)
+        clock.advance(0.5)
+        #expect(try await runner.answerPending(model: .sonnet)?.text == "from the phone")
+        #expect(await lease.isPrimary())
+        #expect(await runner.claimsIn == nil)
+
+        // The Mac did not come: once this lease has lapsed too, the next send is not held up for it.
+        clock.advance(60)
+        let next = try await runner.run("and now?", model: .sonnet, nonce: "n2", known: try await log.read().ordered)
+        #expect(next.assistant.text == "at once")
+    }
+
+    @Test func aMacThatClaimsInItsPlaceIsLeftToAnswer() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.macA, sentBy: Self.phone)
+        let brain = ScriptedBrain(.success("no"))
+        let (runner, lease) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: brain, probe: HolderProbe(), clock: clock)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        let hub = PrimaryLease(database: db, device: Self.macA, endpoint: nil, answers: true, probe: HolderProbe(),
+                               now: clock.now, monotonic: clock.uptime, sleep: HubLeaseTests.parked)
+        guard case .primary = try await hub.acquire() else { Issue.record("the hub's claim"); return }
+        clock.advance(ClaimOrder.step)
+        await #expect(throws: TurnRunnerError.self) { try await runner.answerPending(model: .sonnet) }
+        #expect(!(await lease.isPrimary()))
+        #expect(brain.requests.isEmpty)
+    }
+
+    @Test func aWatchsMessageIsAnsweredByThePhoneThatRanLast() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.phone, sentBy: Self.watch)
+        let (pad, _) = try await makeRunner(database: db, device: Self.pad.rawValue, brain: ScriptedBrain(.success("pad")), probe: HolderProbe(), clock: clock)
+        #expect(try await pad.answerPending(model: .sonnet) == nil)
+        let (phone, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("phone")), probe: HolderProbe(), clock: clock)
+        #expect(try await phone.answerPending(model: .sonnet)?.text == "phone")
+    }
+
+    @Test func aPhoneWhoseBrainKeepsFailingLetsTheLeaseGo() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        try await Self.log(db, repliedBy: Self.phone, sentBy: Self.phone)
+        let brain = ScriptedBrain()
+        let (runner, lease) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: brain, probe: HolderProbe(), clock: clock)
+        for n in 1...TurnRunner.failuresBeforeStandingDown {
+            #expect(n == 1 || (await lease.isPrimary()))
+            await #expect(throws: TurnRunnerError.self) { try await runner.answerPending(model: .sonnet) }
+        }
+        #expect(!(await lease.isPrimary()))
+        // Another device has its chance: nothing here claims meanwhile.
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(brain.requests.count == TurnRunner.failuresBeforeStandingDown)
+        // The person asks here: it tries again at once.
+        await runner.personAsked()
+        await #expect(throws: TurnRunnerError.self) { try await runner.answerPending(model: .sonnet) }
+        #expect(brain.requests.count == TurnRunner.failuresBeforeStandingDown + 1)
+    }
+}

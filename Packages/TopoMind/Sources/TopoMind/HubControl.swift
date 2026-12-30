@@ -61,12 +61,16 @@ public struct HubLaunch: Sendable, Equatable {
 /// a shell can set (`defaults write zone.hexagon.topo.hub mind.on -bool true`, `scripts/hub-mind.sh`).
 /// The mind follows what the defaults say whenever it is asked to (`follow`): at launch, at the
 /// hub's 10 s refresh, and at SIGUSR1. Each change is applied after the one before it, so the mind
-/// ends where the switch did however fast it is flipped.
+/// ends where the switch did however fast it is flipped. A switch turned on takes the mind; one a
+/// launch finds on has it stand by (`HubMind.turnOn(asked:)`).
 public actor MindSwitch {
     private let mind: HubMind
     private let domain: String
     private let key: String
     private var last: Task<Void, Never>?
+    /// The switch has been read once: what it says from then on is a person's doing, and what it
+    /// said at the launch is not.
+    private var read = false
 
     public init(mind: HubMind, domain: String = HubLaunch.domain, key: String) {
         self.mind = mind
@@ -84,7 +88,8 @@ public actor MindSwitch {
     /// switch is (off: the process is gone).
     public func set(_ on: Bool) async {
         Self.keep(on, domain: domain, key: key)
-        await apply(on)
+        read = true
+        await apply(on, asked: true)
     }
 
     /// Writes the switch to the defaults, where another process reads it at once.
@@ -97,15 +102,17 @@ public actor MindSwitch {
     @discardableResult
     public func follow() async -> Bool {
         let on = Self.persisted(domain: domain, key: key)
-        await apply(on)
+        let asked = read
+        read = true
+        await apply(on, asked: asked)
         return on
     }
 
-    private func apply(_ on: Bool) async {
+    private func apply(_ on: Bool, asked: Bool) async {
         let before = last
         let applying = Task { [mind] in
             await before?.value
-            if on { await mind.turnOn() } else { await mind.turnOff() }
+            if on { await mind.turnOn(asked: asked) } else { await mind.turnOff() }
         }
         last = applying
         await applying.value

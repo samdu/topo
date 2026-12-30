@@ -151,7 +151,7 @@ import TopoCoreTesting
                                probe: NoSocketProbe(), sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         _ = try await hub.takeOver()
         try await limbSays("earlier", in: store, nonce: "w1")
-        let (runner, _) = try await makeRunner(database: store, brain: brain, probe: HubLeaseProbe(), standing: .elsewhere)
+        let (runner, _) = try await makeRunner(database: store, brain: brain, probe: HolderProbe(), standing: .elsewhere)
         do {
             _ = try await runner.run("hi", model: .sonnet, nonce: "n1", known: [])
             Issue.record("the phone answered")

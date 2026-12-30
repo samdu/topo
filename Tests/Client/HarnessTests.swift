@@ -115,7 +115,7 @@ final class HarnessIntegrationTests: XCTestCase {
     /// Another device's lease, claimed over whoever holds it: a hub waking, or a device with no socket.
     fileprivate func claim(_ database: any RecordDatabase, as device: String) async throws -> PrimaryLease {
         let lease = PrimaryLease(database: database, device: DeviceID(device), endpoint: nil,
-                                 answers: HubLeaseProbe.isHub(DeviceID(device)), probe: NoSocketProbe(),
+                                 answers: HolderProbe.isHub(DeviceID(device)), probe: NoSocketProbe(),
                                  sleep: parked)
         guard case .primary = try await lease.acquire() else {
             XCTFail("\(device) should have claimed the lease")
@@ -1363,7 +1363,7 @@ final class HarnessIntegrationTests: XCTestCase {
     // MARK: Not primary
 
     /// A phone launched while the hub holds a fresh lease has yielded to nothing and has no socket
-    /// to ask it by: its lease takes the hub's word from the lease record (`HubLeaseProbe`), so the
+    /// to ask it by: its lease takes the hub's word from the lease record (`HolderProbe`), so the
     /// words go in the log as a limb's, the guest is not asked, the hub keeps the lease, the bar
     /// says the Mac answers, and the next launch knows where it stands.
     func testAPhoneDefersToAHubsFreshLeaseWithoutClaimingOverIt() async throws {
@@ -2139,7 +2139,7 @@ final class HarnessIntegrationTests: XCTestCase {
         await phone.retry()
         try await eventually("the stream drawn") { phone.writing == "Hello there." }
         try await eventually("the hub's reply saved") { try await TurnLog(database: db).read().ordered.count == 2 }
-        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked))
+        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(), sleep: parked))
         XCTAssertNil(phone.writing)
         await phone.refresh()
         XCTAssertEqual(phone.turns.map(\.text), [SpokenMark.marked("hi?"), "Hello there."])
@@ -2212,7 +2212,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let defaults = makeDefaults()
         let transport = ScriptedTransport((200, reply("one back")), (200, reply("never")))
         let phone = harness(db, defaults: defaults, transport: transport)
-        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(),
+        phone.adopt(PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(),
                                  now: { clock.wall }, monotonic: clock.now, sleep: parked))
         await phone.send("first")
         let logged1 = try await log(db).map(\.text)
@@ -2243,7 +2243,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let defaults = makeDefaults()
         let phone = harness(db, defaults: defaults, transport: ScriptedTransport((200, reply("one back"))))
-        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(), sleep: parked)
         phone.adopt(lease)
         await phone.send("first")
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }
@@ -2265,7 +2265,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let defaults = makeDefaults()
         let transport = ScriptedTransport((200, reply("one back")), (500, "{}"))
         let phone = harness(db, defaults: defaults, transport: transport)
-        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HubLeaseProbe(), sleep: parked)
+        let lease = PrimaryLease(database: db, device: self.phone, endpoint: nil, probe: HolderProbe(), sleep: parked)
         phone.adopt(lease)
         await phone.send("first")
         try await eventually("the standing kept") { defaults.string(forKey: "topo.harness.standing") == "mine" }

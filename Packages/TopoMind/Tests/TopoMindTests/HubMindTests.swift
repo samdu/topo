@@ -253,7 +253,7 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         #expect(await h.leaseTag() == tag)
     }
 
-    @Test func sleepStopsRenewalsAndWakeTakesOverOnce() async throws {
+    @Test func sleepStopsRenewalsAndAWakeTakesTheLeaseFromNobody() async throws {
         let h = try HubRig()
         let hub = h.hub()
         await hub.turnOn()
@@ -273,15 +273,72 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         let phone = try await h.phoneHoldingLease()
         #expect(await h.lease()?.holder == h.phoneID)
 
+        // Mutant: the wake's own takeover, or a pass that asks for the lease with nothing waiting.
         await hub.didWake()
-        #expect(await eventually { await h.lease()?.holder == h.hubID })
-        #expect(await hub.snapshot().takeovers == 2)
+        #expect(await eventually { await hub.snapshot().phase == .standby })
+        try await Task.sleep(for: .seconds(1))
+        #expect(await h.lease()?.holder == h.phoneID)
+
+        // The phone goes: its lease lapses, and silence moves nothing.
+        await phone.abandon()
+        #expect(await eventually { await h.lease()?.isExpired(at: Date()) == true })
+        let lapsed = await h.leaseTag()
+        try await Task.sleep(for: .seconds(1))
+        #expect(await h.leaseTag() == lapsed)
+        #expect(await hub.snapshot().phase == .standby)
+
+        // The person sends: the Mac starts the mind.
         try await h.phoneSays("good morning")
         #expect(try await eventually { try await h.replies().count == 1 })
-        try await Task.sleep(for: .seconds(1))
-        #expect(await hub.snapshot().takeovers == 2)
+        #expect(await h.lease()?.holder == h.hubID)
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        #expect(await hub.snapshot().takeovers == 1)
+        await hub.turnOff()
+    }
 
+    /// A launch with the switch on (a login, an update, a restart after a crash) claims nothing,
+    /// and a nudge for the lease this Mac last held has it answer at once.
+    @Test func aLaunchStandsByUntilAPersonsTurnWaits() async throws {
+        let h = try HubRig()
+        let clock = StillClock()
+        let hub = h.hub(still: clock)
+        await hub.turnOn(asked: false)
+        #expect(await eventually { await hub.snapshot().passes == 1 })
+        #expect(await hub.snapshot().phase == .standby)
+        #expect(await h.lease() == nil)
+        #expect(await hub.rests)
+        // The inbox's words are not a person's: they start no mind.
+        #expect(!(await hub.hear("a parcel came")))
+        let said = try await h.phoneSays("hello")
+        #expect(await hub.nudge(holder: h.hubID, epoch: 7, mark: HubMind.mark(of: said.nonce)))
+        #expect(try await h.replies().count == 1)
+        #expect(await hub.snapshot().phase == .answering)
+        #expect(await hub.snapshot().takeovers == 0)
+        await hub.turnOff()
+    }
+
+    /// A lease that lapsed under a running mind, with nobody having claimed, is its own to take
+    /// back; one another device has claimed is not.
+    @Test func aLeaseThatLapsedUnderTheMindIsTakenBackOnlyWhileItIsItsOwn() async throws {
+        let h = try HubRig()
+        let clock = StillClock()
+        let hub = h.hub(still: clock)
+        await hub.turnOn()
+        #expect(await eventually { let s = await hub.snapshot(); return s.holds && s.passes == 1 })
+        clock.advance(fast.duration + 1)
+        await hub.trigger(.push)
+        #expect(await eventually { await hub.snapshot().passes == 2 })
+        #expect(await hub.snapshot().holds)
+
+        clock.advance(fast.duration + 1)
+        let phone = try await h.phoneHoldingLease(on: clock)
         await phone.abandon()
+        clock.advance(fast.duration + 1)
+        let theirs = await h.leaseTag()
+        await hub.trigger(.push)
+        #expect(await eventually { await hub.snapshot().passes == 3 })
+        #expect(await h.leaseTag() == theirs)
+        #expect(await hub.snapshot().holds == false)
         await hub.turnOff()
     }
 

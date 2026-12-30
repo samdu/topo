@@ -219,7 +219,7 @@ final class RoleSelector {
         defer { taking = nil }
         do {
             taking = "Checking who is primary…"
-            let lease = PrimaryLease(database: database, device: device, endpoint: nil, probe: NeverConfirms(), timing: timing)
+            let lease = PrimaryLease(database: database, device: device, endpoint: nil, answers: true, probe: NeverConfirms(), timing: timing)
             if let record = try await database.fetch(Lease.recordID), let current = Lease(record: record), current.holder != device {
                 if !current.isExpired(at: Date()) {
                     let wait = min(current.expiresAt.timeIntervalSinceNow, timing.duration)

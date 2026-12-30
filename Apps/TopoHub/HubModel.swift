@@ -307,8 +307,8 @@ final class HubModel {
         await hubMind.shutdown(stopping: inbox)
     }
 
-    /// Sleep stops the mind's loop and lets the lease go before the Mac sleeps; wake takes it
-    /// over again. The sleep's work is waited for, a bounded moment, on the notification's own
+    /// Sleep stops the mind's loop and lets the lease go before the Mac sleeps; a wake has it
+    /// stand by. The sleep's work is waited for, a bounded moment, on the notification's own
     /// thread, so the lease is abandoned before the system goes on to sleep.
     private func watchSleep() {
         let center = NSWorkspace.shared.notificationCenter
@@ -622,7 +622,7 @@ final class HubModel {
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
         let mind = HubMind(
-            database: database, device: device, endpoint: endpoint, probe: SocketLeaseProbe(),
+            database: database, device: device, endpoint: endpoint, probe: HolderProbe(),
             brain: NativeBrain(configuration),
             login: { await MindLogin.check(configuration) },
             prepare: { try MindHome.prepare(work: work, config: config) },
