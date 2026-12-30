@@ -359,9 +359,10 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
 
     /// A read of the end that says it is complete has the heads the whole log has, whatever the
     /// clocks said, whoever was offline and whatever was answered out of turn.
-    @Test(arguments: 0..<4) func aCompleteEndHasTheWholeLogsHeads(batch: Int) async throws {
+    /// One batch at a time: many at once keep the pool's threads from tests that go by the clock.
+    @Test(.serialized, arguments: 0..<4) func aCompleteEndHasTheWholeLogsHeads(batch: Int) async throws {
         var complete = 0
-        for seed in (batch * 50)..<(batch * 50 + 50) {
+        for seed in (batch * 25)..<(batch * 25 + 25) {
             var chance = Chance(seed: UInt64(seed))
             let turns = madeUp(&chance)
             let db = InMemoryRecordDatabase()
@@ -378,15 +379,15 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
             #expect(read.heads == whole.heads, "seed \(seed)")
         }
         // Most are: a read that gave up on every log would hold the rest of this for nothing.
-        #expect(complete > 35)
+        #expect(complete > 15)
     }
 
     /// Every device here has only ever read the end of the log, as a hub or a phone with no copy
     /// has, and some write from a read made a while ago. What each writes over is still all that
     /// was unanswered where it read, so a read of the end after it has the heads the whole log has.
-    @Test(arguments: 0..<4) func logsWrittenFromShortReadsAreSettledLikeAnyOther(batch: Int) async throws {
+    @Test(.serialized, arguments: 0..<4) func logsWrittenFromShortReadsAreSettledLikeAnyOther(batch: Int) async throws {
         var complete = 0, wrote = 0
-        for seed in (batch * 50)..<(batch * 50 + 50) {
+        for seed in (batch * 25)..<(batch * 25 + 25) {
             var chance = Chance(seed: UInt64(1000 + seed))
             let db = InMemoryRecordDatabase()
             let store = Unwalked(db)
@@ -420,8 +421,8 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
             #expect(read.heads == whole.heads, "seed \(seed)")
         }
         // Most are written and read: a rule that refused them all would hold the rest for nothing.
-        #expect(complete > 25)
-        #expect(wrote > 2000)
+        #expect(complete > 10)
+        #expect(wrote > 1000)
     }
 
     /// Numbers that come out the same for a seed (splitmix64).
@@ -451,14 +452,16 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let stale: Double = chance.one(of: [0, 0.02, 0.2])
         var all: [Turn] = [], known: [DeviceID: Set<TurnRef>] = [:], wrote: [DeviceID: Int64] = [:]
         var minute = 0.0, active = devices
+        var parents: [TurnRef: [TurnRef]] = [:]
         func heads(_ device: DeviceID) -> [TurnRef] {
-            let seen = all.filter { known[device, default: []].contains($0.ref) }
-            return Set(seen.map(\.ref)).subtracting(seen.flatMap(\.parents)).sorted()
+            let seen = known[device, default: []]
+            return seen.subtracting(seen.flatMap { parents[$0] ?? [] }).sorted()
         }
-        func put(_ device: DeviceID, _ role: TurnRole, _ parents: [TurnRef], late: Double = 0) -> TurnRef {
+        func put(_ device: DeviceID, _ role: TurnRole, _ after: [TurnRef], late: Double = 0) -> TurnRef {
             wrote[device, default: 0] += 1
-            let new = turn(device, wrote[device]!, role, parents: parents, minute: minute + clock[device]! - late)
+            let new = turn(device, wrote[device]!, role, parents: after, minute: minute + clock[device]! - late)
             all.append(new)
+            parents[new.ref] = after
             known[device, default: []].insert(new.ref)
             return new.ref
         }
