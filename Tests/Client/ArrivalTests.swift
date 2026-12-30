@@ -77,8 +77,10 @@ final class ArrivalTests: XCTestCase {
     func testADevicesRecordFollowsItsLogin() async throws {
         let db = InMemoryRecordDatabase()
         var login = false
+        // Past the day's one write, which the app hosting the tests has made.
+        let now = Date(timeIntervalSinceNow: 2 * DeviceRecord.interval)
         func keep() async -> Bool? {
-            await DeviceRecord.keep(database: db, device: me, ensureZone: {}, signedIn: { login })
+            await DeviceRecord.keep(database: db, device: me, ensureZone: {}, signedIn: { login }, now: now)
             return try? await DeviceDirectory(database: db).device(me)?.signedIn
         }
         let before = await keep()
