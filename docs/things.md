@@ -12,11 +12,11 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 - Topo's own reads and writes of the folder are `Memory`'s on the phone, and on the hub `HubMemory`'s reads, through `VaultMirror`; a page is served from the snapshot `Memory` holds.
 - `topo.save` is done only when the save is in the file.
 - `thing` is not on `RemoteCallRunner.allowed`.
-- The hub links to the vault and never syncs it: the phone's mirror keeps its baseline in that folder, and a second one there would take each one's changes for the other's deletions. Each record environment has a link of its own, since each has a phone, and a folder, of its own.
+- No device syncs a vault in iCloud Drive with the store, and the hub links to it: a baseline shared by two would take each one's changes for the other's deletions. Each record environment has a link of its own, since each has a phone, and a folder, of its own.
 
 ## What one is
 
-A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any files it uses beside it and in folders of its own. Text goes wherever the memory syncs. A picture, a font or any other file that is not text (`Thing.others`) is read from the folder as the page asks for it, at most 50 MB each, and stays on the device that has it: the mirror carries text only, and a page elsewhere finds it missing. `ThingsSkill` in TopoTools tells both minds how to make one.
+A folder in the memory, `things/<slug>/`, so it is on every device the memory is on, and there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any files it uses beside it and in folders of its own. Text goes wherever the memory syncs. A picture, a font or any other file that is not text (`Thing.others`) is read from the folder as the page asks for it, at most 50 MB each, and goes where the folder does: iCloud Drive carries it to every device, while a memory on one device syncs text only, and a page elsewhere finds it missing. `ThingsSkill` in TopoTools tells both minds how to make one.
 
 `AGENTS.md` is its brief: what it is for, what was decided and how its data is laid out. Every Thing is to have one, and one without is shown all the same; `topo thing` says it is missing. Changing it does not load the page again.
 
@@ -54,7 +54,7 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 
 ## Both sides
 
-The hub's mind makes Things as the phone's does, in the same folder: with more than one device the vault is in iCloud Drive, and the hub keeps no copy of it. The phone says which folder it is (`VaultPlace`, the record `memory/home`, whose `branch` is the device that said it), a second device whose memory is on itself leaves that standing, and `HubMemory` (`Packages/TopoMind`) links to it from the mind's working directory, as `memory` for a released hub and `memory-development` for a development-signed one. The link is made or moved as the hub starts, as the mind is asked a turn and at each `topo thing`, one ask of iCloud at a time. The hub syncs nothing and writes nothing in the vault's `.topo`, which is the phone's mirror's.
+The hub's mind makes Things as the phone's does, in the same folder: with more than one device the vault is in iCloud Drive, and the hub keeps no copy of it. A phone or an iPad says which folder it is (`VaultPlace`, the record `memory/home`, whose `branch` is the device that said it; `docs/memory.md`), one whose memory is on itself leaves that standing, and `HubMemory` (`Packages/TopoMind`) links to it from the mind's working directory, as `memory` for a released hub and `memory-development` for a development-signed one. The link is made or moved as the hub starts, as the mind is asked a turn and at each `topo thing`, one ask of iCloud at a time. The hub syncs nothing and writes nothing in the vault's `.topo`; what two devices wrote of one file at once it keeps both of, as a phone does.
 
 Where there is no folder to link to, `topo thing` says why and the mind tells the person: the vault is still on the phone, and is moved from the Memory screen; no phone has said where it is; its folder has not reached this Mac; macOS or its permissions keep the folder from this Mac, which is never read as an empty one; or something that is not the hub's link has its name, which is left as it is. A link the person made themselves to a folder outside iCloud Drive stands.
 
@@ -68,4 +68,4 @@ The hub's skills give the folder by its whole path, since Claude Code keeps a me
 
 The hub's mind opens no Thing on the person's phone, since replacing what is on their screen is theirs to do: its `topo thing` has `list` alone, and it tells them the title. The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
 
-A viewer holds no memory (`docs/memory.md`), so an iPad beside a primary phone shows no Things.
+Every phone and iPad given the folder has the same Things, with no sign-in to Claude (`docs/memory.md`). Two pages of one Thing on two devices write one `data.json`: iCloud Drive keeps the later save, and the other is beside it as a conflict copy, which is no file of the Thing's (`Thing.source`).

@@ -383,9 +383,6 @@ final class Memory {
                 guard mine == generation else { return }
                 lastDownloads = downloads.isEmpty ? nil : downloads
                 lastReport = nil
-                let kept = try await mirror.settleConflicts(versions)
-                guard mine == generation else { return }
-                conflicts += kept
             } else {
                 if !zoneReady {
                     try await ensureZone()
@@ -413,6 +410,12 @@ final class Memory {
                 agentsKept = now()
                 let refused = await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
                 if !refused.isEmpty { TopoLog(.cloud).notice("agents not kept: \(refused.joined(separator: "; "))") }
+            }
+            // Last, so a version that cannot be read holds back nothing above.
+            if home.scope != nil, mine == generation {
+                let kept = try await mirror.settleConflicts(versions)
+                guard mine == generation else { return }
+                conflicts += kept
             }
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
@@ -968,13 +971,15 @@ final class Memory {
             }
         case .iCloudDrive(let from, let folder):
             guard folder != destination else { return nil }
+            let started = from.startAccessingSecurityScopedResource()
+            defer { if started { from.stopAccessingSecurityScopedResource() } }
+            // One that has gone has nothing to carry, as a lost one has not.
+            guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { return await take(bookmark, of: destination) }
             if let elsewhere, VaultHome.place(of: destination, ubiquityRoot: ubiquityRoot) == elsewhere {
                 // Joining the others from a folder of its own: that one is left as it is, and what
                 // the two have both changed since is nothing this could tell apart.
                 return await take(bookmark, of: destination)
             }
-            let started = from.startAccessingSecurityScopedResource()
-            defer { if started { from.stopAccessingSecurityScopedResource() } }
             for folder in [folder, destination] {
                 if let away = await missing(from: folder, joining: folder == destination) { return refuse(away) }
             }
