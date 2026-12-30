@@ -3,11 +3,11 @@
 # rootfs (`alpine-minirootfs`), bash and its packages (`alpine-bash`) or Claude Code
 # (`claude-code`) — into a directory from the entry's `url`, and admits each file only when its
 # size and sha256 match the manifest. A file already there and matching is kept, so a restored
-# cache or a runner's home costs only the hashing. Two suites on one Mac can fetch into one
-# cache at once, so each downloads into a partial of its own process's (`<file>.part.<pid>`). Prints the file's path for a single-file entry
-# and the directory for an entry of several files, which is what the userland suite takes as
-# TEST_RUNNER_TOPO_USERLAND_ROOTFS, TEST_RUNNER_TOPO_USERLAND_CLAUDE or
-# TEST_RUNNER_TOPO_USERLAND_SHELL.
+# cache or a runner's home costs only the hashing. Two suites on one Mac can fetch into one cache
+# at once, so each downloads into a partial of its own process's (`<file>.part.<pid>`). Prints the
+# file's path for a single-file entry and the directory for an entry of several files, which is
+# what the userland suite takes as TEST_RUNNER_TOPO_USERLAND_ROOTFS,
+# TEST_RUNNER_TOPO_USERLAND_CLAUDE or TEST_RUNNER_TOPO_USERLAND_SHELL.
 #
 #   scripts/fetch-pinned.sh <id> <directory>
 set -euo pipefail
