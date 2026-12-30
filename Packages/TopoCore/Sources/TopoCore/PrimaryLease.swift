@@ -378,6 +378,8 @@ public actor PrimaryLease {
         Perf.mark("lease.acquire.called")
         await enter()
         defer { leave() }
+        // This call asks anew: should it fail, what an earlier look found is no longer known to stand.
+        if case .success = looked?.answer { looked = nil }
         for _ in 0..<3 {
             guard generation == began else { return .contended }
             let current = try await database.fetch(Lease.recordID)
