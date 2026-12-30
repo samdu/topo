@@ -168,6 +168,18 @@ import TopoCoreTesting
         #expect(try await runner.run("bins?", model: .sonnet, nonce: "n1", known: known).assistant.text == "here")
     }
 
+    /// Mutant: the probe asked of this device's own lease, which says it answers, so a relaunch
+    /// defers to the launch before it and writes the turn as a limb's.
+    @Test func aRelaunchThatHasNotReadTheLogClaimsItsOwnLease() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        let before = PrimaryLease(database: db, device: Self.phone, endpoint: nil, answers: true, probe: HolderProbe(),
+                                  now: clock.now, monotonic: clock.uptime, sleep: HubLeaseTests.parked)
+        guard case .primary = try await before.takeOver() else { Issue.record("the last launch's claim"); return }
+        let (runner, _) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("here")),
+                                               probe: HolderProbe(), clock: clock)
+        #expect(try await runner.run("bins?", model: .sonnet, nonce: "n1").assistant.text == "here")
+    }
+
     @Test func aMacThatClaimsInItsPlaceIsLeftToAnswer() async throws {
         let db = InMemoryRecordDatabase(), clock = Elapsed()
         try await Self.log(db, repliedBy: Self.macA, sentBy: Self.phone)

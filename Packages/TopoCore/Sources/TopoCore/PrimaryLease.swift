@@ -423,7 +423,9 @@ public actor PrimaryLease {
                 continue
             }
 
-            let alive = await probe.confirms(lease)
+            // This device's own lease, held by an instance before this one (the app relaunched inside
+            // it), is nobody else answering: it is claimed on, and the probe is not asked.
+            let alive = lease.holder == device ? false : await probe.confirms(lease)
             guard generation == began else { return .contended }
             if alive {
                 forget()
