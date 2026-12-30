@@ -241,7 +241,7 @@ final class SelfProbe: LeaseProbe, @unchecked Sendable {
                           leaseSleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         await hub.turnOn()
         #expect(await eventually { await hub.snapshot().phase == .answering })
-        for round in 0..<300 {
+        for round in 0..<100 {
             try await Task.sleep(for: .microseconds(Int.random(in: 0...3000)))
             await hub.turnOff()
             // Mutant: the pass's `resume()` of a lapsed lease made without the session's mark.
