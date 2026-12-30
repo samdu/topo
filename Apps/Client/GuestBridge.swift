@@ -42,10 +42,6 @@ protocol GuestConversation: Sendable {
     func status() async -> String
 }
 
-extension GuestConversation {
-    func takeOwnWords() async -> [GuestSession.OwnWords] { [] }
-}
-
 enum GuestBridgeError: Error, Equatable, CustomStringConvertible {
     /// The guest cannot take a turn yet: the userland's own status line says why.
     case notReady(String)
@@ -292,7 +288,7 @@ enum Reconciliation: Equatable {
 /// words, after any turns of the log it has not been given (a limb's turn, another primary's
 /// reply) as a "meanwhile" block — or, for a session with nothing seen, the last `contextLimit`
 /// turns of the log. What it has seen is `GuestLedger.seen`, advanced only once the reply to an
-/// input is in the log.
+/// input, or what it said unasked, is in the log.
 ///
 /// Before an input goes, the ledger records it (`pending`), with the uuid it carries. After any
 /// crash, exit or teardown the bridge reads the guest's own transcript for that uuid
@@ -758,7 +754,7 @@ actor GuestBridge: Brain {
 
     /// The words are the guest's from a turn of its own, kept in the ledger from here, since the
     /// session gives them once. While the guest holds words of the person's that the log does not
-    /// have yet they wait, since they came after those.
+    /// have yet they wait, so that the log has both in the order they were said.
     func unasked() async -> UnaskedWords? {
         guard !forgetting, readLedger() else { return nil }
         let login = self.login

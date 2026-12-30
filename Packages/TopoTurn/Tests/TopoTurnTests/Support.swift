@@ -25,6 +25,14 @@ final class ScriptedBrain: Brain, @unchecked Sendable {
     }
     func unasked() async -> UnaskedWords? { says }
 
+    private var _cutOff: Set<TurnRef> = []
+    /// Turns this brain was asked about and cut off in, which only the person asks again.
+    var cutOff: Set<TurnRef> {
+        get { lock.withLock { _cutOff } }
+        set { lock.withLock { _cutOff = newValue } }
+    }
+    func unresolved() async -> Set<TurnRef> { cutOff }
+
     init(_ answers: Result<String, any Error>...) { self.answers = answers }
 
     var requests: [BrainRequest] { lock.withLock { _requests } }

@@ -410,6 +410,86 @@ final class GuestSessionTests: XCTestCase {
         await done.value
     }
 
+    private func replacedOnceTheGraceIsOver() async {
+        await eventually("replaced") {
+            await self.clock.advance(by: GuestSession.reportGrace)
+            return self.launcher.processes.count == 2
+        }
+    }
+
+    /// Two notices that waited together, as 2.1.358 answered them: an agent and a command end while
+    /// the person is answered, the first notice's turn says nothing, and the next tells of both. The
+    /// change waits for the words.
+    func testAChangeOfModelWaitsThroughAReportThatSaysNothing() async throws {
+        let recorded = try Recording.lines("two-notices")
+        let results = recorded.indices.filter { recorded[$0].contains(#""type":"result""#) }
+        XCTAssertEqual(results.count, 4)
+        let (session, process) = try await resident()
+        process.echoes = false
+        let ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+        let (_, started) = collect(try await session.send("start both", id: ids[0]))
+        recorded[...results[0]].forEach(process.emit)
+        await started.value
+        let (_, answered) = collect(try await session.send("and octopuses?", id: ids[1]))
+        await session.use(model: "claude-opus-5")
+        recorded[(results[0] + 1)...results[2]].forEach(process.emit)
+        await answered.value
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(launcher.processes.count, 1, "it was ended between the two")
+        recorded[(results[2] + 1)...].forEach(process.emit)
+        var own: [String] = []
+        await eventually("said") {
+            own += await session.takeOwnWords().map(\.text)
+            return !own.isEmpty
+        }
+        XCTAssertEqual(own.count, 1)
+        XCTAssertTrue(own[0].contains("PEAR"), own[0])
+        await replacedOnceTheGraceIsOver()
+    }
+
+    /// While Claude Code is in a turn of its own no wait runs out, however long it takes, one that
+    /// tells of a command included.
+    func testAChangeOfModelWaitsForATurnOfItsOwnToEnd() async throws {
+        for type in ["local_agent", "local_bash"] {
+            let before = launcher.processes.count
+            let (session, process) = try await resident()
+            try await leaveRunning(type, in: session, process)
+            process.emit(tasks())
+            process.emit(Lines.`init`("S1"))
+            try await Task.sleep(for: .milliseconds(100))
+            await session.use(model: "claude-opus-5")
+            for _ in 0..<5 {
+                await clock.advance(by: GuestSession.reportGrace)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(launcher.processes.count, before + 1, "ended in the middle of what it said of a \(type)")
+            process.emit(Lines.text("It is done."))
+            process.emit(Lines.result("It is done.", session: "S1"))
+            await eventually("replaced") {
+                await self.clock.advance(by: GuestSession.reportGrace)
+                return self.launcher.processes.count == before + 2
+            }
+            let own = await session.takeOwnWords()
+            XCTAssertEqual(own.map(\.text), ["It is done."])
+        }
+    }
+
+    /// A message sent while an agent works is answered by the process the agent is in, on the model
+    /// it was on, and does not wait for the change.
+    func testAMessageSentWhileAnAgentWorksGoesToItsProcess() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_workflow", in: session, process)
+        await session.use(model: "claude-opus-5")
+        let sent = Task { try await session.send("and the time?") }
+        await eventually("sent") { process.turns.count == 2 }
+        XCTAssertEqual(launcher.processes.count, 1, "the agent was ended with its process")
+        guard process.turns.count == 2 else { return sent.cancel() }
+        let (_, done) = collect(try await sent.value)
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.result("noon", session: "S1"))
+        await done.value
+    }
+
     /// A change of model with an agent at work waits for it and for what is said of it, which
     /// Claude Code begins to say just after the agent is gone from its list.
     func testAChangeOfModelWaitsForAnAgentAndItsReport() async throws {
@@ -424,7 +504,7 @@ final class GuestSessionTests: XCTestCase {
         process.emit(Lines.`init`("S1"))
         process.emit(Lines.text("Your tracker is ready."))
         process.emit(Lines.result("Your tracker is ready.", session: "S1"))
-        await eventually("replaced once it had said so") { self.launcher.processes.count == 2 }
+        await replacedOnceTheGraceIsOver()
         let own = await session.takeOwnWords()
         XCTAssertEqual(own.map(\.text), ["Your tracker is ready."])
     }
@@ -444,7 +524,7 @@ final class GuestSessionTests: XCTestCase {
         process.emit(Lines.`init`("S1"))
         process.emit(Lines.text("The second is ready."))
         process.emit(Lines.result("The second is ready.", session: "S1"))
-        await eventually("replaced once it had said both") { self.launcher.processes.count == 2 }
+        await replacedOnceTheGraceIsOver()
         let own = await session.takeOwnWords()
         XCTAssertEqual(own.map(\.text), ["The first is ready.", "The second is ready."])
     }

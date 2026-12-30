@@ -207,7 +207,8 @@ public enum StreamJSON {
             return [.compacted(.init(trigger: metadata["trigger"] as? String ?? "", pre: pre.intValue, post: post.intValue))]
         case ("system", "background_tasks_changed"):
             guard let tasks = object["tasks"] as? [Any] else { return [.other("system/background_tasks_changed")] }
-            let agents = tasks.count { ($0 as? [String: Any])?["task_type"] as? String == "local_agent" }
+            // A workflow is one task, whose agents are not listed.
+            let agents = tasks.count { ["local_agent", "local_workflow"].contains(($0 as? [String: Any])?["task_type"] as? String) }
             return [.backgroundTasks(tasks.count, agents: agents)]
         case ("system", "api_retry"):
             return [.retry(attempt: (object["attempt"] as? NSNumber)?.intValue, status: (object["error_status"] as? NSNumber)?.intValue)]

@@ -397,8 +397,6 @@ public actor GuestSession {
         /// Claude Code's own that begins once no turn is under way; `awaiting` is the wait for it.
         var agents = 0
         var reportDue = false
-        /// Whether one ended since the last `system/init`, so that a turn under way is not its report.
-        var agentLeft = false
         var awaiting: Task<Void, Never>?
         /// The session it last named.
         var session: String?
@@ -798,7 +796,8 @@ public actor GuestSession {
     /// events are the ones from that turn alone: a turn Claude Code runs of its own meanwhile, to
     /// answer a background task's notice, is not this one, and its result does not end it.
     /// A turn never goes to a process started with a model, memory or conversation the session no longer
-    /// says: an idle stale process is replaced first, and one being replaced is waited for.
+    /// says, unless an agent is at work in it or its report is awaited (`isDue`): an idle stale process
+    /// is replaced first, and one being replaced is waited for.
     public func send(_ text: String, id: String? = nil) async throws -> AsyncStream<TurnUpdate> {
         let resident = try await current()
         guard resident.turn == nil else { throw Refusal.turnInFlight }
@@ -935,15 +934,19 @@ public actor GuestSession {
         _ = end(resident, reason: "a change of model, memory, threshold, threads or conversation", restart: true)
     }
 
-    /// Gives up on a report that has not begun within `reportGrace`, once.
+    /// Gives up on a report that has not begun within `reportGrace`. A turn of Claude Code's own
+    /// that begins calls the wait off, and its end begins another.
     private func awaitReport(of resident: Resident) {
         guard resident.awaiting == nil else { return }
         let sleep = sleep
         resident.awaiting = Task {
-            try? await sleep(Self.reportGrace)
+            do { try await sleep(Self.reportGrace) } catch { return }
+            // Called off as its time ran out: the wait there may be now is another's.
+            guard !Task.isCancelled else { return }
             resident.awaiting = nil
-            // Agents started meanwhile have their own reports coming.
-            if resident.agents == 0 { resident.reportDue = false }
+            // Agents started meanwhile have their own reports coming, and one due as the person's
+            // turn began comes after it.
+            if resident.agents == 0, resident.turn == nil { resident.reportDue = false }
             self.renewIfStale()
         }
     }
@@ -1052,7 +1055,7 @@ public actor GuestSession {
                 if let told = resident.told, cuts.load() == told { cuts.clear() }
                 resident.told = nil
             case .backgroundTasks(let count, let agents):
-                if agents < resident.agents { (resident.reportDue, resident.agentLeft) = (true, true) }
+                if agents < resident.agents { resident.reportDue = true }
                 (resident.backgroundTasks, resident.agents) = (count, agents)
                 if agents == 0, resident.reportDue { Task { await self.renewIfStale() } }
             case .result(let result):
@@ -1108,13 +1111,14 @@ public actor GuestSession {
         switch event {
         case .started:
             (resident.speaking, resident.own, resident.ownMessage) = (true, ReplyWords(), nil)
-            resident.agentLeft = false
+            // The report awaited may be this turn, and may be the one after it.
+            resident.awaiting?.cancel()
+            resident.awaiting = nil
         case .text(let text, let message) where resident.speaking:
             resident.own.append(text, of: message)
             resident.ownMessage = message
         case .received(let id) where id == resident.turn?.id:
             if !resident.own.text.isEmpty, let turn = resident.turn {
-                resident.reportDue = resident.agentLeft
                 // They were said before the input was read, so they are none of its answer.
                 turn.held.removeAll {
                     switch $0 {
@@ -1125,8 +1129,10 @@ public actor GuestSession {
             }
             keepOwn(of: resident)
         case .result(let result) where resident.speaking:
-            // Another agent that ended during this turn has its own report coming.
-            resident.reportDue = resident.agentLeft
+            // Another may follow at once: of two notices waiting together, Claude Code answers the
+            // first with a turn that says nothing and both in the next (2.1.358,
+            // `Tests/StreamJSON/two-notices.jsonl`).
+            resident.reportDue = true
             if result.isError { resident.own = ReplyWords() }
             keepOwn(of: resident)
         default:

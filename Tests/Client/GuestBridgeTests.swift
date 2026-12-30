@@ -154,6 +154,10 @@ final class GuestBridgeTests: XCTestCase {
         let logged = try await log(db)
         XCTAssertEqual(logged.map(\.text), ["make me a tracker", "It's under way.", "Your tracker is ready.", "thanks", "You're welcome."])
         XCTAssertEqual(next.inputs, ["thanks"], "the guest was told its own words")
+        // What it says later is not behind what is in the log already.
+        next.says("And the chart.", id: "m3")
+        let later = try await second.answerPending(model: .sonnet)
+        XCTAssertEqual(later?.text, "And the chart.")
     }
 
     /// Words in the log whose landing the ledger never heard of are not told to the session that
@@ -4730,6 +4734,7 @@ private final class SlowForgetGuest: GuestConversation, @unchecked Sendable {
         try await inner.send(text, id: id)
     }
     func settle() async -> Bool { await inner.settle() }
+    func takeOwnWords() async -> [GuestSession.OwnWords] { await inner.takeOwnWords() }
     func forget() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let open = lock.withLock { () -> Bool in
@@ -4792,6 +4797,7 @@ private final class PIDGatedGuest: GuestConversation, @unchecked Sendable {
         try await inner.send(text, id: id)
     }
     func settle() async -> Bool { await inner.settle() }
+    func takeOwnWords() async -> [GuestSession.OwnWords] { await inner.takeOwnWords() }
     func forget() async { await inner.forget() }
     func status() async -> String { "gated" }
 }

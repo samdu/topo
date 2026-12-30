@@ -635,6 +635,22 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("Topo idle after the sign-out") { mascot.state.input.activity == "idle" }
     }
 
+    /// A sign-out while the loop asks the brain whether there is anything to do ends the loop
+    /// there: the pass would be the next login's, on a log the sign-out has left.
+    func testASignOutAsTheLoopLooksForWorkStartsNoPass() async throws {
+        let db = InMemoryRecordDatabase()
+        try await limb(db, "When are the bins?")
+        let seen = Seen(), asked = LockedBox(0)
+        let harness = Harness(database: db, device: phone, ensureZone: {}, defaults: makeDefaults(),
+                              brain: SignsOutWhenAsked(asked: asked) { await seen.harness?.forget() },
+                              leaseSleep: parked, pause: { _ in throw CancellationError() }, now: PrimaryLease.continuousUptime)
+        seen.harness = harness
+        await harness.answering(every: .seconds(5))
+        XCTAssertEqual(asked.with { $0 }, 0, "a pass ran after the sign-out")
+        let turns = try await log(db).map(\.text)
+        XCTAssertEqual(turns, ["When are the bins?"])
+    }
+
     // MARK: A failed model call
 
     func testAFailedModelCallLeavesTheTurnInTheLogAndTheNextPassAnswersItOnce() async throws {
@@ -4242,6 +4258,21 @@ private final class SentenceLog: @unchecked Sendable {
 @MainActor
 private final class RowTaker {
     var act: () -> Void = {}
+}
+
+/// A brain under which the person signs out as it is asked for words it said unasked.
+private struct SignsOutWhenAsked: Brain {
+    let asked: LockedBox<Int>
+    let signOut: @Sendable () async -> Void
+    func unasked() async -> UnaskedWords? {
+        await signOut()
+        return nil
+    }
+    func answer(_ request: BrainRequest) async throws -> Reply {
+        asked.with { $0 += 1 }
+        throw CancellationError()
+    }
+    func describe() async -> String { "signs out" }
 }
 
 /// A brain whose every answer fails with `error`.
