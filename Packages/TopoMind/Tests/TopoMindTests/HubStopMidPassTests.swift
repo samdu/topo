@@ -222,18 +222,18 @@ final class SelfProbe: LeaseProbe, @unchecked Sendable {
         gate.release()
         await sleep.value
         #expect(gone(pid), "the process that slept with a turn was left running")
-        // The wake was not lost: the mind answers again.
-        #expect(await eventually { await hub.snapshot().phase == .answering })
+        // The wake was not lost: the mind stands by again, for a turn nobody has been asked.
+        #expect(await eventually { await hub.snapshot().phase == .standby })
         #expect(await eventually { await hub.pid.map { $0 != pid } ?? false })
         await hub.turnOff()
     }
 
-    /// A stop that lands between a pass's look at the lease and its `acquire()` of a lapsed lease:
+    /// A stop that lands between a pass's look at the lease and its `resume()` of a lapsed lease:
     /// the lease lapses as soon as it is claimed and heartbeats never run, so every pass asks for
-    /// it, and the Mac goes to sleep and wakes again and again while the passes run back to back.
-    /// After each sleep the lease holds nothing. The window is one suspension of a pass's several,
+    /// it, and the switch goes off and on again and again while the passes run back to back. After
+    /// each stop the lease holds nothing. The window is one suspension of a pass's several,
     /// so a run hits it a few times rather than every time.
-    @Test func aSleepAmongPassesThatAskForTheLeaseLeavesNothingHeld() async throws {
+    @Test func aStopAmongPassesThatAskForTheLeaseLeavesNothingHeld() async throws {
         let h = try HubRig()
         let hub = HubMind(database: h.db, device: h.hubID, endpoint: "127.0.0.1:1", probe: Confirming(),
                           brain: h.brain, login: { .signedIn("test") }, model: { .sonnet },
@@ -243,13 +243,13 @@ final class SelfProbe: LeaseProbe, @unchecked Sendable {
         #expect(await eventually { await hub.snapshot().phase == .answering })
         for round in 0..<300 {
             try await Task.sleep(for: .microseconds(Int.random(in: 0...3000)))
-            await hub.willSleep()
-            // Mutant: the pass's `acquire()` of a lapsed lease made without the session's mark.
+            await hub.turnOff()
+            // Mutant: the pass's `resume()` of a lapsed lease made without the session's mark.
             if await hub.lease.held != nil {
-                Issue.record("a claim landed after the sleep's abandon, round \(round)")
+                Issue.record("a claim landed after the stop's abandon, round \(round)")
                 break
             }
-            await hub.didWake()
+            await hub.turnOn()
         }
         await hub.turnOff()
     }

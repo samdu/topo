@@ -12,7 +12,7 @@ import TopoCoreTesting
     static let phone = DeviceID("ios-1A2B3C4D"), pad = DeviceID("ios-5E6F7A8B"), watch = DeviceID("watch-1A2B3C4D")
     static let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    static func turn(_ device: DeviceID, _ n: Int64, _ role: Turn.Role, at: TimeInterval, after: [TurnRef] = []) -> Turn {
+    static func turn(_ device: DeviceID, _ n: Int64, _ role: TurnRole, at: TimeInterval, after: [TurnRef] = []) -> Turn {
         Turn(ref: TurnRef(device: device, sequence: n), parents: after, role: role, text: "x", at: start + at)
     }
 
