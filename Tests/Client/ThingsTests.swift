@@ -694,6 +694,71 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(ThingsPlan.chat.frames(in: bounds).chat, bounds)
     }
 
+    /// The system's strip holds the bar that touches it, so the chat's buttons go by the Things' bar
+    /// exactly where the Things are between.
+    func testTheChatsButtonsGoByTheThingsOnlyWhereTheyAreBetweenItAndTheStrip() {
+        XCTAssertTrue(ThingsPlan.beside.chatIsApart(from: .trailing, chatFirst: true))
+        XCTAssertFalse(ThingsPlan.beside.chatIsApart(from: .trailing, chatFirst: false))
+        XCTAssertTrue(ThingsPlan.beside.chatIsApart(from: .leading, chatFirst: false))
+        XCTAssertFalse(ThingsPlan.beside.chatIsApart(from: nil, chatFirst: true), "an iPad has no strip")
+        for plan in [ThingsPlan.stacked, .chat, .things] { XCTAssertFalse(plan.chatIsApart(from: .trailing, chatFirst: true)) }
+    }
+
+    /// The Things' bar draws the chat's buttons where it is told to, the chat is told to leave them
+    /// out of its own, and they go with the login.
+    func testTheThingsBarHoldsTheChatsButtonsUntilTheLoginEnds() async throws {
+        let login = LoginLife()
+        let desk = ThingsDesk(defaults: defaults(), login: login)
+        let strip = ChatStrip(login: login)
+        strip.controls = ChatControls(readsAloud: true, model: "Opus", modelsOpen: false, setReadsAloud: { _ in },
+                                      setModelsOpen: { _ in }, openSettings: {}, openDiagnostics: {})
+        var told: Bool?
+        struct Chat: View {
+            var tell: (Bool) -> Void
+            @Environment(\.chatBarIsInThings) private var apart
+            var body: some View { Color.blue.onChange(of: apart, initial: true) { tell(apart) } }
+        }
+        let host = UIHostingController(rootView: ThingsBeside(desk: desk, controls: strip, strip: .trailing) { Chat { told = $0 } }
+            .environment(memory(try folder([:]))))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        window.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        defer { window.isHidden = true }
+        func bar(_ view: UIView) -> UINavigationBar? {
+            (view as? UINavigationBar) ?? view.subviews.lazy.compactMap(bar).first
+        }
+        /// The titles in the only bar there is, the Things', once they are `wanted` or time is up.
+        func titles(until wanted: Set<String>) async throws -> Set<String> {
+            var read: Set<String> = []
+            for _ in 0..<100 {
+                window.layoutIfNeeded()
+                read = Set(bar(host.view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems).compactMap(\.title) ?? [])
+                if read == wanted { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return read
+        }
+        let own: Set = ["Show chat"], held = own.union(["Mute replies", "Model", "Settings"])
+        var read = try await titles(until: held)
+        XCTAssertEqual(read, held)
+        XCTAssertEqual(told, true)
+
+        desk.chatFirst = false
+        read = try await titles(until: own)
+        XCTAssertEqual(read, own, "the chat's own bar touches the strip")
+        XCTAssertEqual(told, false)
+
+        desk.chatFirst = true
+        read = try await titles(until: held)
+        XCTAssertEqual(read, held)
+        login.runTeardowns()
+        XCTAssertNil(strip.controls)
+        read = try await titles(until: own)
+        XCTAssertEqual(read, own)
+    }
+
     func testTheBoundaryGoesWhereItIsPutAndLeavesEachItsLeast() throws {
         let bounds = CGRect(x: 10, y: 0, width: 900, height: 700)
         let crease = CGRect(x: 450, y: 0, width: 20, height: 700)
