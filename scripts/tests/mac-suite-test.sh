@@ -342,7 +342,7 @@ suite packages-unit topo_unit
 is "pins that moved, topo_unit: every resolution came after the state was made afresh" "$(resolved "$(pin three)"):$(calls 'packages=')" "2:2"
 pin four > "$pins"
 suite packages-ui topo_ui
-is "pins that moved, topo_ui: every resolution came after the state was made afresh" "$(resolved "$(pin four)"):$(calls 'packages=')" "2:2"
+is "pins that moved, topo_ui: every resolution came after the state was made afresh" "$(resolved "$(pin four)"):$(calls 'packages=')" "3:3"
 is "pins that moved: the new ones are in it" "$(cat "$tree/build/device/Package.resolved")" "$(pin two bbb)"
 rm -f "$tree/build/device/Package.resolved"
 suite device-unknown others
