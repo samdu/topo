@@ -91,18 +91,16 @@ public struct MemoryStore: Sendable {
         try await database.fetch(VaultPlace.recordID)?.string("url").flatMap(VaultPlace.init(url:))
     }
 
-    /// Records where `device` keeps the folder, and answers what the record says after: every
-    /// device's memory is in that one folder, so a folder in iCloud Drive that is said stands.
-    /// `chosen` is a person's choice on the device just now, and the one thing that says another
-    /// folder over it, or takes it back, which only the device that said it does: the others are
-    /// still in it. Who said it is in `branch`, which a folder has no other use for.
+    /// Sets where the memory is for every device of the person's, and answers what is set after. It is
+    /// one setting for the account: `chosen` is a person's choice on `device` just now, and the one
+    /// thing that changes a setting made. Unasked, a device only fills in one nobody has made, which
+    /// the storage a device begins on is not. A value this build cannot read is a setting too.
     @discardableResult
     public func setPlace(_ place: VaultPlace, by device: DeviceID, chosen: Bool = false) async throws -> VaultPlace? {
-        try await set(VaultRemote(url: place.url, branch: device.rawValue), at: VaultPlace.recordID) { found in
-            guard let said = found.string("url").flatMap(VaultPlace.init(url:)), said != .phone else { return false }
-            if said == place { return true }
-            let mine = found.string("branch") == device.rawValue
-            return place == .phone ? !(chosen && mine) : !(chosen || mine)
+        let url = place == .phone && chosen ? VaultPlace.phoneChosen : place.url
+        return try await set(VaultRemote(url: url, branch: device.rawValue), at: VaultPlace.recordID) { found in
+            guard let said = found.string("url"), said != url else { return found.string("url") != nil }
+            return !chosen && (said != VaultPlace.phone.url || place == .phone)
         }.string("url").flatMap(VaultPlace.init(url:))
     }
 

@@ -208,7 +208,7 @@ struct ChatView: View {
                                                                  installing: !standingSetup.isEmpty))
                 }
             } card: {
-                // Each once (`Memory.Offer`). Not now is for good: no nag, no timer.
+                // `Memory.Offer` says how long each answer holds: no nag, no timer.
                 if let offer = memory.offer {
                     MemoryOfferCard(offer: offer, choose: {
                         memory.answer(offer)

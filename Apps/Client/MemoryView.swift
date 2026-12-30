@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 struct MemoryView: View {
     @Environment(Memory.self) private var memory
     @Environment(\.dismiss) private var dismiss
-    /// A folder picked that is not the one the other devices are in, and that one.
+    /// A folder picked that is not the one the memory is set to, and that one.
     @State private var parting: (picked: URL, from: VaultPlace)?
     @State private var picking = false
     @State private var confirmingComeHome = false
@@ -22,13 +22,13 @@ struct MemoryView: View {
                         .textSelection(.enabled)
                         .foregroundStyle(isLost ? .red : .primary)
                     if isLost {
-                        Text("Pick the folder again, or keep the memory on this \(Memory.thisDevice). "
+                        Text("Pick the folder again, or go on without it. "
                              + "Topo has no memory here until one of those.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let elsewhere = memory.elsewhere {
-                        Text("Your other devices keep it in \(elsewhere.name). Choose that folder here "
-                             + "and this \(Memory.thisDevice) has the same memory and Things.")
+                        Text("Your memory and Things are set to \(elsewhere.name). iOS needs you to choose "
+                             + "that folder once on this \(Memory.thisDevice).")
                             .font(.footnote)
                     }
                 } header: {
@@ -39,7 +39,7 @@ struct MemoryView: View {
                     Button(memory.elsewhere == nil ? "Keep memory in iCloud Drive…" : "Choose the folder…") { picking = true }
                         .disabled(memory.isMoving)
                     if memory.home.folder != nil || isLost {
-                        Button("Keep memory on this \(Memory.thisDevice)") {
+                        Button(isLost ? "Go on without the folder" : "Keep memory in Topo") {
                             confirmingComeHome = true
                         }
                         .disabled(memory.isMoving)
@@ -51,8 +51,9 @@ struct MemoryView: View {
                         }
                     }
                 } footer: {
-                    Text("In iCloud Drive, every device you choose the folder on has the same memory "
-                         + "and Things, and Obsidian opens it. Topo keeps no history of edits there.")
+                    Text("This is one setting for all your devices. In iCloud Drive, Obsidian opens the "
+                         + "memory too, each iPhone and iPad asks for the folder once, and Topo keeps no "
+                         + "history of edits.")
                 }
 
                 if let error = memory.moveError {
@@ -99,23 +100,23 @@ struct MemoryView: View {
                 Button("Use \(parting.picked.lastPathComponent)") { Task { await memory.keepInICloudDrive(parting.picked) } }
                 Button("Cancel", role: .cancel) {}
             } message: { parting in
-                Text("Your other devices keep the memory in \(parting.from.name). Your Mac moves to the folder you chose, "
-                     + "and each other device has to be given it.")
+                Text("Your memory is set to \(parting.from.name). This changes it for all your devices: your Mac "
+                     + "moves to the folder you chose, and each iPhone and iPad asks for it once.")
             }
-            .confirmationDialog("Keep memory on this \(Memory.thisDevice)?", isPresented: $confirmingComeHome,
+            .confirmationDialog(isLost ? "Go on without the folder?" : "Keep memory in Topo?", isPresented: $confirmingComeHome,
                                 titleVisibility: .visible) {
-                Button("Keep memory on this \(Memory.thisDevice)") { Task { await memory.keepOnThisPhone() } }
+                Button(isLost ? "Go on without it" : "Keep memory in Topo") { Task { await memory.keepOnThisPhone() } }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 // A lost home has no folder to read, so nothing is carried out of it, and the store
                 // has the memory as it was before it went there.
                 Text(isLost
-                     ? "The folder Topo was given cannot be reached, so nothing is carried out "
-                        + "of it. Topo starts from your memory as it was before it moved to iCloud "
-                        + "Drive; anything newer is in that folder still."
-                     : "A copy comes into Topo's own folder on this \(Memory.thisDevice), and the two go "
-                        + "their own ways from there. The folder in iCloud Drive stays as it is, for "
-                        + "your other devices and Obsidian.")
+                     ? "On this \(Memory.thisDevice) alone, Topo starts from your memory as it was before "
+                        + "it moved to iCloud Drive, and goes on asking for the folder. Your other "
+                        + "devices stay in it."
+                     : "This changes it for all your devices: each goes back to Topo's own storage and "
+                        + "syncs through your iCloud. The folder in iCloud Drive stays as it is, and "
+                        + "nothing written there later reaches Topo.")
             }
         }
     }
@@ -126,7 +127,7 @@ struct MemoryView: View {
     }
 }
 
-/// The card above the composer, once for each thing it asks (`Memory.Offer`).
+/// The card above the composer, for each thing it asks (`Memory.Offer`).
 struct MemoryOfferCard: View {
     var offer: Memory.Offer
     var choose: () -> Void
@@ -150,7 +151,7 @@ struct MemoryOfferCard: View {
     private var words: String {
         switch offer {
         case .join(let place):
-            "Your memory and Things are in \(place.name). Choose that folder to have them on this \(Memory.thisDevice)."
+            "Your memory and Things are set to \(place.name). Choose that folder once to have them on this \(Memory.thisDevice)."
         case .share(let others):
             "You have Topo on \(ListFormatter.localizedString(byJoining: others)) too. Keep your memory and Things in iCloud Drive and every device has them."
         case .obsidian:

@@ -471,7 +471,8 @@ final class VaultMigrationTests: XCTestCase {
         let device = makeDevice(), other = second(device)
         let database = InMemoryRecordDatabase()
         for name in ["Groceries.md", "Old.md", "Gone.md"] { try await write("eggs", to: VaultPath(name)!, in: database, as: hub, at: t0) }
-        let phone = memory(database, on: device), pad = memory(database, on: other, as: DeviceID("pad"))
+        let clock = HandClock(t0)
+        let phone = memory(database, on: device, clock: clock), pad = memory(database, on: other, as: DeviceID("pad"))
         await phone.sync()
         let moved = await phone.keepInICloudDrive(device.obsidianVault)
         XCTAssertNil(moved)
@@ -491,42 +492,55 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertEqual(contents(of: device.obsidianVault), [".topo/mirror.json", "Groceries.md", "Old.md", "Pad.md"])
         XCTAssertEqual(text("Groceries.md", in: device.obsidianVault), "eggs, milk")
 
-        // It leaves again: the folder is still the first's, and still what a Mac is told.
+        // Taken back to Topo's own storage on the pad, it is for the phone too, with what the folder held.
         let back = await pad.keepOnThisPhone()
         XCTAssertNil(back)
         XCTAssertEqual(contents(of: device.obsidianVault), [".topo/mirror.json", "Groceries.md", "Old.md", "Pad.md"])
         let said = try await MemoryStore(database: database).place()
-        XCTAssertEqual(said, vault)
-        XCTAssertEqual(pad.elsewhere, vault)
-        XCTAssertNil(pad.offer, "asked again for the folder it has just left")
-    }
-
-    /// The device that said the folder leaves it, and one still in it says it again, so a Mac is told.
-    func testADeviceStillInTheFolderSaysItAfterTheFirstLeaves() async throws {
-        let device = makeDevice(), other = second(device)
-        let database = InMemoryRecordDatabase()
-        let store = MemoryStore(database: database)
-        let clock = HandClock(t0)
-        let phone = memory(database, on: device), pad = memory(database, on: other, as: DeviceID("pad"), clock: clock)
-        await phone.sync()
-        _ = await phone.keepInICloudDrive(device.obsidianVault)
-        _ = await pad.keepInICloudDrive(device.obsidianVault)
-        let back = await phone.keepOnThisPhone()
-        XCTAssertNil(back)
-        let left = try await store.place()
-        XCTAssertEqual(left, .phone)
+        XCTAssertEqual(said, .phone)
         clock.now += 61
-        await pad.sync()
-        let vault = VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "Memory"])
-        try await eventually("the pad to say the folder") { pad.elsewhere == nil && pad.lastSync == clock.now }
-        for _ in 0..<500 {
-            if try await store.place() == vault { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("nobody says where the folder is, and a device is in it")
+        await phone.sync()
+        try await eventually("the phone to follow") { phone.home == .local && phone.lastSync == clock.now && !phone.isMoving }
+        XCTAssertEqual(text("Groceries.md", in: device.local), "eggs, milk")
+        XCTAssertEqual(text("Pad.md", in: device.local), "the pad's")
+        XCTAssertNil(text("Gone.md", in: device.local))
+        XCTAssertFalse((contents(of: device.local) ?? []).contains { $0.contains("Conflicted copy") })
+        XCTAssertNil(phone.elsewhere)
     }
 
-    /// Another folder than the one the others are in takes the person's word, which moves them all.
+    /// The way back is not said while the store lacks what the folder held: the others would fill from it.
+    func testTheWayBackIsNotSaidBeforeTheStoreHasIt() async throws {
+        let device = makeDevice()
+        let database = InMemoryRecordDatabase()
+        let memory = memory(database, on: device)
+        await memory.sync()
+        _ = await memory.keepInICloudDrive(device.obsidianVault)
+        let vault = try await MemoryStore(database: database).place()
+        _ = try await database.save(Record(type: Note.recordType, id: RecordID("note/other/1")))
+        let back = await memory.keepOnThisPhone()
+        XCTAssertNil(back)
+        XCTAssertNotNil(memory.lastError, "the sync went through, so this shows nothing")
+        let said = try await MemoryStore(database: database).place()
+        XCTAssertNotNil(vault)
+        XCTAssertEqual(said, vault)
+    }
+
+    /// Put off, the folder the memory is set to is asked for again at the next launch.
+    func testNotNowToTheSetFolderHoldsForALaunch() async throws {
+        let device = makeDevice()
+        let database = InMemoryRecordDatabase()
+        let vault = try XCTUnwrap(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "Memory"]))
+        try await MemoryStore(database: database).setPlace(vault, by: DeviceID("first"), chosen: true)
+        for _ in 0..<2 {
+            let launch = memory(database, on: device)
+            await launch.sync()
+            XCTAssertEqual(launch.offer, .join(vault))
+            launch.answer(.join(vault))
+            XCTAssertNil(launch.offer)
+        }
+    }
+
+    /// Another folder than the one that is set takes the person's word, which changes it for every device.
     func testAFolderThatPartsTheDevicesIsAskedAbout() async throws {
         let device = makeDevice(), other = second(device)
         let database = InMemoryRecordDatabase()

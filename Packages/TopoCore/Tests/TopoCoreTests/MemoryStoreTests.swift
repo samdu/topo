@@ -337,23 +337,35 @@ import TopoCoreTesting
 
     /// Every device is in the one folder that is said, so nothing but a person's choice says another
     /// over it, and only the device that said it takes it back.
-    @Test func aFolderSaidStandsUntilAPersonChooses() async throws {
+    @Test func thePlaceIsOneSettingThatAPersonChanges() async throws {
         let vault = try #require(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "My vault"]))
         let other = try #require(VaultPlace.iCloudDrive(at: ["com~apple~CloudDocs", "Obsidian", "Memory"]))
         let phone = DeviceID("phone"), pad = DeviceID("pad")
+        // A first launch chooses nothing, so a device already in a folder says it over that.
         #expect(try await store.setPlace(.phone, by: pad) == .phone)
         #expect(try await store.setPlace(vault, by: phone) == vault)
-        // Unasked: the pad's own storage, the phone's once signed out and in again, and an older folder of the pad's.
-        #expect(try await store.setPlace(.phone, by: pad) == vault)
+        // Unasked nothing changes it, whoever set it.
         #expect(try await store.setPlace(.phone, by: phone) == vault)
-        #expect(try await store.setPlace(other, by: pad) == vault)
-        // The pad joins the folder and leaves it again: it is still the phone's word.
-        #expect(try await store.setPlace(vault, by: pad, chosen: true) == vault)
-        #expect(try await store.setPlace(.phone, by: pad, chosen: true) == vault)
+        #expect(try await store.setPlace(other, by: phone) == vault)
+        // A person on either device changes it for both, Topo's own storage included.
         #expect(try await store.setPlace(other, by: pad, chosen: true) == other)
-        #expect(try await store.setPlace(.phone, by: pad, chosen: true) == .phone)
-        // One still in the first folder says it again.
-        #expect(try await store.setPlace(vault, by: phone) == vault)
+        #expect(try await store.setPlace(.phone, by: phone, chosen: true) == .phone)
+        #expect(try await store.setPlace(other, by: pad) == .phone)
+        #expect(try await store.setPlace(.phone, by: pad) == .phone)
+        #expect(try await store.setPlace(vault, by: phone) == .phone)
+    }
+
+    /// A kind of place a later build adds is not taken for no setting by this one.
+    @Test func aPlaceThisBuildCannotReadStandsUntilAPersonChooses() async throws {
+        let base = InMemoryRecordDatabase()
+        var record = Record(type: VaultRemote.recordType, id: VaultPlace.recordID)
+        record["url"] = .string("github:someone/memory")
+        record["branch"] = .string("pad")
+        _ = try await base.save(record)
+        let store = MemoryStore(database: base)
+        #expect(try await store.setPlace(.phone, by: DeviceID("phone")) == nil)
+        #expect(try await base.fetch(VaultPlace.recordID)?.string("url") == "github:someone/memory")
+        #expect(try await store.setPlace(.phone, by: DeviceID("phone"), chosen: true) == .phone)
     }
 
     /// Two devices saying at once: the word that lost is judged again over the one that won.

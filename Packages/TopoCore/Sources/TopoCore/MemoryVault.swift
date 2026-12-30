@@ -358,10 +358,10 @@ public struct VaultRemote: Hashable, Sendable {
     }
 }
 
-/// Where the memory's folder is, said by the device that put it there for the person's others to
-/// find it: a grant of a folder is one device's own, and a Mac needs only the path.
+/// Where the memory is, one setting for all the person's devices. A grant of a folder is one
+/// device's own, so each is given it once; a Mac needs only the path.
 public enum VaultPlace: Hashable, Sendable {
-    /// In the phone's own container, which no other device reaches.
+    /// In Topo's own storage: a folder in each device's container, synced through the store.
     case phone
     /// In iCloud Drive, by its path under a device's `Mobile Documents`: a vault in Obsidian's
     /// container, or one under `Obsidian` in iCloud Drive itself (`VaultHome`).
@@ -369,6 +369,8 @@ public enum VaultPlace: Hashable, Sendable {
 
     static let recordID = RecordID("memory/home")
     private static let scheme = "icloud-drive:"
+    /// `phone` as a person's choice, which a device's first launch on its own storage is not.
+    static let phoneChosen = "phone:chosen"
 
     /// The place a folder in iCloud Drive is, or nil for one the phone would not keep a vault in.
     /// Any writer of the private database can write the record, so what it names is judged here:
@@ -380,7 +382,7 @@ public enum VaultPlace: Hashable, Sendable {
     }
 
     public init?(url: String) {
-        if url == "phone:" { self = .phone; return }
+        if url == "phone:" || url == Self.phoneChosen { self = .phone; return }
         guard url.hasPrefix(Self.scheme),
               let place = Self.iCloudDrive(at: url.dropFirst(Self.scheme.count).split(separator: "/", omittingEmptySubsequences: false).map(String.init))
         else { return nil }
@@ -390,7 +392,7 @@ public enum VaultPlace: Hashable, Sendable {
     /// How it is said to a person.
     public var name: String {
         switch self {
-        case .phone: "one device's own storage"
+        case .phone: "Topo's own storage"
         case .iCloudDrive(let path): "iCloud Drive › Obsidian › \(path[2])"
         }
     }
