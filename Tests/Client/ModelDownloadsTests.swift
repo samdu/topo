@@ -137,6 +137,37 @@ final class ModelDownloadsTests: XCTestCase {
         XCTAssertFalse(store.isPresent(model))
     }
 
+    /// A process killed with a replacement in place and the ledger not yet written: the manifest
+    /// that named the bytes before it, back on the next launch, finds a file to fetch again. The
+    /// two packs' files are one size, so the ledger is all that tells them apart.
+    func testAReplacementCutShortBeforeTheLedgerIsVouchedForByNeitherPack() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("topo-models-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ModelStore(root: root)
+        let old = Data("weights one".utf8), new = Data("weights two".utf8)
+        XCTAssertEqual(old.count, new.count, "the test means two packs whose files are one size")
+        func pack(_ data: Data, _ revision: String) -> ModelManifest.Model {
+            ModelManifest.Model(id: "example", repo: "example/example", revision: String(repeating: revision, count: 40), files: [
+                .init(path: "weight.bin", size: Int64(data.count), sha256: digest(data)),
+            ])
+        }
+        let before = pack(old, "0"), after = pack(new, "1")
+        try store.admit(temp(old), as: before.files[0], of: before)
+        XCTAssertTrue(store.isPresent(before))
+
+        struct Killed: Error {}
+        ModelStore.placed = { throw Killed() }
+        defer { ModelStore.placed = nil }
+        XCTAssertThrowsError(try store.admit(temp(new), as: after.files[0], of: after)) { XCTAssertTrue($0 is Killed, "\($0)") }
+        XCTAssertEqual(try Data(contentsOf: store.location(of: after.files[0], in: after)), new, "it was cut short before the replacement")
+        XCTAssertFalse(store.isPresent(before), "the ledger vouches for one pack's digest over the other's bytes")
+        XCTAssertFalse(store.isPresent(after))
+
+        ModelStore.placed = nil
+        try store.admit(temp(new), as: after.files[0], of: after)
+        XCTAssertTrue(store.isPresent(after))
+    }
+
     /// The branch that decides between a failure and a restart: a task the watchdog cancelled
     /// completes as a restart, never a failure, and `.restarting` is said only once both the
     /// cancel's handler and the completion have come, in either order, with the resume data

@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import Observation
 import SwiftUI
+import TopoCore
 
 /// A microphone tapped open hands-free on a spoken turn is a conversation: Topo keeps listening,
 /// ends each utterance itself when the person stops speaking (`Endpoint`), sends it through the
@@ -32,9 +33,13 @@ final class Conversation {
     /// counted in 100 ms frames, which is the turn's rule's own tick.
     static let feedEvery: Duration = .milliseconds(100)
     /// Feeds in a row the detector may fail on before the conversation ends with what was heard:
-    /// each retries the same chunk a `feedEvery` later, so about a second, since an utterance it
-    /// cannot judge would otherwise never end.
+    /// each retries the same chunk a `feedEvery` later, so about a second of throws, since an
+    /// utterance it cannot judge would otherwise never end.
     static let failuresTolerated = 9
+    /// How long one feed has to answer before it counts as a failure. A verdict takes
+    /// milliseconds; a Core ML call that hangs throws nothing, and ten of these end the
+    /// conversation as ten throws do.
+    static let feedLimit: Duration = .seconds(1)
     /// Listening this long with no samples arriving is a dead engine (a route change stops it
     /// with nothing to say so): the session is suspended and rebuilt, and a second time running ends
     /// the conversation.
@@ -54,6 +59,7 @@ final class Conversation {
     /// so nothing is carried while one is.
     @ObservationIgnored private let otherCall: @MainActor () -> Bool
     @ObservationIgnored private let deafLimit: TimeInterval
+    @ObservationIgnored private let feedWithin: Duration
     /// Times running the microphone was found deaf with no samples since: the second ends it.
     private var deafStrikes = 0
     /// Chunks in a row the detector has failed on; a verdict clears it.
@@ -146,6 +152,7 @@ final class Conversation {
          holding: @escaping @MainActor () -> Bool,
          otherCall: @escaping @MainActor () -> Bool = { false },
          deafAfter: TimeInterval = Conversation.deafAfter,
+         feedWithin: Duration = Conversation.feedLimit,
          wait: @escaping @MainActor () -> TimeInterval = { QuietWait.value() },
          center: NotificationCenter = .default,
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -157,6 +164,7 @@ final class Conversation {
         self.holding = holding
         self.otherCall = otherCall
         self.deafLimit = deafAfter
+        self.feedWithin = feedWithin
         self.wait = wait
         self.sleep = sleep
         self.now = now
@@ -312,7 +320,7 @@ final class Conversation {
         }
         AudioLog.say("conversation: resumed \(inFront ? "in front" : "behind the lock")")
         // A feeder waiting on a verdict carries on once it has it: replaced, the verdict would be
-        // lost, and the detector, which has already judged that chunk, would not give it again.
+        // lost and that chunk judged over again.
         if !detecting { startFeeding(reset: fedTo == 0) }
         // A reply that waited while the microphone was suspended is judged now: `listening`
         // did not change, so nothing observed fires for it.
@@ -345,6 +353,9 @@ final class Conversation {
     private func startUtterance() {
         freshUtterance()
         gates = []
+        // A cue the reading or the turn before it ended on is heard out over the microphone that
+        // opens after it, the gate shut under it (Daphne's `earconHold`).
+        if let left = speaker.earcons?.stillSounding { shutGate(for: left) }
         startFeeding(reset: true)
         restartIdle()
         payGoAhead()
@@ -370,6 +381,11 @@ final class Conversation {
     /// does not take the tone for speech.
     private func toneSounded(_ tone: KeeperSounds.Tone, _ length: Duration) {
         guard on, voice.listening, !voice.suspended else { return }
+        shutGate(for: length)
+    }
+
+    /// The gate shut from now for `length`.
+    private func shutGate(for length: Duration) {
         let samples = Int(Double(length.components.attoseconds) / 1e18 * Double(Ear.rate))
             + Int(length.components.seconds) * Int(Ear.rate)
         let at = voice.sink.peek(from: .max).end
@@ -415,6 +431,7 @@ final class Conversation {
         let deafLimit = deafLimit
         let silence = silence
         let feedSleep = feedSleep
+        let feedWithin = feedWithin
         feeder = Task { [weak self] in
             // A feeder replaced before it ran asks the detector nothing: its reset would land
             // among its successor's feeds and begin the stream again mid-utterance. Nothing is
@@ -440,21 +457,24 @@ final class Conversation {
                 while samples.count - offset >= Endpoint.chunk {
                     let chunk = Array(samples[offset..<offset + Endpoint.chunk])
                     offset += Endpoint.chunk
-                    let event: Endpoint.Event?
                     self.detectingBy = serial
-                    do { event = try await detector.feed(chunk) } catch {
-                        if self.detectingBy == serial { self.detectingBy = nil }
-                        guard !Task.isCancelled, self.on, self.voice.generation == mine else { return }
+                    let place = self.fedTo
+                    let answer = await Bounded.within(feedWithin) { () -> Result<Endpoint.Event?, any Error>? in
+                        do { return .success(try await detector.feed(chunk, at: place)) } catch { return .failure(error) }
+                    }
+                    if self.detectingBy == serial { self.detectingBy = nil }
+                    guard !Task.isCancelled, self.on, self.voice.generation == mine else { return }
+                    guard case .success(let event)? = answer else {
+                        var why = "no verdict in \(feedWithin)"
+                        if case .failure(let error)? = answer { why = error.localizedDescription }
                         self.failures += 1
-                        AudioLog.say("conversation: the detector failed on a chunk (\(self.failures) in a row): \(error.localizedDescription)")
+                        AudioLog.say("conversation: the detector failed on a chunk (\(self.failures) in a row): \(why)")
                         // The chunk stays unjudged, so it is tried again and a stop decodes it.
                         if self.failures > Self.failuresTolerated {
                             return self.stop("the detector kept failing", sending: true)
                         }
                         break
                     }
-                    if self.detectingBy == serial { self.detectingBy = nil }
-                    guard !Task.isCancelled, self.on, self.voice.generation == mine else { return }
                     // Counted fed only with its verdict in: a chunk whose verdict was lost is one
                     // a stop still decodes.
                     self.fedTo += Endpoint.chunk

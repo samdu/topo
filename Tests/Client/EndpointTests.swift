@@ -323,8 +323,8 @@ final class SileroLoadTests: XCTestCase {
 
         let detector = try await Endpoint.silero(directory)
         let quiet = [Float](repeating: 0, count: Endpoint.chunk)
-        for _ in 0..<4 {
-            let event = try await detector.feed(quiet)
+        for index in 0..<4 {
+            let event = try await detector.feed(quiet, at: index * Endpoint.chunk)
             XCTAssertNil(event, "silence began or ended an utterance")
         }
     }
@@ -360,7 +360,12 @@ final class SileroLoadTests: XCTestCase {
             var endedAt: Int?
             var fed = 0
             while fed + Endpoint.chunk <= stream.count {
-                let event = try await detector.feed(Array(stream[fed..<fed + Endpoint.chunk]))
+                let chunk = Array(stream[fed..<fed + Endpoint.chunk])
+                let event = try await detector.feed(chunk, at: fed)
+                // The same chunk over, as after a verdict that came too late to be taken: the
+                // verdict is the same, the phrase's start and its end among them.
+                let over = try await detector.feed(chunk, at: fed)
+                XCTAssertEqual(over, event, "judged \(judged): the chunk at \(fed) fed again had another verdict")
                 fed += Endpoint.chunk
                 if case .start = event { started = true }
                 if case .end = event, endedAt == nil { endedAt = fed }

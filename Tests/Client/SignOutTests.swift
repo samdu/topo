@@ -178,11 +178,13 @@ final class SignOutTests: XCTestCase {
     }
 
     private func arrival(_ calls: Calls, holdsLogin: Bool) -> ViewerArrival {
+        // The login's end has run nothing yet, as at a launch that finds itself a viewer.
         ViewerArrival(moveEpoch: { calls.ended.append("epoch") },
                       forgetShares: { calls.ended.append("shares") },
                       holdsLogin: { holdsLogin },
                       demoteHarness: { calls.ended.append("harness") },
                       forgetMemory: { calls.ended.append("memory") },
+                      loginStands: { true },
                       runTeardowns: { calls.ended.append("registered") },
                       forgetSurfaces: { calls.ended.append("surfaces") },
                       forgetConnections: { calls.ended.append("connections") },

@@ -8,7 +8,7 @@ public enum ThingsSkill {
 
     # things
 
-    A Thing is the folder `/home/topo/memory/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 320 points up, in light and dark.
+    A Thing is the folder `/home/topo/memory/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.
 
     `thing.json` says what it is called and its mark, an SF Symbol's name:
 
@@ -26,7 +26,7 @@ public enum ThingsSkill {
 
     **A live page:** `"url": "https://…"` in `thing.json`, and no `index.html`. It is that address itself, kept beside the chat, and needs whatever network it needs. Use it when what they want already exists as a page, a dashboard on their own network included; it stays on that host, and it is not signed in between launches.
 
-    Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 320 to 700 points wide.
+    Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 300 to 700 points wide.
 
     When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. Run it after a change too; an open page is loaded again when its files change.
 

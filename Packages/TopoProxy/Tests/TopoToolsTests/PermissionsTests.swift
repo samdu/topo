@@ -30,6 +30,17 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
     }
 }
 
+/// A prompt that stays up until its gate finishes, then grants.
+private struct HeldPrompt: Authorizer {
+    let name = "Reminders"
+    let gate: AsyncStream<Void>
+    func access() async -> Access { .undetermined }
+    func request() async -> Bool {
+        for await _ in gate {}
+        return true
+    }
+}
+
 @Suite struct PermissionBrokerTests {
     @Test func grantedGoesAheadWithNoPrompt() async {
         let fake = FakeAuthorizer(.granted)
@@ -99,6 +110,23 @@ final class FakeAuthorizer: Authorizer, @unchecked Sendable {
             for await reply in group { #expect(reply == nil) }
         }
         #expect(fake.prompts == 1)
+    }
+
+    /// A call back late from a prompt that has gone, with another up since (the first ended with
+    /// the permission still undetermined), leaves the second up for the calls after it to wait on.
+    @Test func aLateWaiterOnOnePromptLeavesTheNextOneUp() async {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let broker = PermissionBroker()
+        let first = Task { false }
+        let caller = Task { await broker.admit(HeldPrompt(gate: gate)) }
+        while await broker.asking["Reminders"] == nil { await Task.yield() }
+
+        await broker.answered(first, for: "Reminders")
+        #expect(await broker.asking["Reminders"] != nil, "a late waiter let go of a prompt it never waited on")
+
+        open.finish()
+        #expect(await caller.value == nil)
+        #expect(await broker.asking["Reminders"] == nil, "a prompt answered was kept")
     }
 
     /// A widget's tap in the background asks nothing: a permission never asked is kept by name,
