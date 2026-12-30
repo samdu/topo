@@ -253,7 +253,8 @@ struct ThingsSplit<Things: View, Chat: View>: View {
             Rectangle()
                 .fill(.background)
                 .ignoresSafeArea(.container, edges: plan == .beside ? .vertical : .horizontal)
-                .allowsHitTesting(false)
+                // It takes the touches where it is, so another finger opens nothing it covers.
+                .contentShape(Rectangle())
                 .accessibilityHidden(true)
             if plan.showsBoth {
                 ThingsDivider(plan: plan, bounds: bounds, fold: fold, folded: folded, desk: desk)
