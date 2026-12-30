@@ -243,6 +243,53 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(read.heads == [reply.ref])
     }
 
+    /// A device whose clock is a month behind continued the phone's last turn, and then wrote a
+    /// thousand more: its clock puts them all before that turn, and is not believed.
+    @Test func aTurnContinuedByAClockAMonthBehindIsNoHead() async throws {
+        let asked = TurnRef(device: phone, sequence: 1)
+        var turns: [Turn] = []
+        for n in 1...Int64(1007) {
+            var parents = n == 1 ? [] : [TurnRef(device: hub, sequence: n - 1)]
+            if n == 7 { parents.append(asked) }
+            turns.append(turn(hub, n, .assistant, parents: parents.sorted(), minute: Double(n) - 45_000))
+        }
+        turns.append(turn(phone, 1, .person, parents: [TurnRef(device: hub, sequence: 6)], minute: 0))
+        _ = try await db.save(turns.map(\.record))
+        let store = Unwalked(db)
+        let log = TurnLog(database: store, tail: tail())
+        let read = try await log.read()
+        #expect(!read.isComplete)
+        #expect(read.missing == [asked])
+        store.open()
+        #expect(try await eventuallyWhole(log).heads == [TurnRef(device: hub, sequence: 1007)])
+    }
+
+    /// A clock an hour behind puts the replies outside the window; they are read all the same.
+    @Test func repliesAnHourBehindAreReadUntilEveryTurnIsSettled() async throws {
+        let last = try await history(behind: 60)
+        for limit in 38...44 {
+            let store = Unwalked(db)
+            defer { store.open() }
+            let read = try await TurnLog(database: store, tail: tail(limit)).read()
+            #expect(read.isComplete)
+            #expect(read.heads == [last])
+        }
+    }
+
+    /// Typed while the phone was answering the one before: the answer continues that one alone,
+    /// and what was typed waits though its device has written since.
+    @Test func aTurnItsOwnDeviceWrotePastIsStillAHead() async throws {
+        let last = try await history()
+        let typed = turn(phone, 301, .person, parents: [last], minute: 601)
+        let answer = turn(phone, 302, .assistant, parents: [last], minute: 602)
+        _ = try await db.save([typed.record, answer.record])
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [typed.ref, answer.ref])
+    }
+
     /// Fifteen devices over years: two that answer, one after the other, and thirteen that ask,
     /// each in its turn. Every one gone quiet was continued, and finding that out is a few requests.
     @Test func yearsOfDevicesAreSettledInAFewRequests() async throws {
