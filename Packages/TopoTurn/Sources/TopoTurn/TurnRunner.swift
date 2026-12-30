@@ -255,19 +255,28 @@ public actor TurnRunner {
                 async let reading = log.read()
                 // Nobody runs the mind and a Mac may: the turn is written for it to answer, and a
                 // pass of this device's answers it if no Mac has claimed by then.
-                if hearing == nil, await vacant(nonce) {
-                    let read = try? await reading
-                    if known == nil, let read { order.note(read.ordered) }
-                    if order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0 {
-                        try Task.checkCancellation()
-                        (yieldedRead, standing, leftAt) = (read, .elsewhere, now())
-                        Perf.mark("turn.lease.vacant")
-                        throw TurnRunnerError.notPrimary(.vacant(await lease.lastRead))
-                    }
-                }
                 var outcome: LeaseOutcome
                 do {
-                    outcome = try await acquire()
+                    let found = hearing == nil ? try await lookedAhead(nonce) : nil
+                    if case .vacant = found {
+                        let read = try? await reading
+                        if known == nil, let read { order.note(read.ordered) }
+                        if order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0 {
+                            try Task.checkCancellation()
+                            (yieldedRead, standing, leftAt) = (read, .elsewhere, now())
+                            Perf.mark("turn.lease.vacant")
+                            throw TurnRunnerError.notPrimary(.vacant(await lease.lastRead))
+                        }
+                    }
+                    if let found, case .held = found {
+                        // The look has already asked: another device is answering.
+                        note(found)
+                        outcome = found
+                    } else {
+                        outcome = try await acquire()
+                    }
+                } catch let error as TurnRunnerError {
+                    throw error
                 } catch {
                     // The lease could not be asked, within its own bound: whoever held it is as far
                     // away as iCloud is, and the person is typing here, so the brain hears the words.
@@ -380,6 +389,7 @@ public actor TurnRunner {
                 throw TurnRunnerError.displaced
             }
             Perf.mark("turn.reply.saved")
+            order.note([assistant])
             await brain.landed(assistant, nonce: replyNonce)
             return Result(person: person, assistant: assistant, reply: reply)
         } catch {
@@ -485,15 +495,15 @@ public actor TurnRunner {
 
     private var skipsMacs: Bool { now() < macsSkippedUntil }
 
-    /// Whether nobody runs the mind, so far as the lease says, where that could send the turn
-    /// under `nonce` to a Mac first: not asked when no Mac has a place, for words the brain has
-    /// begun on, or while this device holds the lease. A lease that cannot be read is not vacant:
-    /// asking for it says what is wrong.
-    private func vacant(_ nonce: String) async -> Bool {
+    /// What one read of the lease says before it is asked for, where that could send the turn under
+    /// `nonce` to a Mac first: `vacant` when nobody runs the mind, `held` when another device is
+    /// answering. Nil when the lease is to be asked for with nothing looked at: no Mac has a place,
+    /// the brain has begun on the words, this device holds the lease or an earlier launch of it does.
+    private func lookedAhead(_ nonce: String) async throws -> LeaseOutcome? {
         guard order.ran.isEmpty || order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0,
-              !away, !(await lease.isPrimary()), !(await brain.began(nonce: nonce)) else { return false }
-        guard let holder = try? await lease.look(), holder == nil else { return false }
-        return !(await lease.lastReadIsOwn)
+              !away, !(await lease.isPrimary()), !(await brain.began(nonce: nonce)) else { return nil }
+        if let holder = try await lease.look() { return .held(by: holder) }
+        return await lease.lastReadIsOwn ? nil : .vacant(await lease.lastRead)
     }
 
     /// Whether a pass may claim the lease, which this device does not hold, for the person's turns
@@ -577,6 +587,12 @@ public actor TurnRunner {
             if !(error is CancellationError) { away = true }
             throw error
         }
+        note(outcome)
+        return outcome
+    }
+
+    /// Takes in what the lease answered.
+    private func note(_ outcome: LeaseOutcome) {
         away = false
         switch outcome {
         case .primary:
@@ -591,7 +607,6 @@ public actor TurnRunner {
         case .vacant, .contended: break
         }
         waitedForMacs = false
-        return outcome
     }
 
     /// A failure's kind for a mark: the error's type, a database error's case and the record it

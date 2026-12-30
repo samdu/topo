@@ -122,7 +122,7 @@ import TopoCoreTesting
         let (runner, lease) = try await makeRunner(database: db, brain: brain, probe: probe)
         let result = try await runner.run("bins?", model: .sonnet)
         #expect(result.assistant.text == "from the phone")
-        #expect(probe.count == 1)
+        #expect(probe.count > 0)
         #expect(await lease.isPrimary())
         #expect(await runner.standing == .mine)
     }

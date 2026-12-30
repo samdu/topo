@@ -34,7 +34,7 @@ final class LandsUnanswered: ForwardingDatabase, @unchecked Sendable {
         let store = InMemoryRecordDatabase()
         let db = LandsUnanswered(store)
         let brain = ScriptedBrain(.success("hello"))
-        let (runner, lease) = try await makeRunner(database: db, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: db, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("claim"); return }
         let before = try #require(await store.current(Lease.recordID).flatMap(Lease.init(record:)))
         let log = TurnLog(database: store)
@@ -45,7 +45,7 @@ final class LandsUnanswered: ForwardingDatabase, @unchecked Sendable {
         #expect(reply?.text == "hello")
         #expect(brain.requests.count == 1)
         #expect(after.epoch == before.epoch)
-        #expect(after.holder == DeviceID("mac-hub"))
+        #expect(after.holder == DeviceID("mac-00000000-0000-4000-8000-000000000001"))
         #expect(try await log.read().ordered.filter { $0.role == .assistant }.count == 1)
         await lease.abandon()
     }
@@ -55,7 +55,7 @@ final class LandsUnanswered: ForwardingDatabase, @unchecked Sendable {
     @Test func aPhonesClaimBetweenPassesThatNoProbeConfirmsAsksTheBrainNothing() async throws {
         let store = InMemoryRecordDatabase()
         let brain = ScriptedBrain(.success("never"))
-        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("claim"); return }
         let log = TurnLog(database: store)
         _ = try await log.writer(for: DeviceID("phone")).append(.person, "hi", continuing: try await log.read(), nonce: "p1")
