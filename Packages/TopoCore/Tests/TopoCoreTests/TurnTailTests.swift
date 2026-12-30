@@ -264,12 +264,11 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let store = Unwalked(db)
         defer { store.open() }
         let read = try await TurnLog(database: store, tail: tail()).read()
-        print("yearsOfDevices ids=\(store.idsAsked) fetches=\(store.fetches)")
         #expect(read.isComplete)
         #expect(read.heads == last)
         #expect(read.turns.count == 40)
-        #expect(store.idsAsked < 1500)
-        #expect(store.fetches < 20)
+        #expect(store.idsAsked < 1000)
+        #expect(store.fetches < 15)
     }
 
     /// Where the others' runs are held from before it, it is known to be a head, and is one.
