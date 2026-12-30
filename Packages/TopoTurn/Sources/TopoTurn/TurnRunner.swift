@@ -402,7 +402,7 @@ public actor TurnRunner {
         do {
             // On a retry `before` already holds the recovered person turn; it is asked once.
             let request = BrainRequest(context: before.ordered.filter { $0.ref != person.ref }, answering: [person],
-                                       parents: [person.ref], nonce: replyNonce, model: model, before: before.before)
+                                       parents: [person.ref], nonce: replyNonce, model: model)
             let reply = try await asked(request)
             Perf.mark("turn.brain.answered")
             await progress?(.savingReply)
@@ -995,7 +995,7 @@ public actor TurnRunner {
                         leaseAge: TimeInterval) async throws -> Turn {
         let request = BrainRequest(context: transcript.ordered.filter { turn in !answering.contains { $0.ref == turn.ref } },
                                    answering: answering, parents: transcript.heads, nonce: nonce, model: model,
-                                   leaseAge: leaseAge, before: transcript.before)
+                                   leaseAge: leaseAge)
         let reply: Reply
         // A pass that was stopped while it read the log or renewed the lease asks nothing.
         try Task.checkCancellation()

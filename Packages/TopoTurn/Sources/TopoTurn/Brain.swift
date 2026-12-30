@@ -18,19 +18,15 @@ public struct BrainRequest: Sendable, Equatable {
     /// timing. Nil for a request no pass made, or one asked after the person's turn was saved
     /// under the lease in the same batch (`run`).
     public var leaseAge: TimeInterval?
-    /// When `context` is the log's end alone, how many of each device's turns lie before it
-    /// (`Transcript.before`): history the request leaves out. Empty when it leaves out none.
-    public var before: [DeviceID: Int64]
 
     public init(context: [Turn], answering: [Turn], parents: [TurnRef], nonce: String, model: ClaudeModel,
-                leaseAge: TimeInterval? = nil, before: [DeviceID: Int64] = [:]) {
+                leaseAge: TimeInterval? = nil) {
         self.context = context
         self.answering = answering
         self.parents = parents
         self.nonce = nonce
         self.model = model
         self.leaseAge = leaseAge
-        self.before = before
     }
 }
 
@@ -90,10 +86,6 @@ public protocol Brain: Sendable {
     func unresolved() async -> Set<TurnRef>
     /// A reply this brain finished whose request the log has moved on from, if there is one.
     func owed() async -> OwedReply?
-    /// The first turn of each device the brain's conversation has not been told, given each one's
-    /// newest, for a read of the log's end to reach back to (`TurnTail`). None for a brain with
-    /// no conversation to go on, which is told the log's last turns.
-    func firstUntold(upTo newest: [DeviceID: Int64]) async -> [DeviceID: Int64]
     /// The model setting changed; a brain that holds a process may restart it once idle.
     func use(model: ClaudeModel) async
     /// The turns about to be asked about and the log they are asked in, told before the lease is
@@ -121,7 +113,6 @@ extension Brain {
     public func landed(_ reply: Turn, nonce: String) async {}
     public func unresolved() async -> Set<TurnRef> { [] }
     public func owed() async -> OwedReply? { nil }
-    public func firstUntold(upTo newest: [DeviceID: Int64]) async -> [DeviceID: Int64] { [:] }
     public func use(model: ClaudeModel) async {}
     public func prepare(_ answering: [Turn], context: [Turn]) async {}
     public func use(compaction: Compaction.Setting) async {}
