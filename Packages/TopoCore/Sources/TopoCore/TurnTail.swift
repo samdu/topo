@@ -264,9 +264,9 @@ private struct Reached: Sendable {
     /// turn had been said: a device continues what it has read at the next turn it writes.
     private mutating func lookForContinuations(of turns: [(Turn, [DeviceID])], _ database: any RecordDatabase) async throws {
         // The device's last turn known to be from before, and its first known to be from after.
-        var spans: [(device: DeviceID, at: Date, before: Int64, after: Int64)] = []
+        var spans: [(turn: TurnRef, device: DeviceID, at: Date, before: Int64, after: Int64)] = []
         for (turn, devices) in turns {
-            for device in devices { spans.append((device, since(turn), 0, newest[device]! + 1)) }
+            for device in devices { spans.append((turn.ref, device, since(turn), 0, newest[device]! + 1)) }
         }
         while true {
             var asks: Set<TurnRef> = []
@@ -290,6 +290,9 @@ private struct Reached: Sendable {
                 narrowed = narrowed || spans[index] != was
             }
             guard narrowed else { break }
+            // One found continued on the way is settled, wherever else it might have been.
+            let open = Set(uncontinued.map(\.ref))
+            spans.removeAll { !open.contains($0.turn) }
         }
         let around = Set(spans.flatMap { span in
             (max(1, span.after - 4)..<max(1, min(newest[span.device]! + 1, span.after + 12))).map { TurnRef(device: span.device, sequence: $0) }

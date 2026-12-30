@@ -9,11 +9,12 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
     private let lock = NSLock()
     private var opened = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
-    private var feeds = 0, asked = 0
+    private var feeds = 0, asked = 0, trips = 0
     init(_ base: any RecordDatabase) { self.base = base }
 
     var feedsAsked: Int { lock.withLock { feeds } }
     var idsAsked: Int { lock.withLock { asked } }
+    var fetches: Int { lock.withLock { trips } }
 
     func open() {
         let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
@@ -25,7 +26,7 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
     }
 
     func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
-        lock.withLock { asked += ids.count }
+        lock.withLock { asked += ids.count; trips += 1 }
         #expect(ids.count <= 400)
         return try await base.fetch(ids)
     }
@@ -185,13 +186,14 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         defer { store.open() }
         let log = TurnLog(database: store, tail: tail())
         let writer = try await log.writer(for: hub)
-        let reply = try await writer.append(.assistant, "yes", continuing: try await log.read(), justRead: true)
+        let reply = try await writer.append(.assistant, "yes", continuing: try await log.read(), at: start.addingTimeInterval(601 * 60), justRead: true)
         #expect(reply.ref == TurnRef(device: hub, sequence: 300))
         #expect(reply.parents == [last])
         // One device's own newest turn older than the end is before it, and no hole.
         let quiet = try await log.writer(for: old)
-        let back = try await quiet.append(.person, "back", continuing: try await log.read())
+        let back = try await quiet.append(.person, "back", continuing: try await log.read(), at: start.addingTimeInterval(602 * 60))
         #expect(back.ref == TurnRef(device: old, sequence: 31))
+        #expect(back.parents == [reply.ref])
     }
 
     @Test func anEmptyLogAndAShortOneAreWhole() async throws {
@@ -222,7 +224,9 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(try await eventuallyWhole(log).heads == [late.ref, last].sorted())
         // Continued since, it holds nothing up.
         _ = try await db.save([turn(hub, 300, .assistant, parents: [last, late.ref].sorted(), minute: 601).record])
-        let again = try await TurnLog(database: Unwalked(db), tail: tail()).read()
+        let unwalked = Unwalked(db)
+        defer { unwalked.open() }
+        let again = try await TurnLog(database: unwalked, tail: tail()).read()
         #expect(again.isComplete)
         #expect(again.heads == [TurnRef(device: hub, sequence: 300)])
     }
@@ -232,9 +236,40 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let last = try await history()
         let reply = turn(hub, 300, .assistant, parents: [last], minute: -40_000)
         _ = try await db.save([reply.record])
-        let read = try await TurnLog(database: Unwalked(db), tail: tail()).read()
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
         #expect(read.isComplete)
         #expect(read.heads == [reply.ref])
+    }
+
+    /// Fifteen devices over years: two that answer, one after the other, and thirteen that ask,
+    /// each in its turn. Every one gone quiet was continued, and finding that out is a few requests.
+    @Test func yearsOfDevicesAreSettledInAFewRequests() async throws {
+        var turns: [Turn] = [], last: [TurnRef] = [], wrote: [DeviceID: Int64] = [:], minute = -2_000_000.0
+        func say(_ device: DeviceID, _ role: TurnRole) {
+            wrote[device, default: 0] += 1
+            minute += 2
+            turns.append(turn(device, wrote[device]!, role, parents: last, minute: minute))
+            last = [turns.last!.ref]
+        }
+        for (n, talks) in [583, 15, 700, 6, 58, 12, 4, 161, 181, 8, 4, 2, 17].enumerated() {
+            for _ in 0..<talks {
+                say(DeviceID("ios-\(n)"), .person)
+                say(DeviceID(n < 8 ? "mac-a" : "mac-b"), .assistant)
+            }
+            minute += 3000
+        }
+        _ = try await db.save(turns.map(\.record))
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
+        print("yearsOfDevices ids=\(store.idsAsked) fetches=\(store.fetches)")
+        #expect(read.isComplete)
+        #expect(read.heads == last)
+        #expect(read.turns.count == 40)
+        #expect(store.idsAsked < 1500)
+        #expect(store.fetches < 20)
     }
 
     /// Where the others' runs are held from before it, it is known to be a head, and is one.
@@ -245,7 +280,9 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
             turns.append(turn(phone, n, .person, parents: n == 1 ? [] : [TurnRef(device: phone, sequence: n - 1)], minute: Double(n)))
         }
         _ = try await db.save(turns.map(\.record))
-        let read = try await TurnLog(database: Unwalked(db), tail: tail()).read()
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
         #expect(read.isComplete)
         #expect(read.heads == [left.ref, TurnRef(device: phone, sequence: 50)].sorted())
     }
@@ -257,6 +294,7 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         for n in 1...Int64(1000) { turns.append(turn(phone, n, .person, parents: [turns.last!.ref], minute: 0)) }
         _ = try await db.save(turns.map(\.record))
         let zone = Unwalked(db)
+        defer { zone.open() }
         let phone = self.phone
         let end = TurnTail(patience: .milliseconds(50), limit: 40, needed: { _ in needed ? [phone: 1] : [:] })
         let read = try await TurnLog(database: zone, tail: end).read()
