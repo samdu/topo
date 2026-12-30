@@ -548,29 +548,14 @@ final class ThingsTests: XCTestCase {
         XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
     }
 
-    /// In the page and in every kind of frame it can make: one with no address, one whose load is
-    /// refused and which keeps its first empty document, one with a document of its own, and one
-    /// on the page's address.
-    func testNoWindowAPageCanReachHasAPeerConnection() async throws {
+    /// What a game or a chart is made with is there: the page is closed off, and not cut down.
+    func testAPageHasWhatAGameIsMadeWith() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
         let kinds = try await run("""
-        const found = [typeof window.RTCPeerConnection, typeof window.webkitRTCPeerConnection];
-        for (const [name, value] of [['', ''], ['src', 'https://x.invalid/'], ['srcdoc', '<p>'], ['src', 'topo-thing://a/']]) {
-          const frame = document.createElement('iframe');
-          if (name) frame.setAttribute(name, value);
-          document.body.append(frame);
-          found.push(typeof frame.contentWindow?.RTCPeerConnection);
-          await new Promise(done => setTimeout(done, 300));
-          let later = 'undefined';
-          try { later = typeof frame.contentWindow?.RTCPeerConnection; } catch {}
-          found.push(later);
-        }
-        return found.filter(kind => kind !== 'undefined').length + ' of ' + found.length;
+        const module = await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+        return [document.createElement('canvas').getContext('webgl2') !== null, typeof AudioContext, typeof FileReader, module instanceof WebAssembly.Module].join(' ');
         """, in: web)
-        XCTAssertEqual(kinds, "0 of 10")
-
-        let plain = try await run("return typeof RTCPeerConnection", in: WKWebView(frame: .zero))
-        XCTAssertEqual(plain, "function", "a web view with no such care has one, or this test shows nothing")
+        XCTAssertEqual(kinds, "true function function true")
     }
 
     /// A page that saves before it has loaded and listens for nothing is refused, loaded again
@@ -695,12 +680,102 @@ final class ThingsTests: XCTestCase {
 
     func testTheHalvesMeetAtTheCrease() {
         let bounds = CGRect(x: 0, y: 0, width: 900, height: 600)
-        let beside = ThingsPlan.beside.frames(in: bounds, fold: CGRect(x: 440, y: 0, width: 20, height: 600))
-        XCTAssertEqual(beside.things.maxX, 440)
-        XCTAssertEqual(beside.chat.minX, 460)
-        XCTAssertEqual(beside.chat.maxX, 900)
-        let stacked = ThingsPlan.stacked.frames(in: bounds, fold: CGRect(x: 440, y: 0, width: 20, height: 600))
-        XCTAssertEqual(stacked.things.maxY, 300, "a crease the other way is not where these meet")
+        let crease = CGRect(x: 440, y: 0, width: 20, height: 600)
+        let beside = ThingsPlan.beside.frames(in: bounds, fold: crease)
+        XCTAssertEqual(beside.chat.maxX, 440, "the chat is on the left")
+        XCTAssertEqual(beside.things.minX, 460)
+        XCTAssertEqual(beside.things.maxX, 900)
+        let swapped = ThingsPlan.beside.frames(in: bounds, fold: crease, chatFirst: false)
+        XCTAssertEqual([swapped.things, swapped.chat], [beside.chat, beside.things])
+        let upright = CGRect(x: 0, y: 0, width: 660, height: 900)
+        let stacked = ThingsPlan.stacked.frames(in: upright, fold: CGRect(x: 320, y: 0, width: 20, height: 900))
+        XCTAssertEqual(stacked.things.maxY, 450, "a crease the other way is not where these meet")
+        XCTAssertEqual(stacked.chat.minY, 450, "the chat is below, whichever side it has")
         XCTAssertEqual(ThingsPlan.chat.frames(in: bounds).chat, bounds)
+    }
+
+    func testTheBoundaryGoesWhereItIsPutAndLeavesEachItsLeast() throws {
+        let bounds = CGRect(x: 10, y: 0, width: 900, height: 700)
+        let crease = CGRect(x: 450, y: 0, width: 20, height: 700)
+        for chatFirst in [true, false] {
+            func put(_ place: CGFloat) -> (things: CGRect, chat: CGRect) {
+                let share = ThingsPlan.beside.share(at: place, in: bounds, fold: crease, chatFirst: chatFirst)
+                return ThingsPlan.beside.frames(in: bounds, fold: crease, chatFirst: chatFirst, share: share)
+            }
+            let moved = put(400)
+            XCTAssertEqual(chatFirst ? moved.chat.maxX : moved.things.maxX, 400, accuracy: 0.01)
+            XCTAssertEqual(moved.chat.width + moved.things.width, 900, accuracy: 0.01)
+            for end in [CGFloat(-50), 2000] {
+                let (things, chat) = put(end)
+                XCTAssertEqual((end < 0) == chatFirst ? chat.width : things.width, 320, accuracy: 0.01, "\(end)")
+                XCTAssertEqual(things.width + chat.width, 900, accuracy: 0.01)
+            }
+        }
+        XCTAssertNil(ThingsPlan.beside.share(at: 470, in: bounds, fold: crease), "let go near the crease, it is on it")
+        // A crease too near one end leaves neither half under its least, at rest or let go beside it.
+        for (near, chatFirst) in [(CGRect(x: 310, y: 0, width: 20, height: 700), true), (CGRect(x: 310, y: 0, width: 20, height: 700), false),
+                                  (CGRect(x: 610, y: 0, width: 20, height: 700), true), (CGRect(x: 610, y: 0, width: 20, height: 700), false)] {
+            let place = ThingsPlan.beside.boundary(in: bounds, fold: near, chatFirst: chatFirst)
+            let share = ThingsPlan.beside.share(at: place + 5, in: bounds, fold: near, chatFirst: chatFirst)
+            XCTAssertNil(share)
+            let (things, chat) = ThingsPlan.beside.frames(in: bounds, fold: near, chatFirst: chatFirst, share: share)
+            XCTAssertEqual(min(things.width, chat.width), 320, accuracy: 0.01)
+            XCTAssertEqual(things.width + chat.width, 900, accuracy: 0.01)
+        }
+        // With exactly both leasts to give, there is one place for them to meet, whatever the crease.
+        let exact = CGRect(x: 0, y: 0, width: 640, height: 700)
+        for fold in [CGRect(x: 300, y: 0, width: 20, height: 700), CGRect(x: 320, y: 0, width: 20, height: 700)] {
+            for share in [nil, 0.2, 0.8] as [CGFloat?] {
+                let (things, chat) = ThingsPlan.beside.frames(in: exact, fold: fold, share: share)
+                XCTAssertEqual([things.width, chat.width], [320, 320])
+            }
+        }
+        // VoiceOver's steps: wider, narrower, and stopping at each end.
+        let half = try XCTUnwrap(ThingsPlan.beside.share(0.5, steppedBy: 0.1, in: bounds))
+        XCTAssertEqual(half, 0.6, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(ThingsPlan.beside.share(0.5, steppedBy: -0.1, in: bounds)), 0.4, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(ThingsPlan.beside.share(half, steppedBy: 0.1, in: bounds)), 580.0 / 900, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(ThingsPlan.beside.share(0.4, steppedBy: -0.1, in: bounds)), 320.0 / 900, accuracy: 0.001)
+        let below = ThingsPlan.stacked.frames(in: bounds, share: try XCTUnwrap(ThingsPlan.stacked.share(at: 322, in: bounds)))
+        XCTAssertEqual(below.chat.minY, 322, accuracy: 0.01)
+        let short = CGRect(x: 0, y: 0, width: 669, height: 500)
+        let crossing = CGRect(x: 0, y: 440, width: 669, height: 20)
+        let typing = ThingsPlan.stacked.frames(in: short, fold: crossing, writing: true)
+        XCTAssertEqual(typing.chat, CGRect(x: 0, y: 180, width: 669, height: 320), "under a keyboard the chat keeps its least, over the crease")
+        XCTAssertEqual(typing.things.maxY, 180)
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: short, fold: crossing).things.maxY, 440, "a Thing being written in keeps all to the crease")
+        // A split kept from before the keyboard changes neither.
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: short, fold: crossing, share: 0.4, writing: true).chat, typing.chat)
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: short, fold: crossing, share: 0.4).things.maxY, 440)
+        // With room for both, what is being written in moves nothing.
+        let upright = CGRect(x: 0, y: 0, width: 669, height: 900)
+        for share in [nil, 0.6] as [CGFloat?] {
+            XCTAssertEqual(ThingsPlan.stacked.frames(in: upright, share: share, writing: true).chat, ThingsPlan.stacked.frames(in: upright, share: share).chat)
+        }
+        XCTAssertEqual(ThingsPlan.stacked.frames(in: upright, share: 0.6, writing: true).chat.height, 540, accuracy: 0.01)
+        // The handle is where the two meet, wherever that is.
+        XCTAssertEqual(ThingsPlan.beside.boundary(in: bounds, chatFirst: true, share: 0.4), 370, accuracy: 0.01)
+        XCTAssertEqual(ThingsPlan.beside.boundary(in: bounds, chatFirst: false, share: 0.4), 550, accuracy: 0.01)
+        XCTAssertEqual(ThingsPlan.stacked.boundary(in: upright, share: 0.6), 360, accuracy: 0.01)
+        XCTAssertEqual(ThingsPlan.stacked.boundary(in: short, fold: crossing, share: 0.4, writing: true), 180, accuracy: 0.01)
+        XCTAssertFalse(ThingsPlan.stacked.hasRoom(in: short))
+        XCTAssertTrue(ThingsPlan.stacked.hasRoom(in: bounds))
+    }
+
+    func testTheSideAndTheSharesOutliveALaunchAndALogin() {
+        let store = defaults()
+        let login = LoginLife()
+        let desk = ThingsDesk(defaults: store, login: login)
+        XCTAssertTrue(desk.chatFirst)
+        desk.chatFirst = false
+        desk.shares["beside"] = 0.4
+        login.runTeardowns()
+        let next = ThingsDesk(defaults: store, login: LoginLife())
+        XCTAssertFalse(next.chatFirst)
+        XCTAssertEqual(next.shares, ["beside": 0.4])
+        XCTAssertEqual(next.share(for: .beside, folded: false), 0.4)
+        XCTAssertNil(next.share(for: .stacked, folded: false))
+        XCTAssertNil(next.share(for: .beside, folded: true), "a part-folded Duo has them meet at its crease")
+        XCTAssertEqual(next.shares, ["beside": 0.4], "and opened again they are as they were")
     }
 }
