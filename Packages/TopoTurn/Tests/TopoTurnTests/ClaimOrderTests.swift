@@ -198,7 +198,8 @@ import TopoCoreTesting
         let brain = ScriptedBrain()
         let (runner, lease) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: brain, probe: HolderProbe(), clock: clock)
         for n in 1...TurnRunner.failuresBeforeStandingDown {
-            #expect(n == 1 || (await lease.isPrimary()))
+            let holds = await lease.isPrimary()
+            #expect(n == 1 || holds)
             await #expect(throws: TurnRunnerError.self) { try await runner.answerPending(model: .sonnet) }
         }
         #expect(!(await lease.isPrimary()))

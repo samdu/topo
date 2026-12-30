@@ -19,7 +19,8 @@ public struct ClaimOrder: Sendable, Equatable {
     /// The devices that wrote the log's replies, the most recent first.
     public private(set) var ran: [DeviceID] = []
 
-    public init(_ turns: some Sequence<Turn> = []) { note(turns) }
+    public init() {}
+    public init(_ turns: some Sequence<Turn>) { note(turns) }
 
     /// Takes in the replies of `turns`, a read of the log or of its end.
     public mutating func note(_ turns: some Sequence<Turn>) {

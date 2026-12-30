@@ -417,7 +417,7 @@ public struct TurnLog: Sendable {
 /// an append idempotent under retry.
 public actor TurnWriter {
     private let appender: SequenceAppender
-    public let device: DeviceID
+    public nonisolated let device: DeviceID
 
     init(database: any RecordDatabase, device: DeviceID, next: Int64) {
         self.device = device
