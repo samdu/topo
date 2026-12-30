@@ -193,6 +193,27 @@ final class GuestBridgeTests: XCTestCase {
         XCTAssertEqual(onDisk.unasked?.map(\.text), ["Your tracker is ready."])
     }
 
+    /// The session gives its words once, so a disk that will not take them is asked again on the
+    /// next pass, with nothing new said.
+    func testUnaskedWordsTheDiskWouldNotTakeAreSavedOnALaterPass() async throws {
+        let db = InMemoryRecordDatabase()
+        let (_, bridge, guest) = try await launch(db, .reply("It's under way."))
+        // Words the log does not have yet hold these back from it.
+        let heard = await bridge.hear("make me a tracker", nonce: "n1", context: [], model: .sonnet)
+        XCTAssertTrue(heard)
+        func onDisk() throws -> [String]? {
+            try JSONDecoder().decode(GuestLedger.self, from: Data(contentsOf: ledgerFile)).unasked?.map(\.text)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
+        guest.says("Your tracker is ready.", id: "m1")
+        _ = await bridge.unasked()
+        XCTAssertNil(try onDisk(), "the disk took them")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        _ = await bridge.unasked()
+        XCTAssertEqual(try onDisk(), ["Your tracker is ready."])
+    }
+
     // MARK: - Compaction
 
     /// `/compact` is not a turn: the ledger on disk is the same bytes after it, nothing reaches

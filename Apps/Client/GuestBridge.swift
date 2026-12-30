@@ -338,6 +338,8 @@ actor GuestBridge: Brain {
     /// it records nothing, sends nothing and hands no reply back, wherever it was waiting when the
     /// count moved — the guest's own turn included — and neither does `owed`.
     private var login = 0
+    /// Whether the last save of the ledger failed, so that the one on disk is behind.
+    private var unsaved = false
     /// Whether a sign-out is under way (`forget`).
     private var forgetting = false
     /// The guest's turns on inputs given ahead of their turn, by input: each is listened to by a
@@ -754,7 +756,8 @@ actor GuestBridge: Brain {
 
     /// The words are the guest's from a turn of its own, kept in the ledger from here, since the
     /// session gives them once. While the guest holds words of the person's that the log does not
-    /// have yet they wait, so that the log has both in the order they were said.
+    /// have yet they wait, so that the log has both in the order they were said. A save that fails
+    /// is tried again each time this is asked, on every pass of the chat's loop.
     func unasked() async -> UnaskedWords? {
         guard !forgetting, readLedger() else { return nil }
         let login = self.login
@@ -763,8 +766,8 @@ actor GuestBridge: Brain {
         guard self.login == login else { return nil }
         if !said.isEmpty {
             ledger.unasked = (ledger.unasked ?? []) + said.map { .init(nonce: "unasked/\($0.id)", text: $0.text, session: $0.session) }
-            try? save()
         }
+        if !said.isEmpty || (unsaved && ledger.unasked?.isEmpty == false) { try? save() }
         guard ledger.early?.contains(where: { $0.bound == nil }) != true else { return nil }
         return ledger.unasked?.first.map { UnaskedWords(nonce: $0.nonce, text: $0.text) }
     }
@@ -1354,7 +1357,11 @@ actor GuestBridge: Brain {
         try save()
     }
 
-    private func save() throws { try ledger.save(file) }
+    private func save() throws {
+        unsaved = true
+        try ledger.save(file)
+        unsaved = false
+    }
 
     /// Where the bridge's failures are told: at `notice`, which the phone keeps, so a run read
     /// afterwards says why a reply failed. A line names the place the request stopped and the
