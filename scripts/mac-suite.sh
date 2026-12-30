@@ -758,8 +758,8 @@ quiet_launches() {
 # `Models/parakeet-tdt-0.6b-v2`; FluidAudio's own `FluidAudio/Models` where the spotter lives, and
 # `Models/parakeet-ctc-110m-coreml`, where a set made before its home sits until `rehome` moves it;
 # the voice's store, `Voice/phonon-40m-en`, and the `Voice/phonon-40m-en.partial` its copy is made
-# in). The rest of `Models/` is the guest's (its rootfs, bash, Claude Code), which the
-# quiet part fetches. Each file found is named; no folder, or folders with no file in them,
+# in). The rest of `Models/` is the guest's: its rootfs and bash, which the
+# quiet part fetches, and Claude Code (`place_claude`). Each file found is named; no folder, or folders with no file in them,
 # is nothing fetched. A container, a folder on the way to a home or a folder in one that cannot
 # be read is a failure, named, since nothing was proved there. The device's own download
 # staging is listed after, and judges nothing.
@@ -815,6 +815,46 @@ simulator_mic_prompted() {
   said="$(bounded 120 log show --style compact --start "$1" --predicate 'process == "tccd" AND eventMessage CONTAINS "AUTHREQ_PROMPTING" AND eventMessage CONTAINS "kTCCServiceMicrophone" AND eventMessage CONTAINS "SimulatorTrampoline"' 2>/dev/null || true)"
   grep -q "AUTHREQ_PROMPTING" <<<"$said" || return 1
   err "macOS asked on this Mac's screen whether the Simulator (com.apple.CoreSimulator.SimulatorTrampoline) may use the microphone, and the press tests waited on the answer: this Mac's person allows it, once (docs/simulator.md, *A lent Mac's microphone*)."
+}
+
+# The guest's Claude Code in the app's data container on a UI simulator, as `ModelStore` keeps it:
+# the file, and beside it the ledger that names its digest, without which the app downloads it again.
+CLAUDE_HOME="Library/Application Support/Models/claude-code"
+# place_claude <udid> — installs the built app and puts this Mac's kept copy of Claude Code there
+# (`fetch-pinned.sh`, which holds it to the manifest's size and digest), a clone where the volume
+# can, so no UI test waits on a download of a third of a gigabyte that a new simulator would
+# otherwise make beside them. The guest's small downloads (its rootfs and bash) are the app's own.
+# The placed file's inode is left in $claude_inode.
+claude_inode=""
+place_claude() {
+  local settings app claude container sha
+  settings="$(xcodebuild -showBuildSettings -json -project Topo.xcodeproj -scheme Topo "${PACKAGES[@]}" \
+    -destination "platform=iOS Simulator,id=$1" 2>"$RESULTS/place-claude.err")" \
+    && app="$(jq -er '[.[] | select(.target == "Topo") | .buildSettings | "\(.TARGET_BUILD_DIR)/\(.FULL_PRODUCT_NAME)"][0]' <<<"$settings")" \
+    && [ -d "$app" ] \
+    || { cat "$RESULTS/place-claude.err" >&2; err "the built app was not found, so Claude Code could not be placed in it."; return 1; }
+  claude="$(scripts/fetch-pinned.sh claude-code "$cache/claude-code")" || return 1
+  sha="$(jq -er '.models[] | select(.id == "claude-code") | .files[] | select(.path == "claude") | .sha256' Apps/Topo/Resources/models.json)" \
+    || { err "the manifest names no digest for claude-code's claude."; return 1; }
+  xcrun simctl install "$1" "$app" || { err "the built app could not be installed on $1."; return 1; }
+  container="$(xcrun simctl get_app_container "$1" zone.hexagon.topo data)" && [ -d "$container" ] \
+    || { err "the app's data container on $1 could not be read, so Claude Code could not be placed in it."; return 1; }
+  mkdir -p "$container/$CLAUDE_HOME" \
+    && cp -c "$claude" "$container/$CLAUDE_HOME/claude" \
+    && jq -n --arg sha "$sha" '{claude: $sha}' > "$container/$CLAUDE_HOME/.verified.json" \
+    && claude_inode="$(stat -f %i "$container/$CLAUDE_HOME/claude")" \
+    || { err "Claude Code could not be placed in the app's data container on $1."; return 1; }
+  echo "Claude Code placed from $claude"
+}
+# claude_kept <udid> — after the tests, the app still has the file that was placed, by its inode:
+# another there is one the app downloaded, or none at all, and the tests ran beside that download.
+claude_kept() {
+  local container now=""
+  container="$(xcrun simctl get_app_container "$1" zone.hexagon.topo data 2>/dev/null)" \
+    && now="$(stat -f %i "$container/$CLAUDE_HOME/claude" 2>/dev/null)"
+  [ -n "$now" ] && [ "$now" = "$claude_inode" ] \
+    || { err "the app did not keep the Claude Code placed for it (scripts/mac-suite.sh, place_claude), so the UI tests ran beside a download of it."; return 1; }
+  echo "The app kept the Claude Code placed for it."
 }
 
 # suite_topo_ui <whole|quiet|mic|launch>: `launch` is the quiet part with one class in it.
@@ -884,6 +924,8 @@ suite_topo_ui() {
     # that has answered nothing, so the app's grants are cleared first and the flag tells the
     # test so.
     xcrun simctl bootstatus "$udid" -b >/dev/null || return 1
+    say "Claude Code for the guest, from this Mac's cache"
+    place_claude "$udid" || return 1
     if [ "$quiet" = no ]; then
       say "Clear Topo's privacy grants on the simulator"
       xcrun simctl privacy "$udid" reset all zone.hexagon.topo || return 1
@@ -926,6 +968,8 @@ suite_topo_ui() {
       "${select[@]}" \
       -resultBundlePath "$RESULTS/$name.xcresult" || ui_status=1
     [ "$quiet" = yes ] || [ "$ui_status" = 0 ] || simulator_mic_prompted "$tests_began" || true
+    say "The guest's Claude Code is the one placed"
+    claude_kept "$udid" || ui_status=1
     if [ "$quiet" = yes ]; then
       say "No ear or voice model fetched (the app's data container)"
       quiet_models "$udid" || ui_status=1
