@@ -4,8 +4,8 @@ import TopoCore
 import WebKit
 
 /// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds,
-/// under an address that is that Thing's alone, and reaches no network; a live page is loaded from
-/// its address and stays on its host.
+/// under an address that is that Thing's alone, loads nothing from elsewhere, and asks through `topo.fetch`, which
+/// goes to the addresses the Thing names; a live page is loaded from its address and stays on its host.
 struct ThingPage: View {
     var thing: Thing
     /// Keeps what the page saved over the text it had read, and answers once it is known.
@@ -13,10 +13,14 @@ struct ThingPage: View {
     @State private var leaving: URL?
     @State private var failure: String?
     @State private var attempt = 0
+    @State private var question: ThingQuestion?
+    @State private var connectionsShown = false
+    @State private var keysChanged = false
+    @Environment(\.thingIsShown) private var isShown
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        ThingWeb(thing: thing, attempt: attempt, keep: keep, leave: { leaving = $0 }, failed: { failure = $0 })
+        ThingWeb(thing: thing, attempt: attempt, keep: keep, leave: { leaving = $0 }, failed: { failure = $0 }, ask: { question = $0 })
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay {
                 if let failure {
@@ -35,6 +39,21 @@ struct ThingPage: View {
             } set: { if !$0 { leaving = nil } }, titleVisibility: .visible, presenting: leaving) { url in
                 Button("Open") { openURL(url) }
             }
+            // One behind the chat asks once it is brought forward.
+            .sheet(item: Binding { isShown ? question : nil } set: { if isShown { question = $0 } }) { ThingKeySheet(question: $0) }
+            .sheet(isPresented: $connectionsShown) {
+                if keysChanged { (keysChanged, attempt) = (false, attempt + 1) }
+            } content: {
+                ThingConnections(thing: thing) { keysChanged = true }
+            }
+            .toolbar {
+                if !thing.reaches.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("What it connects to", systemImage: "info.circle") { connectionsShown = true }
+                            .accessibilityIdentifier("thing-connections")
+                    }
+                }
+            }
     }
 }
 
@@ -44,6 +63,7 @@ private struct ThingWeb: UIViewRepresentable {
     var keep: ThingHost.Keep
     var leave: (URL) -> Void
     var failed: (String?) -> Void
+    var ask: (ThingQuestion?) -> Void
 
     func makeCoordinator() -> ThingHost { ThingHost(thing) }
 
@@ -67,11 +87,14 @@ private struct ThingWeb: UIViewRepresentable {
         host.keep = keep
         host.leave = leave
         host.failed = failed
+        // A page loaded again ends its questions, which may be in the middle of this update.
+        host.ask = { question in Task { ask(question) } }
         host.follow(thing, attempt: attempt)
     }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: ThingHost) {
         web.stopLoading()
+        coordinator.end()
         web.configuration.userContentController.removeAllScriptMessageHandlers()
     }
 }
@@ -94,11 +117,14 @@ final class ThingSession {
 final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     static let scheme = "topo-thing"
     static let handler = "topoSave"
+    static let fetcher = "topoFetch"
+    /// The most requests a page has out at once, those waiting on a key among them.
+    static let together = 8
 
     typealias Keep = (_ text: String, _ read: String?, _ answer: @escaping (Memory.Kept) -> Void) -> Void
 
-    /// Nothing off the Thing's own address: no request, frame, form or socket. A folder of text
-    /// holds no sound or picture that moves, and a playlist would name others elsewhere.
+    /// Nothing off the Thing's own address: no request, frame, form or socket. A page
+    /// makes its sound with Web Audio, and a playlist would name others elsewhere.
     static let policy = "default-src 'none'; script-src \(scheme): 'unsafe-inline' 'unsafe-eval'; style-src \(scheme): 'unsafe-inline'; "
         + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src 'none'; connect-src \(scheme):; "
         + "frame-src 'none'; form-action 'none'; base-uri 'none'"
@@ -119,7 +145,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     /// `topo.load()` is what was saved, or null; `topo.save(value)` keeps a JSON value, and is done
     /// when it is in the file; and a `topo:data` event on the window carries a value that changed
-    /// from outside the page.
+    /// from outside the page. `topo.fetch` is `fetch`, sent by the app (`ThingFetch`).
     ///
     /// `read` is the text the page last had, by any of the three, and goes with each save: only the
     /// page knows which version it has seen. `topo:text` is how the app hands it one, and the page
@@ -131,7 +157,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// overtook is made again.
     static let bridge = """
     (() => {
-      let read = null, turn = 0, loads = 0, leaving = false;
+      let read = null, turn = 0, loads = 0, asks = 0, leaving = false;
       const key = 'topo:again';
       const parsed = (text) => text === null ? null : JSON.parse(text.replace(/^\\uFEFF/, ''));
       const settled = () => { if (!leaving) { try { sessionStorage.removeItem(key); } catch {} } };
@@ -181,6 +207,23 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             if (read === text) read = was;
             throw error;
           }
+        },
+        fetch: async (input, init) => {
+          const asked = new Request(input, init), signal = asked.signal;
+          signal.throwIfAborted();
+          const body = ['GET', 'HEAD'].includes(asked.method) ? '' : new Uint8Array(await asked.arrayBuffer()).toBase64();
+          signal.throwIfAborted();
+          const app = window.webkit.messageHandlers.\(fetcher), id = performance.timeOrigin + ' ' + (asks += 1);
+          let stop;
+          const stopped = new Promise((_, refuse) => {
+            stop = () => { app.postMessage({cancel: id}).catch(() => {}); refuse(signal.reason); };
+            signal.addEventListener('abort', stop, {once: true});
+          });
+          let got;
+          try {
+            got = await Promise.race([stopped, app.postMessage({id, url: asked.url, method: asked.method, headers: Object.fromEntries(asked.headers), body})]);
+          } finally { signal.removeEventListener('abort', stop); }
+          return new Response([204, 205, 304].includes(got.status) ? null : Uint8Array.fromBase64(got.body), {status: got.status, headers: got.headers});
         }
       });
     })();
@@ -191,6 +234,15 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     var keep: Keep = { _, _, answer in answer(.gone) }
     var leave: (URL) -> Void = { _ in }
     var failed: (String?) -> Void = { _ in }
+    /// Puts a question to the person, or takes away the one there.
+    var ask: (ThingQuestion?) -> Void = { _ in }
+    private let fetch: ThingFetch
+    private var fetches: [String: Task<Void, Never>] = [:]
+    /// The question put, those behind it, and the addresses the person gave no key for since the
+    /// Thing was opened, which it does not ask about again: a page that loads itself again, every
+    /// minute it may be, does not bring a question back.
+    private var questions: [ThingQuestion] = []
+    private var declined: Set<ThingAddress> = []
     private var attempt: Int?
     private var walling: Task<Void, Never>?
     private var walled = false
@@ -203,8 +255,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     private let session: ThingSession
 
-    init(_ thing: Thing, session: ThingSession = .shared) {
+    init(_ thing: Thing, session: ThingSession = .shared, fetch: ThingFetch = ThingFetch()) {
         self.thing = thing
+        self.fetch = fetch
         self.session = session
     }
 
@@ -217,11 +270,8 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         if thing.address == nil {
             configuration.setURLSchemeHandler(self, forURLScheme: Self.scheme)
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.handler)
+            configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.fetcher)
             configuration.userContentController.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-            // A peer connection is a way off a page that neither its policy nor a rule list names,
-            // and a script cannot take the constructor out of every frame a page can make. Lockdown
-            // Mode has none, and costs a page nothing the `things` skill offers it.
-            configuration.defaultWebpagePreferences.isLockdownModeEnabled = true
         }
         return configuration
     }
@@ -235,6 +285,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         thing = next
         if attempt != asked || was.source != next.source {
             attempt = asked
+            declined = []
             open()
         } else if next.address == nil, next.files[Thing.data] != was.files[Thing.data] {
             hand(next.files[Thing.data])
@@ -244,6 +295,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Loads the page's address; one of the memory's own only once the wall is up.
     private func open() {
         shown = false
+        end()
         guard thing.address == nil, !walled else {
             if let home = Self.home(of: thing) { web?.load(URLRequest(url: home)) }
             return
@@ -357,6 +409,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         return .cancel
     }
 
+    /// A page that loads itself again leaves what it had asked for behind.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { end() }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         shown = true
         failed(nil)
@@ -374,7 +429,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// the Thing left open is opened by every launch.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         defer { died = Date() }
-        if let died, Date().timeIntervalSince(died) < 60 { return failed("It keeps stopping.") }
+        if let died, Date().timeIntervalSince(died) < 60 {
+            end()
+            return failed("It keeps stopping.")
+        }
         open()
     }
 
@@ -393,7 +451,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         let origin = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, origin.protocol == Self.scheme, origin.host == thing.slug,
-              let body = message.body as? [String: Any], let text = body["text"] as? String else { return replyHandler(nil, "not this Thing's page") }
+              let body = message.body as? [String: Any] else { return replyHandler(nil, "not this Thing's page") }
+        if message.name == Self.fetcher { return send(body, answer: replyHandler) }
+        guard let text = body["text"] as? String else { return replyHandler(nil, "that is no value") }
         if let refusal = Self.refusal(of: text) { return replyHandler(nil, refusal) }
         // The page has this already, and a load straight after is served it.
         thing.files[Thing.data] = text
@@ -409,6 +469,68 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
                 replyHandler(nil, "what was saved has changed since this page read it; topo:data has it as it is now")
             }
         }
+    }
+
+    // MARK: What it may ask
+
+    private func send(_ body: [String: Any], answer: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        if let gone = body["cancel"] as? String {
+            fetches[gone]?.cancel()
+            return answer(true, nil)
+        }
+        guard fetches.count < Self.together else { return answer(nil, "too many requests at once; wait for some to answer") }
+        guard let asked = ThingAsk(body) else { return answer(nil, "that is no request topo.fetch can send") }
+        // The page's own name for it, by which it calls it off.
+        let id = body["id"] as? String ?? UUID().uuidString
+        guard fetches[id] == nil else { return answer(nil, "that is no request topo.fetch can send") }
+        fetches[id] = Task { [weak self, fetch] in
+            defer { self?.fetches[id] = nil }
+            do {
+                guard let thing = self?.thing else { return answer(nil, "this Thing has gone") }
+                let got = try await fetch.answer(asked, for: { self?.thing ?? Thing(slug: "", title: "", symbol: "", files: [:]) },
+                                                 ask: { await self?.key(for: $0, of: thing) })
+                answer(["status": got.status, "headers": got.headers, "body": got.body.base64EncodedString()], nil)
+            } catch let refusal as ThingRefusal {
+                answer(nil, refusal.words)
+            } catch {
+                answer(nil, "it was not sent")
+            }
+        }
+    }
+
+    /// The key the person gives for an address that has none, once for all that wait on it.
+    private func key(for reach: ThingReach, of thing: Thing) async -> String? {
+        guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
+        let question = question(for: reach, of: thing), id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { question.wait($0, as: id) }
+        } onCancel: {
+            Task { @MainActor in question.leave(id) }
+        }
+    }
+
+    /// The one standing for `reach`, or a new one behind those there.
+    private func question(for reach: ThingReach, of thing: Thing) -> ThingQuestion {
+        if let standing = questions.first(where: { $0.reach == reach }) { return standing }
+        let question = ThingQuestion(slug: thing.slug, title: thing.title, reach: reach, keys: fetch.keys)
+        question.ended = { [weak self, weak question] given in
+            guard let self, let question else { return }
+            if given == nil { declined.insert(reach.address) }
+            questions.removeAll { $0 === question }
+            ask(questions.first)
+        }
+        questions.append(question)
+        if questions.count == 1 { ask(question) }
+        return question
+    }
+
+    /// Ends what the page as it was had asked for.
+    func end() {
+        fetches.values.forEach { $0.cancel() }
+        let kept = declined
+        questions.forEach { $0.answer(nil) }
+        // Ended is not declined.
+        declined = kept
     }
 }
 #endif
