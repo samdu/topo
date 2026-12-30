@@ -1,4 +1,5 @@
 import Foundation
+import TopoAuth
 import TopoCore
 import UIKit
 
