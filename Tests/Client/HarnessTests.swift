@@ -2406,6 +2406,24 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertNil(phone.error)
     }
 
+    /// #148. Mutant: the lease dropped with its heartbeats running, which every other device then
+    /// defers to for as long as the app is open.
+    func testEveryEndOfALoginLetsTheLeaseGo() async throws {
+        let ends: [(String, @MainActor (Harness) async -> Void)] = [
+            ("sign-out", { await $0.forget() }), ("demotion", { await $0.demote() }), ("login gone", { await $0.letLeaseGo() }),
+        ]
+        for (name, end) in ends {
+            let db = InMemoryRecordDatabase()
+            let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+            let lease = PrimaryLease(database: db, device: phone, endpoint: nil, answers: true, probe: HolderProbe(), sleep: parked)
+            guard case .primary = try await lease.acquire() else { return XCTFail("claim") }
+            harness.adopt(lease)
+            await end(harness)
+            let holds = await lease.isPrimary()
+            XCTAssertFalse(holds, "\(name) left the lease renewing")
+        }
+    }
+
     // MARK: Handover
 
     /// "Run Topo here": the pad takes the mind from the phone that is answering, answers what is

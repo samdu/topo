@@ -633,6 +633,7 @@ final class Harness {
     /// read it quickly (`ZoneMirror`) is removed.
     func forget() async {
         stopAnswering()
+        await letLeaseGo()
         runner = nil
         lease = nil
         writer = nil
@@ -672,6 +673,13 @@ final class Harness {
         #endif
     }
 
+    /// Every end of a login: this device renews its lease no longer, so it lapses within one
+    /// duration and another device can answer. Dropping the lease alone leaves its heartbeats
+    /// running, and every other device defers to a lease that is renewed.
+    func letLeaseGo() async {
+        await lease?.abandon()
+    }
+
     /// Ends everything under way for this login: the turn in flight, every answering pass and
     /// the loop's pause, each cancelled, and the count moved so none of them shows or writes
     /// anything once it wakes. The runner checks its task before each reply it appends.
@@ -704,6 +712,7 @@ final class Harness {
     /// the guest's session either.
     func becomeClient() async {
         stopAnswering()
+        await letLeaseGo()
         // The guest is told to forget below, and what it says of its ending is not followed.
         dropWriting()
         forgetHeard()
