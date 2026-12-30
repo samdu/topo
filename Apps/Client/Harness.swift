@@ -633,7 +633,7 @@ final class Harness {
     /// read it quickly (`ZoneMirror`) is removed.
     func forget() async {
         stopAnswering()
-        await letLeaseGo()
+        let held = lease
         runner = nil
         lease = nil
         writer = nil
@@ -663,6 +663,7 @@ final class Harness {
         UserDefaults.standard.removeObject(forKey: "firstRunAnswered")
         // An answer an earlier build kept under its own key is the last login's too.
         UserDefaults.standard.removeObject(forKey: "firstRunAnswer")
+        await held?.abandon()
         // What the guest kept of the last login's conversation goes with it.
         leaving += 1
         await brain.forget()
@@ -673,7 +674,7 @@ final class Harness {
         #endif
     }
 
-    /// Every end of a login: this device renews its lease no longer, so it lapses within one
+    /// A login that ended with no sign-out of the harness's own: this device renews its lease no longer, so it lapses within one
     /// duration and another device can answer. Dropping the lease alone leaves its heartbeats
     /// running, and every other device defers to a lease that is renewed.
     func letLeaseGo() async {
@@ -712,7 +713,7 @@ final class Harness {
     /// the guest's session either.
     func becomeClient() async {
         stopAnswering()
-        await letLeaseGo()
+        let held = lease
         // The guest is told to forget below, and what it says of its ending is not followed.
         dropWriting()
         forgetHeard()
@@ -723,6 +724,7 @@ final class Harness {
         runner = nil
         lease = nil
         busy = true
+        await held?.abandon()
         for entry in pending { await brain.stopHearing(nonce: entry.nonce) }
         status = nil
         turnOpen = false
