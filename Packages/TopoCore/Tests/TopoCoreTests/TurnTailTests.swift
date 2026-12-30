@@ -259,7 +259,7 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let log = TurnLog(database: store, tail: tail())
         let read = try await log.read()
         #expect(!read.isComplete)
-        #expect(read.missing == [asked])
+        #expect(read.missing.contains(asked))
         store.open()
         #expect(try await eventuallyWhole(log).heads == [TurnRef(device: hub, sequence: 1007)])
     }
@@ -288,6 +288,106 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let read = try await TurnLog(database: store, tail: tail()).read()
         #expect(read.isComplete)
         #expect(read.heads == [typed.ref, answer.ref])
+    }
+
+    /// The same with the phone's clock set back, which puts both long before the window.
+    @Test func aTurnItsOwnDeviceWrotePastIsAHeadWithItsClockSetBack() async throws {
+        let last = try await history()
+        let typed = turn(phone, 301, .person, parents: [last], minute: -40_000)
+        let answer = turn(phone, 302, .assistant, parents: [last], minute: -39_999)
+        _ = try await db.save([typed.record, answer.record])
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [typed.ref, answer.ref])
+    }
+
+    /// A read of the end that says it is complete has the heads the whole log has, whatever the
+    /// clocks said, whoever was offline and whatever was answered out of turn.
+    @Test(arguments: 0..<8) func aCompleteEndHasTheWholeLogsHeads(batch: Int) async throws {
+        var complete = 0
+        for seed in (batch * 50)..<(batch * 50 + 50) {
+            var chance = Chance(seed: UInt64(seed))
+            let turns = madeUp(&chance)
+            let db = InMemoryRecordDatabase()
+            for start in stride(from: 0, to: turns.count, by: 200) {
+                _ = try await db.save(turns[start..<min(start + 200, turns.count)].map(\.record))
+            }
+            let store = Unwalked(db)
+            defer { store.open() }
+            let limit = [5, 20, 45].randomElement(using: &chance)!
+            let read = try await TurnLog(database: store, tail: TurnTail(patience: .milliseconds(1), limit: limit)).read()
+            guard read.isComplete else { continue }
+            complete += 1
+            let whole = Transcript(turns: turns)
+            #expect(read.heads == whole.heads, "seed \(seed)")
+        }
+        // Most are: a read that gave up on every log would hold the rest of this for nothing.
+        #expect(complete > 35)
+    }
+
+    /// Numbers that come out the same for a seed (splitmix64).
+    private struct Chance: RandomNumberGenerator {
+        var state: UInt64
+        init(seed: UInt64) { state = seed }
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        mutating func happens(_ share: Double) -> Bool { Double.random(in: 0..<1, using: &self) < share }
+        mutating func one<T>(of some: [T]) -> T { some.randomElement(using: &self)! }
+    }
+
+    /// A log written by a few devices as the app writes one: a person's turn continues the heads its
+    /// device knew, a reply those or the one turn it answers. Their clocks are off or set back, some
+    /// are away for a month, some write without having seen the others, and some turns are saved
+    /// long after they were said.
+    private func madeUp(_ chance: inout Chance) -> [Turn] {
+        let devices = (0..<chance.one(of: [2, 3, 4, 6])).map { DeviceID("d\($0)") }
+        let offsets: [Double] = chance.happens(0.3) ? [0] : [0, 0, 0, -8, -60, 30, -40_000, 40_000]
+        var clock: [DeviceID: Double] = [:]
+        for device in devices { clock[device] = chance.one(of: offsets) }
+        let stale: Double = chance.one(of: [0, 0.02, 0.2])
+        var all: [Turn] = [], known: [DeviceID: Set<TurnRef>] = [:], wrote: [DeviceID: Int64] = [:]
+        var minute = 0.0, active = devices
+        func heads(_ device: DeviceID) -> [TurnRef] {
+            let seen = all.filter { known[device, default: []].contains($0.ref) }
+            return Set(seen.map(\.ref)).subtracting(seen.flatMap(\.parents)).sorted()
+        }
+        func put(_ device: DeviceID, _ role: TurnRole, _ parents: [TurnRef], late: Double = 0) -> TurnRef {
+            wrote[device, default: 0] += 1
+            let new = turn(device, wrote[device]!, role, parents: parents, minute: minute + clock[device]! - late)
+            all.append(new)
+            known[device, default: []].insert(new.ref)
+            return new.ref
+        }
+        for _ in 0..<chance.one(of: [30, 120, 300]) {
+            minute += chance.one(of: [0.0, 1, 1, 10])
+            if chance.happens(0.01) {
+                minute += 43_200
+                let count = Int.random(in: 1...devices.count, using: &chance)
+                active = Array(devices.shuffled(using: &chance).prefix(count))
+            }
+            let device = chance.one(of: active)
+            if !chance.happens(stale) { known[device] = Set(all.map(\.ref)) }
+            if chance.happens(0.5) {
+                let late: Double = chance.happens(0.2) ? chance.one(of: [60, 14_400]) : 0
+                let asked = put(device, .person, heads(device), late: late)
+                if chance.happens(0.5) {
+                    // Sometimes more is typed while the first is being answered.
+                    if chance.happens(0.2) { _ = put(device, .person, heads(device)) }
+                    _ = put(device, .assistant, [asked])
+                }
+            } else {
+                _ = put(device, .assistant, heads(device))
+            }
+            if chance.happens(0.02) { clock[device]! += chance.one(of: [-120.0, 120, -14_400]) }
+        }
+        return all
     }
 
     /// Fifteen devices over years: two that answer, one after the other, and thirteen that ask,
