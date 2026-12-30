@@ -232,7 +232,7 @@ struct ChatView: View {
             .overlay(alignment: .topLeading) { modelSlider }
             .animation(.easeInOut(duration: look.composer.duration), value: modelsOpen)
             // Topo, over all of it, where the look places him: roaming where the turns, the lines
-            // under them and the glass leave him room, on the glass, or at a pin; holding the
+            // over the pane and the glass leave him room, on the glass, or at a pin; holding the
             // first-run question up while it stands, which a thumb on the microphone does not
             // take away, since that is how it is answered.
             .mascotRoams(FirstRun.drawn(mascot.drawn, asks: asking), opacity: FirstRun.opacity(holding: micState.holding, asks: asking, held: look.composer.flank.heldOpacity),

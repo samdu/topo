@@ -92,7 +92,9 @@ struct TranscriptView: View {
         return ScrollViewReader { proxy in
             scrolled(drawing)
             #if os(iOS)
-            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY < Self.nearEnd } action: { _, at in made.atEnd = at }
+            .onScrollGeometryChange(for: ReaderAtEnd.self) { ReaderAtEnd($0) } action: { was, now in
+                made.atEnd = now.holds(after: was, held: made.atEnd)
+            }
             // The log's beginning moves while a new phone's history is still arriving: the rows that
             // come or go above keep the scroll's offset and not the reader's place, which is put
             // back by its row, or by the end where that is where they are. By a row and not by the
@@ -110,7 +112,7 @@ struct TranscriptView: View {
             // behind it. After the pass that lays it out; a reader further up is left there.
             .onChange(of: lineStands) { _, stands in
                 guard stands, made.atEnd else { return }
-                DispatchQueue.main.async { scroll(proxy, animated: true) }
+                DispatchQueue.main.async { scroll(proxy, animated: false) }
             }
             #endif
             .onAppear { scroll(proxy, animated: false) }
@@ -233,9 +235,6 @@ struct TranscriptView: View {
     /// The row being written, as the transcript scrolls to it.
     static let draftID = "draft"
 
-    /// How far the end can be under the screen's edge, in points, with the reader still at it.
-    private static let nearEnd: CGFloat = 40
-
     #if os(iOS)
     /// A tap on the transcript's own empty space puts the keyboard down. It is a view behind the
     /// turns and not a gesture on them, so a turn's words, its links and its held menu are no
@@ -308,6 +307,28 @@ struct TranscriptView: View {
 private extension Set {
     mutating func set(_ member: Element, _ held: Bool) {
         if held { insert(member) } else { remove(member) }
+    }
+}
+
+/// Whether the reader is at the transcript's end, from one look at the scroll to the next. Only a
+/// scroll takes them from it: room taken under the turns, by the keyboard or a control over the
+/// pane, puts the end further down with nobody having moved, and it is brought back to them.
+struct ReaderAtEnd: Equatable {
+    /// How much of the content is below what is seen.
+    var below: CGFloat
+    var offset: CGFloat
+
+    /// How far the end can be under the screen's edge, in points, with the reader still at it.
+    static let near: CGFloat = 40
+
+    func holds(after was: ReaderAtEnd, held: Bool) -> Bool {
+        below < Self.near || (held && offset == was.offset)
+    }
+}
+
+extension ReaderAtEnd {
+    init(_ geometry: ScrollGeometry) {
+        self.init(below: geometry.contentSize.height - geometry.visibleRect.maxY, offset: geometry.contentOffset.y)
     }
 }
 

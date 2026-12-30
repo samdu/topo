@@ -77,7 +77,8 @@ final class FirstRunScreenTests: XCTestCase {
         XCTAssertTrue(again.waitForExistence(timeout: 60), "the turn did not end")
         Thread.sleep(forTimeInterval: 1)
         attach(app, "first-read-ended")
-        XCTAssertLessThanOrEqual(app.staticTexts["Still here"].frame.maxY, again.frame.minY, "the control covers the last turn")
+        // Its time is under it, and shown too.
+        XCTAssertLessThanOrEqual(app.staticTexts["Still here"].frame.maxY + 20, again.frame.minY, "the control covers the last turn")
     }
 
     /// The rest arriving while the person reads further up moves nothing under them, and is there
