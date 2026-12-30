@@ -663,9 +663,9 @@ final class Harness {
         UserDefaults.standard.removeObject(forKey: "firstRunAnswered")
         // An answer an earlier build kept under its own key is the last login's too.
         UserDefaults.standard.removeObject(forKey: "firstRunAnswer")
-        await held?.abandon()
         // What the guest kept of the last login's conversation goes with it.
         leaving += 1
+        await held?.abandon()
         await brain.forget()
         leaving -= 1
         await log.forget()
@@ -674,9 +674,10 @@ final class Harness {
         #endif
     }
 
-    /// A login that ended with no sign-out of the harness's own: this device renews its lease no longer, so it lapses within one
-    /// duration and another device can answer. Dropping the lease alone leaves its heartbeats
-    /// running, and every other device defers to a lease that is renewed.
+    /// A login that ended with no sign-out of the harness's own: this device renews
+    /// its lease no longer, so it lapses within one duration and another device can answer. Dropping
+    /// the lease alone leaves its heartbeats running, and every other device defers to a lease that
+    /// is renewed.
     func letLeaseGo() async {
         await lease?.abandon()
     }
