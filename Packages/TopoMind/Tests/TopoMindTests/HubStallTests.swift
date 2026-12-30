@@ -125,7 +125,7 @@ final class LeaseSaves: ForwardingDatabase, @unchecked Sendable {
         #expect(answered.parents == [person.ref])
 
         await hub.didWake()
-        #expect(await eventually { await hub.snapshot().holds })
+        #expect(await eventually { await hub.snapshot().phase == .standby })
         let passes = await hub.snapshot().passes
         #expect(await eventually { await hub.snapshot().passes >= passes + 3 })
         #expect(try await h.replies().count == 1)
