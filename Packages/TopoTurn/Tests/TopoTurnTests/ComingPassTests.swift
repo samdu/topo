@@ -25,7 +25,7 @@ import TopoCoreTesting
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("hello"))
         let clock = Elapsed()
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, clock: clock)
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, clock: clock)
         try await held(runner, lease)
         let before = feed.leaseWrites
         let renewedBeforeTheTurn = Box<Int>()
@@ -51,7 +51,7 @@ import TopoCoreTesting
         let store = InMemoryRecordDatabase()
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("never"))
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         try await held(runner, lease)
         let before = feed.leaseWrites
         let writes = try await store.records(ofType: Turn.recordType).count
@@ -64,7 +64,7 @@ import TopoCoreTesting
     @Test func aTurnAlreadyWaitingIsAnsweredWithoutWaiting() async throws {
         let store = InMemoryRecordDatabase()
         let brain = ScriptedBrain(.success("hello"))
-        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         try await held(runner, lease)
         _ = try await phoneSays("hi", in: store)
         let waits = Box<Int>()
@@ -79,7 +79,7 @@ import TopoCoreTesting
     @Test func anotherTriggerReadsTheLogAgainAndAnswersWhatWaitsThere() async throws {
         let store = InMemoryRecordDatabase()
         let brain = ScriptedBrain(.success("to the pad"))
-        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         try await held(runner, lease)
         let waits = Box<Int>()
         let reply = try await runner.answerPending(since: nil, choosingFrom: { $0 ?? .sonnet }, coming: {
@@ -99,7 +99,7 @@ import TopoCoreTesting
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("hello"))
         let clock = Elapsed()
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, clock: clock)
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, clock: clock)
         try await held(runner, lease)
         let within = TurnRunner.askWithin(lease.timing)
         let before = feed.leaseWrites
@@ -120,7 +120,7 @@ import TopoCoreTesting
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("hello"))
         let clock = Elapsed()
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, clock: clock)
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, clock: clock)
         try await held(runner, lease)
         let within = TurnRunner.askWithin(lease.timing)
         let before = feed.leaseWrites
@@ -145,7 +145,7 @@ import TopoCoreTesting
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("hello"))
         let clock = Elapsed()
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, clock: clock)
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, clock: clock)
         try await held(runner, lease)
         let within = TurnRunner.askWithin(lease.timing)
         let before = feed.leaseWrites
@@ -173,7 +173,7 @@ import TopoCoreTesting
         let brain = ScriptedBrain(.success("never"))
         let clock = Elapsed()
         // Never claimed: the pass asks for the lease with `acquire()`.
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, clock: clock)
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, clock: clock)
         _ = try await phoneSays("hi", in: store)
         let within = TurnRunner.askWithin(lease.timing)
         feed.beforeFetch = { clock.advance(within + 0.1) }
@@ -189,7 +189,7 @@ import TopoCoreTesting
         let store = InMemoryRecordDatabase()
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("never"))
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, probe: AlwaysConfirms())
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, probe: AlwaysConfirms())
         try await held(runner, lease)
         do {
             _ = try await runner.answerPending(since: nil, choosingFrom: { $0 ?? .sonnet }, coming: {
@@ -220,7 +220,7 @@ import TopoCoreTesting
         let store = InMemoryRecordDatabase()
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("refused"))
-        let (runner, lease) = try await makeRunner(database: feed, device: "mac-hub", brain: brain, probe: AlwaysConfirms())
+        let (runner, lease) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, probe: AlwaysConfirms())
         try await held(runner, lease)
         do {
             _ = try await runner.answerPending(since: nil, choosingFrom: { $0 ?? .sonnet }, coming: {
@@ -241,7 +241,7 @@ import TopoCoreTesting
         let store = InMemoryRecordDatabase()
         let feed = FeedBehind(store)
         let brain = ScriptedBrain(.success("hello"))
-        let (runner, _) = try await makeRunner(database: feed, device: "mac-hub", brain: brain)
+        let (runner, _) = try await makeRunner(database: feed, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         let wrote = Box<Int>()
         let reply = try await runner.answerPending(since: nil, choosingFrom: { $0 ?? .sonnet }, coming: {
             wrote.set(feed.leaseWrites)

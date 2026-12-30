@@ -217,7 +217,7 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let read = try await log.read()
         #expect(!read.isComplete)
         #expect(read.missing == [late.ref])
-        #expect(read.turns.contains { $0.ref == last })
+        #expect(read.turns[last] != nil)
         zone.open()
         #expect(try await eventuallyWhole(log).heads == [late.ref, last].sorted())
         // Continued since, it holds nothing up.
