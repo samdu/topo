@@ -31,6 +31,12 @@ final class VaultHomeTests: XCTestCase {
         XCTAssertEqual(try? judge("\(mobileDocuments)/com~apple~CloudDocs").get(), .iCloudDriveRoot)
     }
 
+    /// Where a pick of the root made it on one device, picked by itself on another.
+    func testAVaultFolderUnderObsidianInICloudDriveIsAccepted() {
+        XCTAssertEqual(try? judge("\(mobileDocuments)/com~apple~CloudDocs/Obsidian/Topo").get(), .obsidianVault("Topo"))
+        XCTAssertEqual(judge("\(mobileDocuments)/com~apple~CloudDocs/Obsidian").failure, .notAVaultFolder)
+    }
+
     func testAFolderOnThisPhoneIsRefused() {
         // On My iPhone › Topo, which is where the vault is until the person moves it: a real
         // folder, and one nothing off this device would ever see.

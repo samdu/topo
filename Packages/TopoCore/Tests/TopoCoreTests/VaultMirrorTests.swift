@@ -29,6 +29,68 @@ import TopoCoreTesting
         return String(data: data, encoding: .utf8)
     }
 
+    // MARK: Two devices writing one file at once
+
+    /// iCloud's versions of one file, as a test says them.
+    private final class Versions: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: [ConflictVersion] = []
+        func add(_ url: URL, of device: String?, at date: Date, stuck: Bool = false) {
+            let version = ConflictVersion(url: url, date: date, device: device) { [self] in
+                if stuck { throw CocoaError(.fileWriteUnknown) }
+                lock.withLock { held.removeAll { $0.url == url } }
+            }
+            lock.withLock { held.append(version) }
+        }
+        func forget() { lock.withLock { held = [] } }
+        var count: Int { lock.withLock { held.count } }
+        func of(_ url: URL) -> [ConflictVersion] { url.lastPathComponent == "list.md" ? lock.withLock { held } : [] }
+    }
+
+    @Test func whatTheOtherDeviceWroteIsKeptBesideTheFile() async throws {
+        try await inTemporaryDirectory { directory in
+            try await inTemporaryDirectory { away in
+                let mirror = VaultMirror(directory: directory, store: store, device: phone)
+                let versions = Versions()
+                try write("from the phone", to: "notes/list.md", in: directory)
+                for name in ["pad", "same"] { try write(name == "same" ? "from the phone" : "from the pad", to: name, in: away) }
+                versions.add(away.appendingPathComponent("pad"), of: "Our iPad/2", at: t0)
+                versions.add(away.appendingPathComponent("same"), of: nil, at: t0)
+                versions.add(away.appendingPathComponent("nowhere"), of: "Mac", at: t0)
+
+                let kept = try await mirror.settleConflicts { versions.of($0) }
+
+                #expect(kept.map(\.string) == ["notes/list (Conflicted copy Our iPad-2 197001121346).md"])
+                #expect(read("notes/list.md", in: directory) == "from the phone")
+                #expect(read(try #require(kept.first).string, in: directory) == "from the pad")
+                // The one that could not be read is iCloud's to hold still.
+                #expect(versions.count == 1)
+            }
+        }
+    }
+
+    /// One cut off between the copy and the version going, or settled by two devices, is one copy.
+    @Test func aConflictSettledTwiceLeavesOneCopy() async throws {
+        try await inTemporaryDirectory { directory in
+            try await inTemporaryDirectory { away in
+                let mirror = VaultMirror(directory: directory, store: store, device: phone)
+                let versions = Versions()
+                try write("one", to: "list.md", in: directory)
+                try write("two", to: "pad", in: away)
+                versions.add(away.appendingPathComponent("pad"), of: "iPad", at: t0, stuck: true)
+                await #expect(throws: CocoaError.self) { try await mirror.settleConflicts { versions.of($0) } }
+                #expect(versions.count == 1)
+                versions.forget()
+                versions.add(away.appendingPathComponent("pad"), of: "iPad", at: t0)
+
+                #expect(try await mirror.settleConflicts { versions.of($0) }.isEmpty)
+
+                #expect(versions.count == 0)
+                #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
+            }
+        }
+    }
+
     // MARK: One file of the vault, read on its own
 
     /// A caller wanting a file of the vault that is not a note — the look the phone wears — asks
@@ -115,6 +177,60 @@ import TopoCoreTesting
             let read = try await mirror.texts(under: VaultPath("things")!)
             #expect(read.files == [VaultPath("things/a/index.html")!: "in"])
             #expect(read.unreadable.contains(VaultPath("things/a/blob")!), "what is there and cannot be read is no absence")
+            let blob = VaultPath("things/a/blob")!, stamp = try #require(read.others[blob])
+            #expect(read.others.keys.sorted() == [blob], "a link is no file")
+            #expect(try await mirror.data(at: blob, most: 3) == Data([0xFF, 0xFE, 0xFD]))
+            #expect(try await mirror.data(at: blob, most: 2) == nil)
+            #expect(try await mirror.data(at: VaultPath("things/a/link.md")!, most: 100) == nil)
+            #expect(try await mirror.data(at: VaultPath("things/a/none")!, most: 100) == nil)
+            try Data([0xFF, 0xFE]).write(to: directory.appendingPathComponent("things/a/blob"))
+            #expect(try await mirror.texts(under: VaultPath("things")!).others[blob] != stamp)
+        }
+    }
+
+    /// A folder goes with all it holds, its text goes from the store at the next sync, and nothing
+    /// beside it or behind a link is touched.
+    @Test func aFolderIsTakenAwayWhole() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            for name in ["things/a/index.html", "things/a/deep/b.txt", "things/a/.agents/one.jsonl", "things/b/index.html"] {
+                let url = directory.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("in".utf8).write(to: url)
+            }
+            try Data([0xFF, 0xFE]).write(to: directory.appendingPathComponent("things/a/blob"))
+            try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("things/link"), withDestinationURL: directory.appendingPathComponent("things/b"))
+            _ = try await mirror.sync()
+            let read = try await mirror.texts(under: VaultPath("things")!)
+            #expect(Set(read.changed.keys) == Set(read.files.keys).union(read.others.keys))
+            #expect(try #require(read.changed[VaultPath("things/a/blob")!]).timeIntervalSinceNow > -60)
+
+            #expect(try await mirror.remove(folder: VaultPath("things/a")!))
+            #expect(try await !mirror.remove(folder: VaultPath("things/a")!))
+            #expect(try await !mirror.remove(folder: VaultPath("things/link")!))
+            #expect(try await !mirror.remove(folder: VaultPath("things/b/index.html")!), "a file is no folder")
+            #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("things/a").path))
+            _ = try await mirror.sync()
+            #expect(try await mirror.texts(under: VaultPath("things")!).files.keys.map(\.string) == ["things/b/index.html"])
+            try await inTemporaryDirectory { other in
+                let second = VaultMirror(directory: other, store: store, device: DeviceID("other"))
+                _ = try await second.sync()
+                #expect(try await second.texts(under: VaultPath("things")!).files.keys.map(\.string) == ["things/b/index.html"])
+            }
+        }
+    }
+
+    /// A long text is read whole wherever its first piece is cut, and a file that is text only at
+    /// first is not taken for it.
+    @Test func aLongFileIsTextOnlyWhenAllOfItIs() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            let long = "a" + String(repeating: "é🙂", count: 30_000)
+            try write(long, to: "long.md", in: directory)
+            try (Data(long.utf8) + Data([0xFF])).write(to: directory.appendingPathComponent("half.bin"))
+            #expect(try await mirror.contents(at: VaultPath("long.md")!) == .text(long))
+            let report = try await mirror.sync()
+            #expect(report.reasons["half.bin"]?.hasPrefix("is not UTF-8 text") == true)
         }
     }
 

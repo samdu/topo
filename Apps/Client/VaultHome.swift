@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import Security
+import TopoCore
 import TopoIdentity
 
 /// Where the vault folder is. Two homes: the app's own Documents, which every phone has from the
@@ -19,7 +20,7 @@ enum VaultHome {
     /// A picked folder the app accepts.
     enum Pick: Equatable {
         /// A vault folder inside Obsidian's own container, which is what Obsidian opens on the
-        /// phone.
+        /// phone, or one under `Obsidian` in iCloud Drive, where a pick of the root makes it.
         case obsidianVault(String)
         /// iCloud Drive itself. Access to all of it is a thing a person may give their own mind;
         /// the vault is made at `Obsidian/<the mind's name>` under it, since Obsidian does not
@@ -108,6 +109,9 @@ enum VaultHome {
         if container == obsidianContainer, inside.count == 2, inside[0] == "Documents" {
             return .success(.obsidianVault(inside[1]))
         }
+        if container == cloudDocsContainer, inside.count == 2, inside[0] == obsidianFolderName {
+            return .success(.obsidianVault(inside[1]))
+        }
         return .failure(.notAVaultFolder)
     }
 
@@ -142,6 +146,17 @@ enum VaultHome {
             picked.appending(path: obsidianFolderName, directoryHint: .isDirectory)
                 .appending(path: vaultName(identity), directoryHint: .isDirectory)
         }
+    }
+
+    /// The place a folder in iCloud Drive is said to be, for the person's Mac (`VaultPlace`).
+    static func place(of folder: URL, ubiquityRoot root: URL? = VaultHome.ubiquityRoot()) -> VaultPlace? {
+        root.flatMap { components(of: folder, under: $0) }.flatMap(VaultPlace.iCloudDrive(at:))
+    }
+
+    /// The folder a place names on this device, for the picker to open at.
+    static func folder(at place: VaultPlace, home: String = NSHomeDirectory()) -> URL? {
+        guard case .iCloudDrive(let path) = place else { return nil }
+        return ubiquityRoot(home: home)?.appending(path: path.joined(separator: "/"), directoryHint: .isDirectory)
     }
 
     /// How the settings row and the diagnostics row name a home.

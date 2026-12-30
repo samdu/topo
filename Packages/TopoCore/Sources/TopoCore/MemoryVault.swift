@@ -358,6 +358,53 @@ public struct VaultRemote: Hashable, Sendable {
     }
 }
 
+/// Where the memory is, one setting for all the person's devices. A grant of a folder is one
+/// device's own, so each is given it once; a Mac needs only the path.
+public enum VaultPlace: Hashable, Sendable {
+    /// In Topo's own storage: a folder in each device's container, synced through the store.
+    case phone
+    /// In iCloud Drive, by its path under a device's `Mobile Documents`: a vault in Obsidian's
+    /// container, or one under `Obsidian` in iCloud Drive itself (`VaultHome`).
+    case iCloudDrive([String])
+
+    static let recordID = RecordID("memory/home")
+    private static let scheme = "icloud-drive:"
+    /// `phone` as a person's choice, which a device's first launch on its own storage is not.
+    static let phoneChosen = "phone:chosen"
+
+    /// The place a folder in iCloud Drive is, or nil for one the phone would not keep a vault in.
+    /// Any writer of the private database can write the record, so what it names is judged here:
+    /// it names a vault's own folder. A link put there is the reader's to refuse (`HubMemory`).
+    public static func iCloudDrive(at path: [String]) -> VaultPlace? {
+        guard path.count == 3, path.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.contains("/") && !$0.contains("\0") }),
+              [["iCloud~md~obsidian", "Documents"], ["com~apple~CloudDocs", "Obsidian"]].contains(Array(path.prefix(2))) else { return nil }
+        return .iCloudDrive(path)
+    }
+
+    public init?(url: String) {
+        if url == "phone:" || url == Self.phoneChosen { self = .phone; return }
+        guard url.hasPrefix(Self.scheme),
+              let place = Self.iCloudDrive(at: url.dropFirst(Self.scheme.count).split(separator: "/", omittingEmptySubsequences: false).map(String.init))
+        else { return nil }
+        self = place
+    }
+
+    /// How it is said to a person.
+    public var name: String {
+        switch self {
+        case .phone: "Topo's own storage"
+        case .iCloudDrive(let path): "iCloud Drive › Obsidian › \(path[2])"
+        }
+    }
+
+    public var url: String {
+        switch self {
+        case .phone: "phone:"
+        case .iCloudDrive(let path): Self.scheme + path.joined(separator: "/")
+        }
+    }
+}
+
 public enum MemoryError: Error, Sendable {
     /// The vault is missing revisions; writing from it could fork a path
     /// that was never forked. Read again once they are visible.

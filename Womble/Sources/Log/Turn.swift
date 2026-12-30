@@ -60,16 +60,26 @@ struct Turn: Hashable {
     /// words drop one.
     static let spokenEscape = "\\"
 
-    /// The words as said: a person's text without the spoken mark, or a
-    /// typed one's without the one escape ahead of the mark's form.
+    /// The words as said: a person's text without the spoken mark and the
+    /// Thing they had open, or a typed one's without the one escape ahead of
+    /// either's form.
     var words: String {
         guard role == .person else { return text }
-        if text.hasPrefix(Turn.spokenMark) { return String(text.dropFirst(Turn.spokenMark.count)) }
+        if text.hasPrefix(Turn.spokenMark) { return Turn.withoutThing(String(text.dropFirst(Turn.spokenMark.count))) }
         if text.hasPrefix(Turn.spokenEscape),
            text.drop(while: { String($0) == Turn.spokenEscape }).hasPrefix(Turn.spokenMark) {
             return String(text.dropFirst(Turn.spokenEscape.count))
         }
-        return text
+        return Turn.withoutThing(text)
+    }
+
+    /// The line naming the open Thing: TopoCore's `OpenThing`.
+    private static let openThing = #/\[Open: things/[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?, [^\r\n]*?\]\n\n/#
+
+    private static func withoutThing(_ text: String) -> String {
+        let rest = text.prefixMatch(of: openThing).map { String(text[$0.range.upperBound...]) } ?? text
+        let form = rest.drop(while: { String($0) == spokenEscape })
+        return form.count < rest.count && form.prefixMatch(of: openThing) != nil ? String(rest.dropFirst(spokenEscape.count)) : rest
     }
 
     /// Nil if the record is not a well-formed turn: a sequence below 1 is not

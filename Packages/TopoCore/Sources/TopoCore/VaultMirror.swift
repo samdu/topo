@@ -224,6 +224,9 @@ public actor VaultMirror {
         }
     }
 
+    /// Takes away what a write cut off left in a folder that is not synced here, where no pass does.
+    public func sweep() async throws { try await sweepScratch() }
+
     /// Takes away the scratch names a killed pass left behind. Its own coordinated write, not
     /// something done inside the scan's read: taking a name out of the folder is a change to it
     /// whoever else has it open is owed, and every one of them is a mutation with the
@@ -598,14 +601,54 @@ public actor VaultMirror {
         // so an empty note — every note Obsidian has just made — is no text rather than no read.
         let data: Data
         do {
-            data = try handle.readToEnd() ?? Data()
+            // A picture is told by how it begins, so a long one is not read whole at every scan.
+            let head = try handle.read(upToCount: Self.headBytes) ?? Data()
+            guard Self.beginsAsText(head) else { return .blocked("\(Self.notText) (\(status.st_size) bytes)") }
+            data = try head + (handle.readToEnd() ?? Data())
         } catch {
             return .blocked("could not be read: \(error)")
         }
         guard let text = String(data: data, encoding: .utf8) else {
-            return .blocked("is not UTF-8 text (\(data.count) bytes)")
+            return .blocked("\(Self.notText) (\(data.count) bytes)")
         }
         return .text(text)
+    }
+
+    private static let notText = "is not UTF-8 text"
+    private static let headBytes = 64 * 1024
+
+    /// Whether `head` could be the start of UTF-8 text: a character may be cut at its end.
+    private static func beginsAsText(_ head: Data) -> Bool {
+        (0...3).contains { String(data: head.dropLast($0), encoding: .utf8) != nil }
+    }
+
+    /// The size and date of the file at `relative`, by which a change to one that is not text is seen.
+    private nonisolated func stamp(_ relative: String) -> String? {
+        opened(relative) { _, status in "\(status.st_size) \(status.st_mtimespec.tv_sec).\(status.st_mtimespec.tv_nsec)" }
+    }
+
+    /// A plain file of the folder's, opened with no link followed; nil for anything else.
+    private nonisolated func opened<T>(_ relative: String, _ body: (Int32, stat) throws -> T?) rethrows -> T? {
+        let root = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard root >= 0 else { return nil }
+        defer { close(root) }
+        let descriptor = openat(root, relative, O_RDONLY | O_NOFOLLOW_ANY)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        return try body(descriptor, status)
+    }
+
+    /// The bytes of one file, whatever they are; nil when it is not there, is over `most`, or
+    /// cannot be read.
+    public func data(at path: VaultPath, most: Int) async throws -> Data? {
+        try await coordinatedRead(url(of: path)) { _ in
+            try self.opened(path.string) { descriptor, status in
+                guard status.st_size <= most else { return nil }
+                return try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd() ?? Data()
+            }
+        }
     }
 
     /// What the folder is asking the store for, by path: an edit, an answer
@@ -728,12 +771,21 @@ public actor VaultMirror {
 
     /// Every text file under one folder of the vault, by its path, read as `contents(at:)` reads
     /// one: inside a coordination, with no link followed, and beside them the names that hold
-    /// something this could not read, which are not absences. Hidden names are left out, and a
-    /// folder that is not there holds nothing.
-    public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>) {
+    /// something this could not read, which are not absences, among them those that are files but
+    /// not text (`others`), each with a stamp that changes as it does. Hidden names are left out,
+    /// and a folder that is not there holds nothing. `changed` is when each file was last written on
+    /// this device, which for one that was synced is when it came.
+    public func texts(under folder: VaultPath) async throws
+        -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], changed: [VaultPath: Date]) {
         try await coordinatedRead(url(of: folder)) { _ in
             let scan = try self.walkTree(under: folder)
-            return (scan.files, scan.unreadable)
+            var changed: [VaultPath: Date] = [:]
+            for path in [scan.files.keys.map { $0 }, scan.others.keys.map { $0 }].joined() {
+                changed[path] = self.opened(path.string) { _, status in
+                    Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec) + TimeInterval(status.st_mtimespec.tv_nsec) / 1e9)
+                }
+            }
+            return (scan.files, scan.unreadable, scan.others, changed)
         }
     }
 
@@ -757,6 +809,136 @@ public actor VaultMirror {
         case .gone: return .changed(nil)
         case .different(let current): return .changed(current)
         case .blocked(let why): return .blocked(why)
+        }
+    }
+
+    /// Takes one folder of the vault away with all it holds, hidden files and pictures too; a sync
+    /// then takes its text from the store. False when a folder that is no link is not there.
+    public func remove(folder: VaultPath) async throws -> Bool {
+        try await Self.coordinated(url(of: folder), reading: false,
+                                   options: NSFileCoordinator.WritingOptions.forDeleting.rawValue, asking: asking) { url, cancellation in
+            guard let above = try self.openFolder(of: url, check: cancellation.check) else { return false }
+            defer { close(above) }
+            var status = stat()
+            guard fstatat(above, url.lastPathComponent, &status, AT_SYMLINK_NOFOLLOW) == 0, status.st_mode & S_IFMT == S_IFDIR else { return false }
+            try cancellation.check()
+            try FileManager.default.removeItem(at: url)
+            return true
+        }
+    }
+
+    /// Settles what two devices wrote of one file at once in a folder iCloud Drive carries. iCloud
+    /// shows one on every device and keeps the other as a version nobody sees; each of those is
+    /// written beside the file under a conflict copy's name, and only then taken from the versions.
+    /// One that cannot be read, or whose copy cannot be written, stays a version for the next look.
+    /// The name is made of what the version itself says, so two devices settling one make one copy.
+    /// Answers the copies written. Hidden files are left alone, as everywhere.
+    public func settleConflicts(_ versions: @escaping @Sendable (URL) -> [ConflictVersion] = ConflictVersion.unresolved) async throws -> [VaultPath] {
+        var kept: [VaultPath] = []
+        for path in conflicted(versions) {
+            for version in versions(url(of: path)) {
+                try Task.checkCancellation()
+                guard let data = try? await Self.coordinated(version.url, reading: true, options: 0, body: { url, _ in try version.read(url) }) else { continue }
+                let beside = try await siblings(of: path)
+                var held = try await self.data(at: path, most: .max) == data
+                for copy in beside where !held && ConflictCopy.isCopy(copy, of: path) {
+                    held = try await self.data(at: copy, most: .max) == data
+                }
+                if !held {
+                    let copy = ConflictCopy.path(of: path, device: DeviceID(version.device), at: version.date, avoiding: beside)
+                    guard try await create(copy, holding: data) else { continue }
+                    kept.append(copy)
+                }
+                try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { _, cancellation in
+                    try cancellation.check()
+                    try version.settle()
+                }
+            }
+        }
+        return kept
+    }
+
+    private func conflicted(_ versions: (URL) -> [ConflictVersion]) -> [VaultPath] {
+        let root = plainPath(directory)
+        guard let walk = disk.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
+        return walk.compactMap { found -> VaultPath? in
+            guard let url = found as? URL, (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  plainPath(url).hasPrefix(root + "/"), !versions(url).isEmpty else { return nil }
+            return VaultPath(String(plainPath(url).dropFirst(root.count + 1)))
+        }.sorted()
+    }
+
+    /// The files in the folder `path` is in.
+    private func siblings(of path: VaultPath) async throws -> [VaultPath] {
+        let folder = url(of: path).deletingLastPathComponent()
+        return try await coordinatedRead(folder) { url in
+            try FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false)).map { path.sibling(named: $0) }
+        }
+    }
+
+    /// Writes a file that is not there; false where something is, or it could not be written.
+    private func create(_ path: VaultPath, holding data: Data) async throws -> Bool {
+        try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { url, cancellation in
+            guard let folder = try self.openFolder(of: url) else { return false }
+            defer { close(folder) }
+            guard case .missing = self.reading(url.lastPathComponent, in: folder) else { return false }
+            return try Self.place(data, as: url.lastPathComponent, in: folder, check: cancellation.check)
+        }
+    }
+
+    /// The agents whose transcripts a Thing's folder holds, newest first.
+    public func agents(of slug: String) async throws -> [ThingAgent] {
+        guard let folder = ThingAgent.folder(of: slug) else { return [] }
+        return try await coordinatedRead(url(of: folder)) { url in
+            guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any")) else { return [] }
+            defer { close(descriptor) }
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? []
+            return names.compactMap { name -> ThingAgent? in
+                var status = stat()
+                guard let id = ThingAgent.id(ofAbout: name), case .text(let about) = self.reading(name, in: descriptor),
+                      fstatat(descriptor, ThingAgent.transcript(id), &status, AT_SYMLINK_NOFOLLOW) == 0,
+                      status.st_mode & S_IFMT == S_IFREG else { return nil }
+                let changed = Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec))
+                return ThingAgent(id: id, slug: slug, about: about, changed: changed, bytes: Int(status.st_size))
+            }
+            .sorted { ($0.changed, $0.id) > ($1.changed, $1.id) }
+        }
+    }
+
+    /// One agent's transcript as the folder has it; nil when it is not there or cannot be read.
+    public func transcript(of agent: ThingAgent) async throws -> Data? {
+        guard let folder = ThingAgent.folder(of: agent.slug), ThingAgent.isID(agent.id) else { return nil }
+        let relative = "\(folder.string)/\(ThingAgent.transcript(agent.id))"
+        return try await coordinatedRead(directory.appending(path: relative)) { _ in
+            guard case .text(let text) = self.reading(relative) else { return nil }
+            return Data(text.utf8)
+        }
+    }
+
+    /// Keeps an agent's transcript in its Thing's folder, dated as the agent's own is, in place of
+    /// an earlier copy; a newer one stands. False when the Thing has no folder, which is not made for it, or the file
+    /// could not be written.
+    public func keep(_ agent: ThingAgent, transcript: Data) async throws -> Bool {
+        guard let folder = ThingAgent.folder(of: agent.slug), ThingAgent.isID(agent.id) else { return false }
+        return try await Self.coordinated(url(of: folder), reading: false, options: 0, asking: asking) { url, cancellation in
+            guard let thing = try self.openFolder(of: url) else { return false }
+            close(thing)
+            guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any"), creating: true, check: cancellation.check) else { return false }
+            defer { close(descriptor) }
+            // A pass sweeps no hidden folder, so what a write cut off left here goes with the next one.
+            for left in (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? [] where left.hasPrefix(Self.scratchPrefix) {
+                _ = unlinkat(descriptor, left, 0)
+            }
+            let name = ThingAgent.transcript(agent.id)
+            // Another device's, in a folder both have, may be newer and not have been listed.
+            var there = stat()
+            if fstatat(descriptor, name, &there, AT_SYMLINK_NOFOLLOW) == 0, there.st_mode & S_IFMT == S_IFREG,
+               TimeInterval(there.st_mtimespec.tv_sec) > agent.changed.timeIntervalSince1970 { return true }
+            guard try Self.place(transcript, as: name, in: descriptor, check: cancellation.check) else { return false }
+            let time = timespec(tv_sec: Int(agent.changed.timeIntervalSince1970), tv_nsec: 0)
+            _ = utimensat(descriptor, name, [time, time], AT_SYMLINK_NOFOLLOW)
+            // Last, since it is what lists the agent.
+            return try Self.place(Data(agent.about.utf8), as: ThingAgent.about(agent.id), in: descriptor, check: cancellation.check)
         }
     }
 
@@ -905,6 +1087,8 @@ public actor VaultMirror {
     struct Scan: Sendable {
         var files: [VaultPath: String] = [:]
         var unreadable: Set<VaultPath> = []
+        /// Those of the unreadable that are files and not text, each with its stamp.
+        var others: [VaultPath: String] = [:]
         var skipped: [String] = []
         /// Why each skipped name was left alone, so a folder that will not sync says which
         /// file and which reason rather than only a count.
@@ -950,7 +1134,10 @@ public actor VaultMirror {
                 // is not the person deleting their note from every device they own.
                 scan.skipped.append(relative)
                 scan.reasons[relative] = why
-                if let path = VaultPath(relative) { scan.unreadable.insert(path) }
+                if let path = VaultPath(relative) {
+                    scan.unreadable.insert(path)
+                    if why.hasPrefix(Self.notText) { scan.others[path] = stamp(relative) }
+                }
             case .text(let text):
                 guard let path = VaultPath(relative) else {
                     scan.skipped.append(relative)
@@ -970,6 +1157,11 @@ public actor VaultMirror {
 
     /// The shape on disk. A state this cannot read is an empty one, which
     /// costs a conflict copy for anything edited since rather than an edit.
+    /// The digest each file had in a baseline, by path, or none where it is not one.
+    static func digests(inBaseline data: Data) -> [String: String] {
+        (try? JSONDecoder().decode(StoredState.self, from: data)).flatMap { $0.version == 1 ? $0.files : nil } ?? [:]
+    }
+
     private struct StoredState: Codable {
         var version: Int
         var files: [String: String]

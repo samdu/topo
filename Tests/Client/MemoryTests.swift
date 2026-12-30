@@ -27,10 +27,9 @@ final class MemoryTests: XCTestCase {
         return url.appendingPathComponent("Vault", isDirectory: true)
     }
 
-    private func memory(_ database: any RecordDatabase, at directory: URL,
-                        signedIn: Login = Login()) -> Memory {
+    private func memory(_ database: any RecordDatabase, at directory: URL, defaults: UserDefaults? = nil) -> Memory {
         Memory(directory: directory, store: MemoryStore(database: database), device: phone,
-               isSignedIn: { signedIn.holds }, ensureZone: {})
+               defaults: defaults, ensureZone: {})
     }
 
     private func text(_ name: String, in directory: URL) -> String? {
@@ -183,66 +182,54 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(seen, ["sync", "model", "sync"])
     }
 
-    /// The wake follows the login, not the chat: a signed-in phone that never got as far as the
-    /// chat screen — a data reset with the keychain login intact — still answers a note push.
+    /// The wake follows neither the chat nor the login: a device still on its first screen answers a
+    /// note push.
     /// Delivering a real one is beyond any suite, since a hand-made push carries no subscription
-    /// id; what is held here is that the handler is up while the login is, and that it is this
-    /// device's memory it syncs.
+    /// id; what is held here is that the handler is up, and that it is this device's memory it syncs.
     @MainActor
-    func testTheNoteWakeIsUpWhileTheLoginIsAndSyncsTheMemory() async throws {
+    func testTheNoteWakeSyncsTheMemoryWithNoLogin() async throws {
         let db = InMemoryRecordDatabase()
         let directory = makeDirectory()
         let memory = memory(db, at: directory)
         try await write("from the hub", to: note, in: db, as: hub, at: t0)
         defer { MemoryWake.remove() }
 
-        MemoryWake.follow(signedIn: true, memory: memory)
-        let handler = try XCTUnwrap(MemoryWake.handler, "the login is held, so the wake is up")
+        MemoryWake.follow(signedIn: false, memory: memory)
+        let handler = try XCTUnwrap(MemoryWake.handler)
         await handler()
         try await eventually("the pass") { memory.passes >= 1 }
         XCTAssertEqual(text("Meeting notes.md", in: directory), "from the hub")
-
-        MemoryWake.follow(signedIn: false, memory: memory)
-        XCTAssertNil(MemoryWake.handler, "the login went, so a push now reaches nothing")
     }
 
-    // MARK: Only while signed in
+    // MARK: Until a sign-out
 
-    /// The cue that arrives whether or not anybody is signed in: a foreground. A phone with
-    /// no login keeps no memory, so it makes no folder and runs no pass.
-    func testACueOnAPhoneWithNoLoginMakesNoFolder() async throws {
+    /// A sign-out is kept: a launch after it, whatever cue comes, keeps no memory and takes away a
+    /// folder one that was cut off left, until somebody signs in here again.
+    func testASignedOutDeviceKeepsNoMemoryUntilASignIn() async throws {
+        let suite = "topo-memory-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite); MemoryWake.remove() }
         let db = InMemoryRecordDatabase()
         let directory = makeDirectory()
-        let signedOut = Login(false)
-        let memory = memory(db, at: directory, signedIn: signedOut)
         try await write("from the hub", to: note, in: db, as: hub, at: t0)
-
-        await memory.sync()
-
+        let first = memory(db, at: directory, defaults: defaults)
+        await first.sync()
+        XCTAssertEqual(text("Meeting notes.md", in: directory), "from the hub", "no login is asked for")
+        first.forget()
+        // A cue while the sign-out is still on its way to the login itself.
+        await first.sync()
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
-        XCTAssertEqual(memory.passes, 0)
-        XCTAssertNil(memory.lastSync)
-        XCTAssertNil(memory.lastError, "nothing was attempted, so nothing failed")
-    }
 
-    /// A sign-out that did not get to the end of itself — the app killed between the login
-    /// going and the folder going — settles at the next cue rather than standing, and the
-    /// cue does not fill it up first.
-    func testACueAfterTheLoginWentTakesTheFolderAway() async throws {
-        let db = InMemoryRecordDatabase()
-        let directory = makeDirectory()
-        let login = Login()
-        let memory = memory(db, at: directory, signedIn: login)
-        try await write("from the hub", to: note, in: db, as: hub, at: t0)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let second = memory(db, at: directory, defaults: defaults)
+        MemoryWake.follow(signedIn: false, memory: second)
+        await second.sync()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertEqual(second.passes, 0)
 
-        await memory.sync()
+        MemoryWake.follow(signedIn: true, memory: second)
+        await second.sync()
         XCTAssertEqual(text("Meeting notes.md", in: directory), "from the hub")
-
-        login.holds = false
-        await memory.sync()
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
-        XCTAssertEqual(memory.passes, 1, "no pass ran without a login")
     }
 
     // MARK: Sign-out
@@ -278,16 +265,14 @@ final class MemoryTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let gate = GatedDatabase(db)
         let directory = makeDirectory()
-        let login = Login()
-        let memory = memory(gate, at: directory, signedIn: login)
+        let memory = memory(gate, at: directory)
         try await write("from the hub", to: note, in: db, as: hub, at: t0)
 
         let before = Task { await memory.sync() }
         try await eventually("the first sync to reach the store") { await gate.waiting == 1 }
 
-        login.holds = false
         memory.forget()
-        login.holds = true
+        memory.signedIn()
 
         // The store is open to whoever asks next, so nothing but the mirror itself keeps the
         // new login's sync from running right now, beside the one that has not stopped.
@@ -317,24 +302,21 @@ final class MemoryTests: XCTestCase {
         let db = InMemoryRecordDatabase()
         let gate = GatedDatabase(db)
         let directory = makeDirectory()
-        let login = Login()
-        let memory = memory(gate, at: directory, signedIn: login)
+        let memory = memory(gate, at: directory)
         try await write("from the hub", to: note, in: db, as: hub, at: t0)
 
         let before = Task { await memory.sync() }
         try await eventually("the first sync to reach the store") { await gate.waiting == 1 }
 
         // Out, in, and the new login's cue — which waits for the pass that has not stopped.
-        login.holds = false
         memory.forget()
-        login.holds = true
+        memory.signedIn()
         await gate.permit()
         let after = Task { await memory.sync() }
         try await eventually("the second sync to ask") { memory.requests == 2 }
 
         // And out again, with nothing of its own in flight to cancel: what it signs out is
         // the request parked behind the first pass.
-        login.holds = false
         memory.forget()
 
         await gate.release()
@@ -354,8 +336,7 @@ final class MemoryTests: XCTestCase {
     func testTheFolderIsNotTakenAwayOnTheMainThread() async throws {
         let db = InMemoryRecordDatabase()
         let directory = makeDirectory()
-        let login = Login()
-        let memory = memory(db, at: directory, signedIn: login)
+        let memory = memory(db, at: directory)
         try await write("from the hub", to: note, in: db, as: hub, at: t0)
         await memory.sync()
         XCTAssertEqual(text("Meeting notes.md", in: directory), "from the hub")
@@ -365,7 +346,7 @@ final class MemoryTests: XCTestCase {
         holder.take()
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { holder.release() }
 
-        login.holds = false
+        memory.forget()
         let signOut = Task { @MainActor in await memory.sync() }
         try await Task.sleep(for: .milliseconds(150))
         // The main actor had a turn while the removal was still waiting for the holder. It

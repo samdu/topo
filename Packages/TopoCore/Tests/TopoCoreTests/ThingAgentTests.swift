@@ -1,0 +1,164 @@
+import Foundation
+import Testing
+@testable import TopoCore
+import TopoCoreTesting
+
+@Suite struct ThingAgentTests {
+    private let about = #"{"agentType":"fork","isFork":true,"description":"things/packing: add a wash bag","finished":true}"#
+    private let then = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func inVault(_ body: (URL, VaultMirror, MemoryStore) async throws -> Void) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("topo-agents-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = MemoryStore(database: InMemoryRecordDatabase())
+        try await body(url, VaultMirror(directory: url, store: store, device: DeviceID("phone")), store)
+    }
+
+    private func makeThing(in url: URL) throws {
+        let folder = url.appendingPathComponent("things/packing")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("<p>".utf8).write(to: folder.appendingPathComponent("index.html"))
+    }
+
+    @Test func theDescriptionSaysWhichThingAndWhatFor() throws {
+        let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 1))
+        #expect(agent.slug == "packing" && agent.purpose == "add a wash bag" && agent.isFork)
+        #expect(ThingAgent(id: "a1", slug: "other", about: about, changed: then, bytes: 1) == nil)
+        #expect(ThingAgent(id: "../a1", about: about, changed: then, bytes: 1) == nil)
+        for other in [#"{"description":"look up the weather"}"#, #"{"description":"things/../x: y"}"#, "{}", "not json"] {
+            #expect(ThingAgent(id: "a1", about: other, changed: then, bytes: 1) == nil)
+        }
+    }
+
+    /// A transcript is kept, listed and read back; a sync neither sends it, takes it away nor
+    /// says anything about it; and it is not among a Thing's files.
+    @Test func aTranscriptStaysInTheFolderAndOutOfTheStore() async throws {
+        try await inVault { url, mirror, store in
+            try makeThing(in: url)
+            let transcript = Data(repeating: UInt8(ascii: "x"), count: 2 << 20)
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: transcript.count))
+            #expect(try await mirror.keep(agent, transcript: transcript))
+            for _ in 0..<2 {
+                let report = try await mirror.sync()
+                #expect(report.skipped.isEmpty && report.removed.isEmpty && report.deleted.isEmpty)
+            }
+            #expect(try await store.read().ordered.map(\.path.string) == ["things/packing/index.html"])
+            #expect(try await mirror.texts(under: VaultPath("things")!).files.count == 1)
+            #expect(try await mirror.agents(of: "packing") == [agent])
+            #expect(try await mirror.transcript(of: agent) == transcript)
+        }
+    }
+
+    /// What is kept holds no key of a known form and no answer of `topo secret`, in either place
+    /// Claude Code writes one, is JSON on every line, and keeps the model's signatures.
+    @Test func aKeptTranscriptHoldsNoSecret() throws {
+        let lines = [
+            #"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"","signature":"KEY1"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"X=$(topo secret read a/b); curl -H \"Authorization: KEY2\" x"}}]}}"#,
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"hunter2"}]},"toolUseResult":{"stdout":"hunter2"}}"#,
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"a list"}]},"toolUseResult":{"stdout":"a list"}}"#,
+            #"{"type":"assist"#,
+        ]
+        let kept = ThingAgent.withoutSecrets(Data(lines.joined(separator: "\n").utf8)) { $0.replacingOccurrences(of: "KEY2", with: "[hidden]") }
+        let text = String(decoding: kept, as: UTF8.self)
+        #expect(!text.contains("hunter2") && !text.contains("KEY2"))
+        #expect(text.contains("KEY1") && text.contains("a list") && text.contains("Authorization: [hidden]"))
+        let read = kept.split(separator: UInt8(ascii: "\n"))
+        #expect(read.count == 3 && read.allSatisfy { (try? JSONSerialization.jsonObject(with: Data($0))) != nil })
+    }
+
+    /// A Thing whose folder has gone is not made again by its agent's transcript.
+    @Test func aTranscriptMakesNoThing() async throws {
+        try await inVault { url, mirror, _ in
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 1))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)) == false)
+            #expect(!FileManager.default.fileExists(atPath: url.appendingPathComponent("things").path))
+        }
+    }
+
+    /// An answer Claude Code put in a file is left out where the file is read, whether it was too
+    /// long to show or its command ran in the background, and so is one asked for by the task.
+    @Test func anAnswerReadFromItsFileIsLeftOut() throws {
+        func call(_ id: String, _ name: String, _ input: String) -> String {
+            #"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"\#(id)","name":"\#(name)","input":\#(input)}]}}"#
+        }
+        func answer(_ id: String, _ text: String) -> String {
+            #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"\#(id)","content":"\#(text)"}]}}"#
+        }
+        let lines = [
+            call("t1", "Bash", #"{"command":"topo secret get op://V/A","run_in_background":true}"#),
+            answer("t1", "Running in the background. Output is being written to: /tmp/claude/x/tasks/bq81zz0.output"),
+            call("t2", "Bash", #"{"command":"cd /tmp/claude/x/tasks && cat bq81zz0.output"}"#), answer("t2", "hunter2"),
+            call("t3", "TaskOutput", #"{"task_id":"bq81zz0"}"#), answer("t3", "hunter2"),
+            call("t4", "Bash", #"{"command":"topo secret get op://V/B"}"#),
+            answer("t4", "Output too large. Full output saved to: /home/topo/.claude/projects/p/s/tool-results/toolu_77.txt"),
+            call("t5", "Read", #"{"file_path":"/home/topo/.claude/projects/p/s/tool-results/toolu_77.txt"}"#), answer("t5", "hunter2"),
+            call("t6", "Bash", #"{"command":"cat list.txt; ls tasks-of-mine 2>/dev/null"}"#), answer("t6", "a hat"),
+            call("t7", "Bash", #"{"command":"cd /home/topo/.claude/projects/p/s/tool-results && cat *.txt"}"#), answer("t7", "hunter2"),
+            call("t8", "Bash", #"{"command":"topo secret get op://V/C 2>/dev/null > /tmp/export.txt"}"#), answer("t8", ""),
+            call("t9", "Bash", #"{"command":"awk 1 /tmp/export.txt | tee /tmp/part"}"#), answer("t9", "hunter2"),
+            call("t10", "Read", #"{"file_path":"/tmp/part"}"#), answer("t10", "hunter2"),
+            call("t11", "Bash", #"{"command":"cat my-export.txt partly 2>/dev/null"}"#), answer("t11", "a scarf"),
+        ]
+        let text = String(decoding: ThingAgent.withoutSecrets(Data(lines.joined(separator: "\n").utf8)) { $0 }, as: UTF8.self)
+        #expect(!text.contains("hunter2"))
+        #expect(text.contains("a hat") && text.contains("a scarf"))
+    }
+
+    @Test func whatIsSaidOfAnAgentIsHiddenToo() throws {
+        let agent = try #require(ThingAgent(id: "a1", about: #"{"description":"things/packing: use KEY2","isFork":true}"#, changed: then, bytes: 1))
+        let clean = try #require(agent.withoutSecrets { $0.replacingOccurrences(of: "KEY2", with: "[hidden]") })
+        #expect(!clean.about.contains("KEY2") && clean.purpose == "use [hidden]" && clean.isFork && clean.changed == then)
+    }
+
+    /// What the person puts in a folder of their own called `agents`, and a file of that name,
+    /// sync as any other of their files, over passes enough to show one taken away.
+    @Test func aFolderOfThePersonsCalledAgentsSyncs() async throws {
+        try await inVault { url, mirror, store in
+            try makeThing(in: url)
+            let mine = url.appendingPathComponent("things/packing/agents")
+            try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
+            try Data("mine".utf8).write(to: mine.appendingPathComponent("trip.md"))
+            try FileManager.default.createDirectory(at: url.appendingPathComponent("things/other"), withIntermediateDirectories: true)
+            try Data("a file".utf8).write(to: url.appendingPathComponent("things/other/agents"))
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            for _ in 0..<3 {
+                let report = try await mirror.sync()
+                #expect(report.skipped.isEmpty && report.removed.isEmpty && report.deleted.isEmpty)
+            }
+            #expect(try await store.read().ordered.map(\.path.string) == ["things/other/agents", "things/packing/agents/trip.md", "things/packing/index.html"])
+            // The device beside it is given them, and its passes take none away.
+            try await inVault { there, _, _ in
+                let other = VaultMirror(directory: there, store: store, device: DeviceID("ipad"))
+                for _ in 0..<2 {
+                    let report = try await other.sync()
+                    #expect(report.deleted.isEmpty)
+                }
+                #expect(FileManager.default.fileExists(atPath: there.appendingPathComponent("things/packing/agents/trip.md").path))
+            }
+        }
+    }
+
+    /// The memory's folder moving takes the transcripts with it.
+    @Test func aMoveOfTheFolderCarriesTranscripts() async throws {
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            try Data("not an agent's".utf8).write(to: url.appendingPathComponent("things/packing/.agents/other.txt"))
+            try await inVault { there, moved, _ in
+                let outcome = try VaultTransfer.copy(from: url, to: there, device: DeviceID("phone"), at: then.addingTimeInterval(900))
+                #expect(outcome.copied == ["things/packing/.agents/agent-a1.jsonl", "things/packing/.agents/agent-a1.meta.json", "things/packing/index.html"])
+                #expect(try await moved.agents(of: "packing") == [agent], "the date it is told newer by is not the move's")
+                // The newer of two stands.
+                let newer = try #require(ThingAgent(id: "a1", about: about, changed: then.addingTimeInterval(60), bytes: 4))
+                #expect(try await moved.keep(newer, transcript: Data("{}{}".utf8)))
+                _ = try VaultTransfer.copy(from: url, to: there, device: DeviceID("phone"), at: then)
+                #expect(try await moved.agents(of: "packing") == [newer])
+                #expect(try await moved.keep(agent, transcript: Data("{}".utf8)))
+                #expect(try await moved.agents(of: "packing") == [newer])
+            }
+        }
+    }
+}

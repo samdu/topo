@@ -16,6 +16,14 @@ struct SpokenTurnTests {
         #expect(SpokenTurn.input(SpokenMark.typed(literal)) == literal, "a typed turn in the mark's form")
     }
 
+    /// The Thing they had open is told after the words, and the line last.
+    @Test func theOpenThingIsToldAfterTheWords() throws {
+        let thing = try #require(OpenThing(slug: "packing", title: "Packing"))
+        let told = "look at this\n\n[Open as they say this: the Thing \"Packing\", things/packing]"
+        #expect(SpokenTurn.input(SpokenMark.typed("look at this", open: thing)) == told)
+        #expect(SpokenTurn.input(SpokenMark.marked("look at this", open: thing)) == told + "\n\n" + SpokenTurn.line)
+    }
+
     /// The line says each thing the mind is told: read aloud, a few short sentences, a tool call's
     /// seconds of silence, code blocks and tables written as usual and not introduced, what the
     /// voice says for each (`Speakable`'s words) and how its numbering runs, a block referred to
