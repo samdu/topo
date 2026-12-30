@@ -117,7 +117,9 @@ public actor TurnRunner {
     /// `now`: what this device's place in the order is counted from.
     private var waiting: (heads: Set<TurnRef>, since: TimeInterval)?
     /// When `run` left a turn for a Mac to answer first, until a pass counts from it.
-    private var leftAt: TimeInterval?
+    private var leftAt: (nonce: String, at: TimeInterval)?
+    /// The app is leaving the front with a turn left for a Mac: the next pass waits no longer.
+    private var hurried = false
     /// How long from the last pass until this device may claim for what waits; nil when nothing
     /// waits on its place. The caller runs a pass then rather than at its interval.
     public private(set) var claimsIn: TimeInterval?
@@ -130,7 +132,7 @@ public actor TurnRunner {
     private var standsDownUntil: TimeInterval = -.infinity
 
     /// How long a device goes without waiting for a Mac again after one did not come.
-    public static let macsSkipped: TimeInterval = 600
+    public static let macsSkipped: TimeInterval = 30
     /// How many answers in a row the brain may fail before this device lets the lease go, and how
     /// long it then leaves the turn to another.
     public static let failuresBeforeStandingDown = 3
@@ -214,6 +216,9 @@ public actor TurnRunner {
     public func run(_ text: String, model: ClaudeModel, nonce: String = UUID().uuidString, known: [Turn]? = nil,
                     progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Result {
         Perf.mark("turn.begin")
+        // Every claim of this turn's is made since this mark: a login that ends while the lease is
+        // asked abandons it, and a claim that lands after that would be renewed by nobody's login.
+        let mark = await lease.abandons
         yieldedRead = nil
         // The brain hears the words in a task of its own, so the lease and the save do not wait
         // for it to be ready, nor it for them.
@@ -275,11 +280,18 @@ public actor TurnRunner {
                 do {
                     let found = hearing == nil ? try await lookedAhead(nonce) : nil
                     if case .vacant = found {
-                        let read = try? await reading
-                        if known == nil, let read { order.note(read.ordered) }
+                        let read: Transcript
+                        do {
+                            read = try await reading
+                        } catch {
+                            // iCloud went after the lease was looked at: it is away.
+                            if !(error is CancellationError) { away = true }
+                            throw error
+                        }
+                        if known == nil { order.note(read.ordered) }
                         if order.wait(for: writer.device, sentBy: writer.device, skippingMacs: skipsMacs) > 0 {
                             try Task.checkCancellation()
-                            (yieldedRead, standing, leftAt) = (read, .elsewhere, now())
+                            (yieldedRead, standing, leftAt) = (read, .elsewhere, (nonce, now()))
                             Perf.mark("turn.lease.vacant")
                             throw TurnRunnerError.notPrimary(.vacant(await lease.lastRead))
                         }
@@ -289,7 +301,7 @@ public actor TurnRunner {
                         note(found)
                         outcome = found
                     } else {
-                        outcome = try await acquire()
+                        outcome = try await acquire(since: mark)
                     }
                 } catch let error as TurnRunnerError {
                     throw error
@@ -310,7 +322,7 @@ public actor TurnRunner {
                     guard heard ? true : await brain.began(nonce: nonce) else { break }
                     do {
                         for _ in 0..<Self.takeBacks {
-                            outcome = try await lease.takeOver()
+                            outcome = try await lease.takeOver(since: mark)
                             if case .primary = outcome { break }
                         }
                     } catch is CancellationError {
@@ -540,17 +552,24 @@ public actor TurnRunner {
         order.note(seen.ordered)
         claimsIn = nil
         waitedForMacs = false
-        let turns = seen.heads.compactMap { seen[$0] }.filter { $0.role == .person && !unresolved.contains($0.ref) }
+        let said = seen.heads.compactMap { seen[$0] }.filter { $0.role == .person && !unresolved.contains($0.ref) }
+        // The hub's inbox writes its words as a person's turn, and they start no mind.
+        let turns = said.filter { Inbox.batch(in: $0.text) == nil }
+        guard said.isEmpty || !turns.isEmpty else { return false }
         guard let newest = turns.max(by: { $0.at < $1.at }) else { return true }
         let heads = Set(turns.map(\.ref)), at = now()
         if waiting?.heads != heads {
-            let left = newest.ref.device == writer.device ? leftAt : nil
+            let left = newest.nonce == leftAt?.nonce ? leftAt?.at : nil
             waiting = (heads, left ?? at)
         }
         leftAt = nil
         guard at >= standsDownUntil else {
             claimsIn = standsDownUntil - at
             return false
+        }
+        if hurried {
+            hurried = false
+            return true
         }
         let place = order.wait(for: writer.device, sentBy: newest.ref.device, skippingMacs: skipsMacs)
         let left = (waiting?.since ?? at) + place - at
@@ -586,15 +605,22 @@ public actor TurnRunner {
     /// The person asked for the mind to run on this device: the lease is taken from whoever holds
     /// it, live or not, and the device displaced yields.
     public func takeHere() async throws -> LeaseOutcome {
+        // Taken before the login is asked of: one that ends after the answer abandons the lease,
+        // and this mark is then too old to claim with.
+        let mark = await lease.abandons
         guard runsMind() else { return .vacant(nil) }
         standsDownUntil = -.infinity
-        let outcome = try await lease.takeOver()
+        let outcome = try await lease.takeOver(since: mark)
         if case .primary = outcome {
             (standing, away) = (.mine, false)
             (waiting, claimsIn, leftAt) = (nil, nil, nil)
         }
         return outcome
     }
+
+    /// The next pass claims for what waits without leaving anyone their place: the app is leaving
+    /// the front, where it would be suspended before its own came.
+    public func hurry() { hurried = true }
 
     /// The person asked here for a turn to be answered: a device standing down tries again now.
     public func personAsked() { standsDownUntil = -.infinity }
@@ -700,8 +726,9 @@ public actor TurnRunner {
     /// answered too long before the turn came is sent again beside the fetch.
     public func answerPending(since mark: Int?, choosingFrom: @Sendable (_ said: ClaudeModel?) async -> ClaudeModel,
                               coming: (@Sendable () async -> Coming)? = nil) async throws -> Turn? {
-        guard runsMind() else { return nil }
+        // The mark before the login, as in `takeHere`.
         let mark = if let mark { mark } else { await lease.abandons }
+        guard runsMind() else { return nil }
         return try await answering(since: mark, choosing: choosingFrom, coming: coming)
     }
 
@@ -794,7 +821,13 @@ public actor TurnRunner {
         // feed is behind on, which leave the read incomplete and the pass with nothing to do, so a
         // pass that finds nothing waiting in the feed asks CloudKit nothing more, unless it was
         // told a turn is on its way, when it waits for word of the save.
+        claimsIn = nil
         var seen = try await log.feed()
+        // An owed reply that is in the log already, which the device that answered instead wrote,
+        // is owed no more: nothing is claimed for it.
+        if !(await lease.isPrimary()), let owed = await brain.owed(), let there = try await log.turn(appendedUnder: owed.nonce) {
+            await brain.landed(there, nonce: owed.nonce)
+        }
         var through: TurnRef?
         waiting: while true {
             guard seen.isComplete else { return nil }

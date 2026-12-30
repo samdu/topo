@@ -8,8 +8,9 @@ import TopoCore
 /// the sign-in, since nothing could answer here. A device that is signed in shows the chat and
 /// waits for none of this.
 ///
-/// Read from the private CloudKit records: a lease another device held, or another Mac, phone or
-/// pad on record (`Device`), in the last 30 days. It claims nothing and writes nothing. What was found is kept, so a
+/// Read from the private CloudKit records: a lease another device held, or another Mac on record
+/// (`Device`), or a phone or pad on record as signed in to Claude, in the last 30 days. A device
+/// on record as not signed in could answer nothing, so it does not count, lease or not. It claims nothing and writes nothing. What was found is kept, so a
 /// later launch draws at once, and is read again at each launch and each end of a login.
 @MainActor
 @Observable
@@ -76,10 +77,14 @@ final class Arrival {
     private static func read(_ database: any RecordDatabase, besides device: DeviceID) async throws -> Bool {
         do {
             let since = Date(timeIntervalSinceNow: -recent)
+            let known = try await DeviceDirectory(database: database).all()
             if let lease = try await database.fetch(Lease.recordID).flatMap(Lease.init(record:)),
-               lease.holder != device, lease.expiresAt > since { return true }
-            return try await DeviceDirectory(database: database).all()
-                .contains { $0.id != device && [.mac, .phone, .pad].contains($0.kind) && $0.seenAt > since }
+               lease.holder != device, lease.expiresAt > since,
+               known.first(where: { $0.id == lease.holder })?.signedIn != false { return true }
+            return known.contains {
+                $0.id != device && $0.seenAt > since
+                    && ($0.kind == .mac || [.phone, .pad].contains($0.kind) && $0.signedIn == true)
+            }
         } catch where TopoCloudKit.meansNoLogYet(error) {
             // Nothing has been written on this Apple ID yet: no zone, so no other device.
             return false

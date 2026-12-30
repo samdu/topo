@@ -53,6 +53,8 @@ final class GuestResident {
     /// Whether a conversation behind the lock holds the resident up (`GuestLifecycle.conversing`):
     /// the app's `Conversation`, set before the first start (`TopoApp`).
     var conversing: @MainActor (_ beginning: Bool) -> Bool = { _ in false }
+    /// A turn the way out waits for (`GuestLifecycle.handingOff`): the harness's.
+    var handingOff: @MainActor () -> Task<Void, Never>? = { nil }
     private var observers: [NSObjectProtocol] = []
 
     /// What a debug build launched with a developer's token (`DebugRun.developerToken`: in its
@@ -165,6 +167,7 @@ final class GuestResident {
             let lifecycle = GuestLifecycle(session: session, time: ApplicationBackgroundTime(),
                                            report: { outcome in Self.note("background: \(outcome)") })
             lifecycle.conversing = { [weak self] beginning in self?.conversing(beginning) ?? false }
+            lifecycle.handingOff = { [weak self] in self?.handingOff() }
             self.lifecycle = lifecycle
             self.follow(lifecycle)
             Perf.mark("guest.session.up")

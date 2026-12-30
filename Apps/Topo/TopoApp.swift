@@ -72,6 +72,8 @@ struct TopoApp: App {
         _harness = State(initialValue: harness)
         // A login found gone runs no sign-out of the harness's own.
         LoginLife.shared.onEnd(awaiting: { await harness.letLeaseGo() })
+        // A turn left for a Mac is answered here if the app goes to the background first.
+        GuestResident.shared.handingOff = { harness.answerBeforeLeaving() }
         _mascot = State(initialValue: mascot)
         // What the guest does between the words of each turn, for the transcript's work row.
         let work = TurnWork()
@@ -430,6 +432,8 @@ struct TopoApp: App {
                 // A screen share is taken only where the guest lives, and its stills go with
                 // the login.
                 ScreenTool.follow(owner: owner, store: ScreenStore.shared(), home: GuestResident.homeDirectory)
+                // The person's other devices learn whether this one could run the mind.
+                Task { await DeviceRecord.keep() }
                 // An image or a file can be shared only where the guest's home is.
                 if signIn.phase == .signedIn { shares.follow(from: .signedIn, to: .signedIn, guestIsHere: owner) }
             }
