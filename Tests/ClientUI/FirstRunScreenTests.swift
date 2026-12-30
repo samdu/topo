@@ -69,7 +69,11 @@ final class FirstRunScreenTests: XCTestCase {
         app.buttons["Send"].tap()
         XCTAssertTrue(app.staticTexts["Still here"].waitForExistence(timeout: 10), "what was said is not in the transcript")
         attach(app, "first-read-said")
-        // No login answers, so the turn ends in a failure, which leaves the transcript at its end.
+        // No login answers, so the turn ends in a failure. That can leave the end behind the keyboard
+        // (#1262), before the history is in: this is of what the history does, so it begins at the end.
+        XCTAssertTrue(app.buttons["Unfinished: ask \"Still here\" again"].waitForExistence(timeout: 15), "the turn did not end")
+        for _ in 0..<3 where !app.staticTexts["Still here"].isHittable { app.swipeUp(velocity: .slow) }
+        attach(app, "first-read-ended")
         staysPut(app.staticTexts["Still here"], in: app, until: asked.addingTimeInterval(60))
         XCTAssertFalse(app.staticTexts["Answer 20"].exists)
     }
