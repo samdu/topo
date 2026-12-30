@@ -265,17 +265,24 @@ private struct Reached: Sendable {
         return newest.compactMap { held[TurnRef(device: $0.key, sequence: $0.value)] }.filter { !continued.contains($0.ref) }
     }
 
+    /// The earliest `turn` can have been continued: after it was said, and after what it continues
+    /// was, which says so for a device whose clock is behind.
+    private func since(_ turn: Turn) -> Date {
+        turn.parents.compactMap { held[$0]?.at }.reduce(turn.at, max)
+    }
+
     /// The other devices whose turns before the run read of them can be from after `turn` was said.
     private func hiding(from turn: Turn) -> [DeviceID] {
-        low.filter { $0.key != turn.ref.device && $0.value > 1 && edge($0.key) >= turn.at.addingTimeInterval(-TurnTail.overlap) }.map(\.key)
+        low.filter { $0.key != turn.ref.device && $0.value > 1 && edge($0.key) >= since(turn).addingTimeInterval(-TurnTail.overlap) }.map(\.key)
     }
 
     /// Fetches, of each device named beside a turn, the turns around the first it wrote once that
     /// turn had been said: a device continues what it has read at the next turn it writes.
     private mutating func lookForContinuations(of turns: [(Turn, [DeviceID])], _ database: any RecordDatabase) async throws {
         // The device's last turn known to be from before, and its first known to be from after.
-        var spans = turns.flatMap { turn, devices in
-            devices.map { (device: $0, at: turn.at, before: Int64(0), after: newest[$0]! + 1) }
+        var spans: [(device: DeviceID, at: Date, before: Int64, after: Int64)] = []
+        for (turn, devices) in turns {
+            for device in devices { spans.append((device, since(turn), 0, newest[device]! + 1)) }
         }
         while true {
             var asks: Set<TurnRef> = []

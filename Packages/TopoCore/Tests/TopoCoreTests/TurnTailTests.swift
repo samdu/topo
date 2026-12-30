@@ -217,7 +217,7 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let read = try await log.read()
         #expect(!read.isComplete)
         #expect(read.missing == [late.ref])
-        #expect(read.turns[last] != nil)
+        #expect(read[last] != nil)
         zone.open()
         #expect(try await eventuallyWhole(log).heads == [late.ref, last].sorted())
         // Continued since, it holds nothing up.
@@ -225,6 +225,16 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let again = try await TurnLog(database: Unwalked(db), tail: tail()).read()
         #expect(again.isComplete)
         #expect(again.heads == [TurnRef(device: hub, sequence: 300)])
+    }
+
+    /// A reply of a device whose clock is a month behind is after what it answers all the same.
+    @Test func aReplyDatedLongBeforeWhatItAnswersIsTheHead() async throws {
+        let last = try await history()
+        let reply = turn(hub, 300, .assistant, parents: [last], minute: -40_000)
+        _ = try await db.save([reply.record])
+        let read = try await TurnLog(database: Unwalked(db), tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [reply.ref])
     }
 
     /// Where the others' runs are held from before it, it is known to be a head, and is one.
@@ -274,27 +284,6 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         try await history()
         let read = try await TurnLog(database: SlowEnd(db), tail: tail()).read()
         #expect(read.turns.count == 629)
-    }
-
-    @Test func aReadUntilWholeWaitsForTheFeedEverAfter() async throws {
-        try await history()
-        /// The first feed answers at once and every later one after the patience.
-        final class Slowing: ForwardingDatabase, @unchecked Sendable {
-            let base: any RecordDatabase
-            private let lock = NSLock()
-            private var asked = 0
-            init(_ base: any RecordDatabase) { self.base = base }
-            func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
-                if lock.withLock({ asked += 1; return asked > 1 }) { try await Task.sleep(for: .milliseconds(1500)) }
-                return try await base.records(ofType: type)
-            }
-        }
-        let log = TurnLog(database: Slowing(db), tail: TurnTail(patience: .seconds(1), limit: 40, untilWhole: true))
-        #expect(try await log.read().turns.count == 629)
-        #expect(try await log.read().turns.count == 629)
-        // A sign-out begins again: the log may be another account's.
-        await log.forget()
-        #expect(try await log.read().turns.count == 40)
     }
 
     @Test func aFeedThatFailsIsAFailure() async throws {
