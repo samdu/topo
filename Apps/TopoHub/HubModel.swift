@@ -612,7 +612,7 @@ final class HubModel {
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
         let mind = HubMind(
-            database: database, device: device, endpoint: endpoint, probe: HolderProbe(),
+            database: database, device: device, endpoint: endpoint, probe: HolderProbe(for: device),
             brain: NativeBrain(configuration),
             login: { await MindLogin.check(configuration) },
             prepare: { try MindHome.prepare(work: work, config: config) },
