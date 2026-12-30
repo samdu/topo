@@ -212,7 +212,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
     @Test func wordsSaidUnaskedWaitForTheReplyThePersonIsOwed() async throws {
         let store = InMemoryRecordDatabase()
         let log = TurnLog(database: store)
-        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        let p1 = try await log.writer(for: DeviceID("watch-1")).append(.person, "q1", parents: [])
         let brain = ScriptedBrain(.failure(Refused()), .success("a1"))
         brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
         let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
