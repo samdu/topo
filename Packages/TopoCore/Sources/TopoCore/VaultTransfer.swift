@@ -43,6 +43,9 @@ public enum ConflictCopy {
         return candidate.name.hasPrefix("\(stem) (Conflicted copy ") && candidate.name.hasSuffix(")\(ext)")
     }
 
+    /// Whether a file's name is one this made, of whatever file.
+    public static func isCopy(_ name: String) -> Bool { name.contains(" (Conflicted copy ") }
+
     static func stamp(_ date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
@@ -67,8 +70,15 @@ public enum ConflictCopy {
 ///
 /// A file already in the destination is the person's and is kept: an identical one is nothing to
 /// do, and a different one keeps its name while the file being carried lands beside it under a
-/// conflict copy's name. Nothing in the destination is overwritten, except the baseline, which
-/// describes the files being carried and not the ones that were there.
+/// conflict copy's name.
+///
+/// A destination with a baseline of its own is a memory already, which another device works in, and
+/// its baseline is the last this memory's store and that folder had in common. So a file carried
+/// that is as that baseline has it is one the folder had and has since changed or deleted, and it
+/// is left behind (`known`). Where the source is `level` with the store, a file the folder still
+/// has as its baseline does is one only the source has changed, and the source's replaces it, and
+/// so does the baseline; otherwise the folder's own baseline stands. Nothing else in the destination
+/// is overwritten, and a file that is there and has not arrived on this device stops the transfer.
 ///
 /// Running again after one that stopped partway writes over what it wrote, file by file, and that
 /// holds for a conflict copy too: a copy of this very file already standing there with these very
@@ -83,6 +93,9 @@ public enum VaultTransfer {
         /// Files that landed under a conflict copy's name, because the destination already held
         /// a different file at theirs: the source's path and the name it took.
         public var conflicted: [String: String] = [:]
+        /// Files left behind because the destination, a memory already, had them as they are and has
+        /// something newer, or has deleted them.
+        public var known: [String] = []
         /// Files the destination already held, byte for byte. Nothing was written for these.
         public var identical: [String] = []
         /// Names in the source this did not carry: a link, a folder that is not on the way to a
@@ -97,6 +110,9 @@ public enum VaultTransfer {
     public enum Failure: Error, Equatable {
         /// A file in the source could not be read.
         case unreadable(String)
+        /// A file is in the destination and iCloud has not brought it to this device, so what it
+        /// says cannot be weighed against the one being carried.
+        case notArrived(String)
         /// A file could not be written into the destination.
         case unwritable(String)
         /// A file was written and read back as something else. The one failure that is not about
@@ -124,8 +140,9 @@ public enum VaultTransfer {
 
     /// Copies every file of the vault from `source` into `destination` and reads each one back.
     /// Throws at the first file that cannot be read, written or verified.
+    /// `level` is the source having just been synced with the store in full.
     public static func copy(from source: URL, to destination: URL, device: DeviceID,
-                            at now: Date) throws -> Outcome {
+                            at now: Date, level: Bool = false) throws -> Outcome {
         var outcome = Outcome()
         let disk = FileManager.default
         try disk.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -133,6 +150,9 @@ public enum VaultTransfer {
         // What the destination already holds, so a name in use is known before anything is
         // written and a second conflict copy does not take the first one's name.
         var taken = Set(vaultPaths(in: destination))
+
+        // What the destination and the store last had in common, by path, where it is a memory already.
+        let joined = try standing(baselineName, under: destination).map(VaultMirror.digests(inBaseline:))
 
         let found = entries(in: source)
         outcome.skipped = found.skipped
@@ -148,6 +168,10 @@ public enum VaultTransfer {
                 throw Failure.unreadable(relative)
             }
             if let collision = obstruction(to: relative, under: destination) { throw collision }
+            if relative == baselineName, joined != nil, !level {
+                outcome.known.append(relative)
+                continue
+            }
             if relative == baselineName {
                 try place(data, at: baselineName, under: destination)
                 outcome.baseline = true
@@ -169,8 +193,12 @@ public enum VaultTransfer {
                 continue
             }
             var landing = path
-            let standing = url(of: relative, under: destination)
-            if let there = disk.contents(atPath: standing.path(percentEncoded: false)) {
+            let there = try standing(relative, under: destination)
+            if there != data, let shown = joined?[relative], shown == digest(data) {
+                outcome.known.append(relative)
+                continue
+            }
+            if let there, !(level && joined?[relative] == digest(there)) || there == data {
                 if there == data {
                     outcome.identical.append(relative)
                     continue
@@ -189,9 +217,21 @@ public enum VaultTransfer {
             if landing == path { outcome.copied.append(relative) }
         }
         outcome.skipped.sort()
+        outcome.known.sort()
         outcome.copied.sort()
         outcome.identical.sort()
         return outcome
+    }
+
+    /// What the destination holds at a name; nil where nothing is there. One that is there, or whose
+    /// placeholder is, and cannot be read has not arrived, and is never taken for nothing.
+    private static func standing(_ relative: String, under root: URL) throws -> Data? {
+        let file = url(of: relative, under: root), path = file.path(percentEncoded: false)
+        if let data = FileManager.default.contents(atPath: path) { return data }
+        let placeholder = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).icloud")
+        guard FileManager.default.fileExists(atPath: path)
+                || FileManager.default.fileExists(atPath: placeholder.path(percentEncoded: false)) else { return nil }
+        throw Failure.notArrived(relative)
     }
 
     /// What stands in the destination in the way of a name: a folder where the memory has a

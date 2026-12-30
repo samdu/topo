@@ -91,30 +91,34 @@ public struct MemoryStore: Sendable {
         try await database.fetch(VaultPlace.recordID)?.string("url").flatMap(VaultPlace.init(url:))
     }
 
-    /// Records where `device` keeps the folder; nothing is written when the record says so already.
-    /// A device that keeps the memory in its own storage leaves another's folder in iCloud Drive
-    /// standing: that folder is still the one a Mac can reach, and only the device that said it
-    /// says it is no longer so. Who said it is in `branch`, which a folder has no other use for.
-    public func setPlace(_ place: VaultPlace, by device: DeviceID) async throws {
+    /// Records where `device` keeps the folder, and answers what the record says after: every
+    /// device's memory is in that one folder, so a folder in iCloud Drive that is said stands.
+    /// `chosen` is a person's choice on the device just now, and the one thing that says another
+    /// folder over it, or takes it back, which only the device that said it does: the others are
+    /// still in it. Who said it is in `branch`, which a folder has no other use for.
+    @discardableResult
+    public func setPlace(_ place: VaultPlace, by device: DeviceID, chosen: Bool = false) async throws -> VaultPlace? {
         try await set(VaultRemote(url: place.url, branch: device.rawValue), at: VaultPlace.recordID) { found in
-            guard place == .phone, found.string("branch") != device.rawValue,
-                  case .iCloudDrive? = found.string("url").flatMap(VaultPlace.init(url:)) else { return false }
-            return true
-        }
+            guard let said = found.string("url").flatMap(VaultPlace.init(url:)), said != .phone else { return false }
+            if said == place { return true }
+            let mine = found.string("branch") == device.rawValue
+            return place == .phone ? !(chosen && mine) : !(chosen || mine)
+        }.string("url").flatMap(VaultPlace.init(url:))
     }
 
-    /// Nothing is written over a record that `stands`, asked of each version read.
-    private func set(_ remote: VaultRemote, at id: RecordID, unless stands: (Record) -> Bool = { _ in false }) async throws {
+    /// Nothing is written over a record that `stands`, asked of each version read. Answers the
+    /// record as it is after.
+    @discardableResult
+    private func set(_ remote: VaultRemote, at id: RecordID, unless stands: (Record) -> Bool = { _ in false }) async throws -> Record {
         for _ in 0..<4 {
             let found = try await database.fetch(id)
-            if let found, stands(found) { return }
-            if let found, found.string("url") == remote.url, found.string("branch") == remote.branch { return }
+            if let found, stands(found) { return found }
+            if let found, found.string("url") == remote.url, found.string("branch") == remote.branch { return found }
             var record = found ?? Record(type: VaultRemote.recordType, id: id)
             record["url"] = .string(remote.url)
             record["branch"] = .string(remote.branch)
             do {
-                _ = try await database.save(record)
-                return
+                return try await database.save(record)
             } catch RecordDatabaseError.serverRecordChanged {
                 continue
             }

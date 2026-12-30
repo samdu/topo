@@ -331,26 +331,29 @@ import TopoCoreTesting
         try await store.setPlace(vault, by: DeviceID("phone"))
         #expect(try await store.place() == vault)
         #expect(try await store.remote() == nil)
-        try await store.setPlace(.phone, by: DeviceID("phone"))
+        try await store.setPlace(.phone, by: DeviceID("phone"), chosen: true)
         #expect(try await store.place() == .phone)
     }
 
-    /// A Mac works in the folder in iCloud Drive for as long as the device that keeps it there says so.
-    @Test func aDeviceKeepingItsOwnCopyLeavesAnothersFolderStanding() async throws {
+    /// Every device is in the one folder that is said, so nothing but a person's choice says another
+    /// over it, and only the device that said it takes it back.
+    @Test func aFolderSaidStandsUntilAPersonChooses() async throws {
         let vault = try #require(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "My vault"]))
-        let phone = DeviceID("phone"), pad = DeviceID("pad")
-        try await store.setPlace(.phone, by: pad)
-        try await store.setPlace(vault, by: phone)
-        try await store.setPlace(.phone, by: pad)
-        #expect(try await store.place() == vault)
-        // A pad that keeps it there too has said so last, and its own move takes only its own word back.
         let other = try #require(VaultPlace.iCloudDrive(at: ["com~apple~CloudDocs", "Obsidian", "Memory"]))
-        try await store.setPlace(other, by: pad)
-        #expect(try await store.place() == other)
-        try await store.setPlace(.phone, by: phone)
-        #expect(try await store.place() == other)
-        try await store.setPlace(.phone, by: pad)
-        #expect(try await store.place() == .phone)
+        let phone = DeviceID("phone"), pad = DeviceID("pad")
+        #expect(try await store.setPlace(.phone, by: pad) == .phone)
+        #expect(try await store.setPlace(vault, by: phone) == vault)
+        // Unasked: the pad's own storage, the phone's once signed out and in again, and an older folder of the pad's.
+        #expect(try await store.setPlace(.phone, by: pad) == vault)
+        #expect(try await store.setPlace(.phone, by: phone) == vault)
+        #expect(try await store.setPlace(other, by: pad) == vault)
+        // The pad joins the folder and leaves it again: it is still the phone's word.
+        #expect(try await store.setPlace(vault, by: pad, chosen: true) == vault)
+        #expect(try await store.setPlace(.phone, by: pad, chosen: true) == vault)
+        #expect(try await store.setPlace(other, by: pad, chosen: true) == other)
+        #expect(try await store.setPlace(.phone, by: pad, chosen: true) == .phone)
+        // One still in the first folder says it again.
+        #expect(try await store.setPlace(vault, by: phone) == vault)
     }
 
     /// Two devices saying at once: the word that lost is judged again over the one that won.

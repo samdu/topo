@@ -3,8 +3,8 @@ import Foundation
 import TopoCore
 
 /// The person's memory on the hub: a link in the mind's working directory to the vault's one folder,
-/// in iCloud Drive, where the phone keeps it. The hub keeps no copy and syncs nothing: the mind reads
-/// and writes the files where they are, and iCloud Drive carries them.
+/// in iCloud Drive, where every device keeps it. The hub keeps no copy and syncs nothing: the mind
+/// reads and writes the files where they are, and iCloud Drive carries them.
 public actor HubMemory {
     /// The link's name in the mind's working directory. A released hub and a development-signed one
     /// share that directory and not their records, so each follows its own phone's folder.
@@ -85,7 +85,19 @@ public actor HubMemory {
             }
         }
         last = ask
-        return try await ask.value
+        let vault = try await ask.value
+        await settle(vault)
+        return vault
+    }
+
+    private var settled = ContinuousClock.now - .seconds(60)
+
+    /// Keeps what another device wrote of a file while this Mac did (`settleConflicts`), at most once
+    /// a minute. What is not kept now stays iCloud's to hold, for the next look here or on a phone.
+    private func settle(_ vault: URL) async {
+        guard settled.duration(to: .now) >= .seconds(60) else { return }
+        settled = .now
+        _ = try? await mirror(vault).settleConflicts()
     }
 
     /// Nothing here waits, so no two callers have the link half made between them.
@@ -220,8 +232,7 @@ public actor HubMemory {
         throw Missing.unwritten(slug, why: "it is being changed elsewhere; try again")
     }
 
-    /// Takes a Thing's folder away with all it holds. iCloud Drive takes it from the phone, whose
-    /// sync takes it from the store.
+    /// Takes a Thing's folder away with all it holds. iCloud Drive takes it from the other devices.
     public func delete(_ slug: String) async throws {
         let vault = try await vault()
         guard try await things(in: vault).contains(where: { $0.slug == slug }), let folder = VaultPath("\(Thing.folder)/\(slug)") else { throw Missing.noThing(slug) }
@@ -231,7 +242,7 @@ public actor HubMemory {
     /// The Things the memory holds, read as they are on this Mac now.
     public func things() async throws -> [Thing] { try await things(in: vault()) }
 
-    /// It is never synced: the vault is the phone's to mirror.
+    /// It is never synced: a folder in iCloud Drive is nobody's to mirror.
     private func mirror(_ vault: URL) -> VaultMirror { VaultMirror(directory: vault, store: store, device: device) }
 
     private func things(in vault: URL) async throws -> [Thing] {

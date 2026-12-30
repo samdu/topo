@@ -77,7 +77,7 @@ final class HubMemoryTests: XCTestCase {
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
         let vault = vault(in: drive)
         for name in ["things/a/index.html", "things/a/.agents/one.jsonl", "things/b/index.html"] { try write("<p>", name, in: vault) }
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
         try await hub.place("b", pinned: true)
         try await hub.place("b", archived: true)
         try await hub.place("b", archived: false)
@@ -119,7 +119,7 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertFalse(isLink(mac))
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)), by: DeviceID("phone"))
         try await hub.vault()
-        try await store.setPlace(.phone, by: DeviceID("phone"))
+        try await store.setPlace(.phone, by: DeviceID("phone"), chosen: true)
         await missing(hub, .onThePhone)
         XCTAssertFalse(isLink(mac))
         XCTAssertEqual(try allowed(mac), [])
@@ -238,7 +238,7 @@ final class HubMemoryTests: XCTestCase {
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
         try await hub.vault()
         XCTAssertEqual(try allowed(mac), ["/theirs", plain(vault(in: drive))])
-        try await store.setPlace(.phone, by: DeviceID("phone"))
+        try await store.setPlace(.phone, by: DeviceID("phone"), chosen: true)
         await missing(hub, .onThePhone)
         XCTAssertEqual(try allowed(mac), ["/theirs"])
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
@@ -259,7 +259,7 @@ final class HubMemoryTests: XCTestCase {
         func file() throws -> Int? { try FileManager.default.attributesOfItem(atPath: path)[.systemFileNumber] as? Int }
         try write("x", "note.md", in: vault(in: drive))
         for place in [try XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), .phone] {
-            try await store.setPlace(place, by: DeviceID("phone"))
+            try await store.setPlace(place, by: DeviceID("phone"), chosen: true)
             _ = try? await hub.vault()
             let (first, text) = (try file(), try String(contentsOfFile: path, encoding: .utf8))
             _ = try? await hub.vault()
