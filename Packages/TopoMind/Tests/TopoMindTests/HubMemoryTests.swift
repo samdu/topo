@@ -57,7 +57,7 @@ final class HubMemoryTests: XCTestCase {
         let vault = vault(in: drive)
         try write("<p>", "things/a/index.html", in: vault)
         try write("{}", ".topo/mirror.json", in: vault)
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         let seen = try await hub.things()
         XCTAssertEqual(seen.map(\.slug), ["a"])
         XCTAssertTrue(isLink(mac))
@@ -84,18 +84,18 @@ final class HubMemoryTests: XCTestCase {
         let other = ["iCloud~md~obsidian", "Documents", "Notes"], absent = ["iCloud~md~obsidian", "Documents", "Later"]
         for (path, slug) in [(Self.path, "a"), (other, "b")] {
             try write("<p>", "things/\(slug)/index.html", in: vault(path, in: drive))
-            try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: path)), by: DeviceID("phone"))
+            try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: path)))
             let seen = try await hub.things()
             XCTAssertEqual(seen.map(\.slug), [slug])
             // The one it left is let go of.
             XCTAssertEqual(try allowed(mac), [plain(vault(path, in: drive))])
         }
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: absent)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: absent)))
         await missing(hub, .notArrived(plain(vault(absent, in: drive))))
         XCTAssertFalse(isLink(mac))
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
         try await hub.vault()
-        try await store.setPlace(.phone, by: DeviceID("phone"))
+        try await store.setPlace(.phone)
         await missing(hub, .onThePhone)
         XCTAssertFalse(isLink(mac))
         XCTAssertEqual(try allowed(mac), [])
@@ -108,7 +108,7 @@ final class HubMemoryTests: XCTestCase {
         let (mac, drive) = (folder(), folder())
         try write("mine", "note.md", in: mac)
         try write("<p>", "things/a/index.html", in: vault(in: drive))
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         await missing(HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive), .inTheWay(plain(mac)))
         XCTAssertEqual(try text("note.md", in: mac), "mine")
     }
@@ -130,7 +130,7 @@ final class HubMemoryTests: XCTestCase {
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
         let vault = vault(in: drive)
         try write("<p>", "things/a/index.html", in: vault)
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         try await hub.vault()
         for shut in [vault, vault.appending(path: "things"), vault.deletingLastPathComponent()] {
             let path = shut.path(percentEncoded: false)
@@ -150,7 +150,7 @@ final class HubMemoryTests: XCTestCase {
         let vault = vault(in: drive)
         try FileManager.default.createDirectory(at: vault.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: plain(vault), withDestinationPath: plain(outside))
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         do { try await HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive).vault(); XCTFail("followed") } catch HubMemory.Missing.unreadable {}
         XCTAssertFalse(isLink(mac))
     }
@@ -163,11 +163,11 @@ final class HubMemoryTests: XCTestCase {
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
         let other = ["iCloud~md~obsidian", "Documents", "Notes"]
         for path in [Self.path, other] { try write("x", "note.md", in: vault(path, in: drive)) }
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         late.holdNext()
         let first = Task { try await hub.vault() }
         while !late.holding { await Task.yield() }
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: other)))
         let asked = late.fetches
         let second = Task { try await hub.vault() }
         try await Task.sleep(for: .milliseconds(100))
@@ -189,7 +189,7 @@ final class HubMemoryTests: XCTestCase {
                 let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
                 try write("x", "note.md", in: vault(in: drive))
                 try write("secret", "note.md", in: outside.appending(path: Self.path.suffix(above).joined(separator: "/")))
-                try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+                try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
                 try await hub.vault()
                 XCTAssertEqual(try allowed(mac), [plain(vault(in: drive))])
                 let swapped = vault(Self.path.dropLast(above), in: drive)
@@ -211,17 +211,17 @@ final class HubMemoryTests: XCTestCase {
         try write(#"{"model":"x","permissions":{"additionalDirectories":["/theirs"],"deny":["Read(/secret/**)"]}}"#, "settings.json", in: config(mac))
         try write("x", "note.md", in: vault(in: drive))
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         try await hub.vault()
         XCTAssertEqual(try allowed(mac), ["/theirs", plain(vault(in: drive))])
-        try await store.setPlace(.phone, by: DeviceID("phone"))
+        try await store.setPlace(.phone)
         await missing(hub, .onThePhone)
         XCTAssertEqual(try allowed(mac), ["/theirs"])
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         XCTAssertEqual(object["model"] as? String, "x")
         XCTAssertEqual((object["permissions"] as? [String: Any])?["deny"] as? [String], ["Read(/secret/**)"])
         try Data("not json".utf8).write(to: file)
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         do { try await hub.vault(); XCTFail("linked") } catch is MindHome.Unreadable {}
         XCTAssertFalse(isLink(mac))
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "not json")
@@ -235,7 +235,7 @@ final class HubMemoryTests: XCTestCase {
         func file() throws -> Int? { try FileManager.default.attributesOfItem(atPath: path)[.systemFileNumber] as? Int }
         try write("x", "note.md", in: vault(in: drive))
         for place in [try XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), .phone] {
-            try await store.setPlace(place, by: DeviceID("phone"))
+            try await store.setPlace(place)
             _ = try? await hub.vault()
             let (first, text) = (try file(), try String(contentsOfFile: path, encoding: .utf8))
             _ = try? await hub.vault()
@@ -266,7 +266,7 @@ final class HubMemoryTests: XCTestCase {
         try write("x", "note.md", in: vault(in: drive))
         late.answer(nil)
         do { try await hub.vault(); XCTFail("found") } catch HubMemory.Missing.unasked {}
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         try await hub.vault()
         XCTAssertTrue(isLink(mac))
     }
@@ -286,7 +286,7 @@ final class HubMemoryTests: XCTestCase {
         let (mac, drive) = (folder(), folder())
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
         try write("<p>", "things/a/index.html", in: vault(in: drive))
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
         try await withThrowingTaskGroup(of: [Thing].self) { group in
             for _ in 0..<8 { group.addTask { try await hub.things() } }
             for try await seen in group { XCTAssertEqual(seen.map(\.slug), ["a"]) }

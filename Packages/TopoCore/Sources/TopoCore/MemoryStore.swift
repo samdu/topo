@@ -91,23 +91,14 @@ public struct MemoryStore: Sendable {
         try await database.fetch(VaultPlace.recordID)?.string("url").flatMap(VaultPlace.init(url:))
     }
 
-    /// Records where `device` keeps the folder; nothing is written when the record says so already.
-    /// A device that keeps the memory in its own storage leaves another's folder in iCloud Drive
-    /// standing: that folder is still the one a Mac can reach, and only the device that said it
-    /// says it is no longer so. Who said it is in `branch`, which a folder has no other use for.
-    public func setPlace(_ place: VaultPlace, by device: DeviceID) async throws {
-        try await set(VaultRemote(url: place.url, branch: device.rawValue), at: VaultPlace.recordID) { found in
-            guard place == .phone, found.string("branch") != device.rawValue,
-                  case .iCloudDrive? = found.string("url").flatMap(VaultPlace.init(url:)) else { return false }
-            return true
-        }
+    /// Records where the folder is; nothing is written when the record says so already.
+    public func setPlace(_ place: VaultPlace) async throws {
+        try await set(VaultRemote(url: place.url), at: VaultPlace.recordID)
     }
 
-    /// Nothing is written over a record that `stands`, asked of each version read.
-    private func set(_ remote: VaultRemote, at id: RecordID, unless stands: (Record) -> Bool = { _ in false }) async throws {
+    private func set(_ remote: VaultRemote, at id: RecordID) async throws {
         for _ in 0..<4 {
             let found = try await database.fetch(id)
-            if let found, stands(found) { return }
             if let found, found.string("url") == remote.url, found.string("branch") == remote.branch { return }
             var record = found ?? Record(type: VaultRemote.recordType, id: id)
             record["url"] = .string(remote.url)
