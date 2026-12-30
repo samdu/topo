@@ -231,6 +231,38 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(again.heads == [TurnRef(device: hub, sequence: 300)])
     }
 
+    /// A phone's words are said once over what it read, so a read that is not sure is waited past:
+    /// until a turn settles it, or the feed is in.
+    @Test(arguments: [true, false]) func aReadUntilWholeIsNotAnsweredWithAnUnsureEnd(settled: Bool) async throws {
+        let last = try await history()
+        let late = turn(old, 31, .person, parents: [TurnRef(device: old, sequence: 30)], minute: -9000)
+        _ = try await db.save([late.record])
+        let zone = Unwalked(db)
+        defer { zone.open() }
+        let log = TurnLog(database: zone, tail: TurnTail(patience: .milliseconds(50), limit: 40, untilWhole: true))
+        let answered = Flag()
+        let reading = Task {
+            defer { _ = answered.set() }
+            return try await log.read()
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!answered.isSet)
+        if settled {
+            let reply = turn(hub, 300, .assistant, parents: [last, late.ref].sorted(), minute: 601)
+            _ = try await db.save([reply.record])
+            let read = try await reading.value
+            #expect(read.isComplete)
+            #expect(read.heads == [reply.ref])
+            #expect(read.turns.count < 100)
+        } else {
+            zone.open()
+            let read = try await reading.value
+            #expect(read.isComplete)
+            #expect(read.heads == [late.ref, last].sorted())
+            #expect(read.turns.count == 630)
+        }
+    }
+
     /// A reply of a device whose clock is a month behind is after what it answers all the same.
     @Test func aReplyDatedLongBeforeWhatItAnswersIsTheHead() async throws {
         let last = try await history()
