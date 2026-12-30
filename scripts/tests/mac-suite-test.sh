@@ -512,6 +512,20 @@ case "$(ui_tests)" in *" -only-testing:TopoUITests/MicrophonePressTests -resultB
 is "the microphone part, full lane: the models" "$(grep '^ui flags' "$CALLS")" "ui flags: quiet= input=1 reset=1 models=$work/cache/ear-models"
 is "the microphone part, full lane: the real ear is required by name" "$(calls "ci-require-tests.sh named $RESULTS_DIR/Topo-ui-mic.xcresult $ear\$")" 1
 
+# `launch`: the quiet part's run with the one class in it, required by name.
+LANE=full suite launch launch
+is "launch: exits 0, a result of its own name" "$status:$(results)" "0:launch=success "
+is "launch: no lane, no hold on the display, no models, no grants cleared" "$(calls ci-audio-lane.sh):$(calls caffeinate):$(calls fetch-ear-models.sh):$(calls 'xcrun simctl privacy')" "0:0:0:0"
+case "$(ui_tests)" in *" -only-testing:TopoUITests/QuietLaneTests -resultBundlePath $RESULTS_DIR/Topo-ui-launch.xcresult") ok "launch: the one class, and nothing else" ;; *) fail "launch: $(ui_tests)" ;; esac
+is "launch: the quiet flag" "$(grep '^ui flags' "$CALLS")" "ui flags: quiet=1 input= reset= models="
+is "launch: the class is required of its results" "$(calls "ci-require-tests.sh named $RESULTS_DIR/Topo-ui-launch.xcresult TopoUITests/QuietLaneTests\$")" 1
+is "launch: its simulator is deleted" "$(calls 'xcrun simctl delete')" "$(calls 'xcrun simctl create')"
+UI_TEST=1 suite launch-red launch
+is "launch, the app not opening: a failure" "$status:$(results)" "1:launch=failure "
+REQUIRE_RED=named suite launch-absent launch
+is "launch without its class in its results: a failure" "$status:$(results)" "1:launch=failure "
+[ -f "$root/Tests/ClientUI/QuietLaneTests.swift" ] && ok "launch: the class it names is there" || fail "launch: Tests/ClientUI/QuietLaneTests.swift is gone"
+
 # The two parts in one call: quiet first, each its own result; and the whole suite is as it was.
 suite parts topo_ui:mic topo_ui:quiet
 is "both parts: quiet, then the microphone's" "$status:$(results)" "0:topo_ui:quiet=success topo_ui:mic=success "
@@ -1127,6 +1141,10 @@ is "check, the quiet part: exits 0" "$status:$said" "0:this Mac can run topo_ui:
 FAKE_LOCKED=1 FAKE_VAULT=On check ui-quiet-locked topo_ui:quiet
 exits "check, the quiet part, encrypted and locked: exits 1" 1
 names "check, the quiet part, encrypted and locked: named" "is locked"
+check launch launch
+is "check, launch: exits 0" "$status:$said" "0:this Mac can run launch."
+FAKE_LOCKED=1 FAKE_VAULT=On check launch-locked launch
+exits "check, launch, encrypted and locked: exits 1" 1
 FAKE_XCODE=26.4 FAKE_NO_RUNTIMES=1 FAKE_FREE=1 check ui-quiet-bare topo_ui:quiet
 names "check, the quiet part: the Xcode is asked" "selected Xcode"
 names "check, the quiet part: the simulator is asked" "no iPhone simulator"
