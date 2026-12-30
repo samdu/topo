@@ -326,11 +326,13 @@ struct ReaderAtEnd: Equatable {
     }
 }
 
+#if os(iOS)
 extension ReaderAtEnd {
     init(_ geometry: ScrollGeometry) {
         self.init(below: geometry.contentSize.height - geometry.visibleRect.maxY, offset: geometry.contentOffset.y)
     }
 }
+#endif
 
 /// Whether the way back to the newest turn is offered: while more of the transcript than
 /// `screens` of its own visible height is below the bottom of what is seen. A pure function of
