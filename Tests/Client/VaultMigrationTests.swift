@@ -544,6 +544,20 @@ final class VaultMigrationTests: XCTestCase {
         XCTAssertEqual(said, [before])
     }
 
+    /// A second device made primary keeps its memory on itself, and the Mac stays in the first's folder.
+    func testASecondDevicesOwnMemoryLeavesTheFirstsFolderSaid() async throws {
+        let database = InMemoryRecordDatabase()
+        let store = MemoryStore(database: database)
+        let vault = try XCTUnwrap(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "Memory"]))
+        try await store.setPlace(vault, by: DeviceID("first"))
+        let memory = memory(database, on: makeDevice())
+        await memory.sync()
+        XCTAssertNil(memory.lastError)
+        XCTAssertEqual(memory.home, .local)
+        let said = try await store.place()
+        XCTAssertEqual(said, vault)
+    }
+
     /// A damaged record stops every sync, and not the word of where the folder is.
     func testThePhoneSaysWhereTheFolderIsWhileNoSyncSucceeds() async throws {
         let device = makeDevice()
