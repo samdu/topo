@@ -46,6 +46,9 @@ public actor TurnTail {
     private var overdue = 0
     /// What the last read reached, for the next to go on from.
     private var kept = Reached()
+    /// With `untilWhole`, the first turn of each device the last read gave: the next begins no later,
+    /// so a screen loses none from its top as turns are added at its end.
+    private var given: [DeviceID: Int64] = [:]
     /// Moved by `forget`: a read begun before it keeps nothing after.
     private var epoch = 0
     private var reading: Task<Transcript, any Error>?
@@ -147,6 +150,7 @@ public actor TurnTail {
     func forget() {
         epoch += 1
         kept = Reached()
+        given = [:]
         whole = false
     }
 
@@ -173,8 +177,12 @@ public actor TurnTail {
             found = reached.newest
             for ref in there.keys { found[ref.device] = max(found[ref.device] ?? 0, ref.sequence) }
         }
-        let transcript = try await reached.window(of: limit, reaching: await needed(reached.newest), database)
-        if epoch == self.epoch { kept = reached }
+        let reaching = await needed(reached.newest).merging(given, uniquingKeysWith: min)
+        let transcript = try await reached.window(of: limit, reaching: reaching, database)
+        if epoch == self.epoch {
+            kept = reached
+            if untilWhole { given = transcript.before.mapValues { $0 + 1 } }
+        }
         let ms = (ContinuousClock.now - began) / Duration.milliseconds(1)
         Perf.mark("log.tail.read turns=\(transcript.turns.count) devices=\(reached.newest.count) ms=\(Int(ms))")
         return transcript

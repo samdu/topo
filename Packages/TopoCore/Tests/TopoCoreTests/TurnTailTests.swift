@@ -231,6 +231,28 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(again.heads == [TurnRef(device: hub, sequence: 300)])
     }
 
+    /// A screen reads the end again with every turn, and keeps what it has: the turns of the first
+    /// read are in every one after it. A mind, which reads only to answer, moves on.
+    @Test(arguments: [true, false]) func aReadUntilWholeLosesNoneOfWhatItGave(untilWhole: Bool) async throws {
+        var last = try await history()
+        let zone = Unwalked(db)
+        defer { zone.open() }
+        let log = TurnLog(database: zone, tail: TurnTail(patience: .milliseconds(50), limit: 40, untilWhole: untilWhole))
+        let first = try await log.read()
+        #expect(first.turns.count == 40)
+        for n in Int64(0)..<5 {
+            let asked = turn(phone, 301 + n, .person, parents: [last], minute: 700 + Double(n))
+            let reply = turn(hub, 300 + n, .assistant, parents: [asked.ref], minute: 700.5 + Double(n))
+            _ = try await db.save([asked.record, reply.record])
+            last = reply.ref
+            let read = try await log.read()
+            #expect(read.isComplete)
+            #expect(read.heads == [last])
+            #expect(read.turns.count == (untilWhole ? 42 + Int(n) * 2 : 40))
+            #expect(!untilWhole || Set(first.turns.keys).isSubset(of: read.turns.keys))
+        }
+    }
+
     /// A phone's words are said once over what it read, so a read that is not sure is waited past:
     /// until a turn settles it, or the feed is in.
     @Test(arguments: [true, false]) func aReadUntilWholeIsNotAnsweredWithAnUnsureEnd(settled: Bool) async throws {
