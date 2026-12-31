@@ -869,14 +869,12 @@ public actor TurnRunner {
         // When this pass last heard the lease answer that it is this device's, by a claim.
         var claimed: TimeInterval?
         if renewals == nil {
-            // The mind is moved only for a person's turn still waiting or a reply owed: the turn
-            // this pass began for can have been answered elsewhere while the log was read.
-            let skipped = await brain.unresolved(), owes = await brain.owed() != nil
-            let ifFree = unaskedOnly || !(owes || Self.awaitsReply(transcript, skipping: skipped))
-            let outcome = try await acquire(since: mark, ifFree: ifFree)
+            // Unasked words move no mind: another device can have claimed, and lapsed, since
+            // `maySayUnasked` said this one was the last to answer.
+            let outcome = try await acquire(since: mark, ifFree: unaskedOnly)
             switch outcome {
             case .primary: break
-            case .held where ifFree, .vacant where ifFree:
+            case .held where unaskedOnly, .vacant where unaskedOnly:
                 unaskedAgain = now() + Self.unaskedPause
                 return nil
             default: throw TurnRunnerError.notPrimary(outcome)

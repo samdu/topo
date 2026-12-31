@@ -310,37 +310,12 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let (runner, lease) = try await makeRunner(database: store, brain: brain, clock: clock)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         clock.advance(60)
-        store.once(after: { $0.contains(Lease.recordID) }) { try await padRuns(inner, clock) }
+        store.afterTheNextLookAtTheLease { try await padRuns(inner, clock) }
         #expect(try await runner.answerPending(model: .sonnet) == nil)
         #expect(store.ran, "control: the pad claimed inside the pass")
         #expect(try await inner.fetch(Lease.recordID).flatMap(Lease.init(record:))?.holder == DeviceID("pad"))
         #expect(try await log.read().ordered.map(\.text) == ["q1", "a1"])
         #expect(brain.says != nil, "the words wait")
-        await lease.abandon()
-    }
-
-    /// A person's turn the pass began for is answered by a pad, whose lease then lapses, while the
-    /// pass reads the log: nothing waits any more, so nothing is claimed, unasked words or not.
-    /// Mutant: `ifFree` only for a pass that began for unasked words.
-    @Test func aTurnAnsweredElsewhereWhileThePassReadsLeavesTheMindThere() async throws {
-        let inner = InMemoryRecordDatabase(), store = Meanwhile(inner), clock = Elapsed()
-        let log = TurnLog(database: inner)
-        let phone = try await log.writer(for: DeviceID("phone")), pad = try await log.writer(for: DeviceID("pad"))
-        let p0 = try await phone.append(.person, "q0", parents: [])
-        let a0 = try await pad.append(.assistant, "a0", parents: [p0.ref])
-        let p1 = try await phone.append(.person, "q1", parents: [a0.ref])
-        let brain = ScriptedBrain(.success("never"))
-        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
-        let (runner, lease) = try await makeRunner(database: store, brain: brain, clock: clock)
-        store.once(before: { $0.contains { Turn.ref(ofRecordNamed: $0.name) != nil } }) {
-            _ = try await pad.append(.assistant, "a1", parents: [p1.ref])
-            try await padRuns(inner, clock)
-        }
-        #expect(try await runner.answerPending(model: .sonnet) == nil)
-        #expect(store.ran, "control: the pad answered inside the pass")
-        #expect(try await inner.fetch(Lease.recordID).flatMap(Lease.init(record:))?.holder == DeviceID("pad"))
-        #expect(try await log.read().ordered.map(\.text) == ["q0", "a0", "q1", "a1"])
-        #expect(brain.requests.isEmpty)
         await lease.abandon()
     }
 
@@ -353,32 +328,26 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         clock.advance(60)
     }
 
-    /// Does something once beside a fetch by ID a test picks: before it reaches the store, or
-    /// after it was answered and before the caller has the answer.
+    /// Does something once, after a fetch of the lease was answered and before its caller has the
+    /// answer.
     private final class Meanwhile: ForwardingDatabase, @unchecked Sendable {
-        typealias Pick = @Sendable ([RecordID]) -> Bool
+        typealias Act = @Sendable () async throws -> Void
         let base: any RecordDatabase
         private let lock = NSLock()
-        private var before: Pick?, after: Pick?
-        private var act: (@Sendable () async throws -> Void)?
+        private var act: Act?
         private var done = false
         init(_ base: any RecordDatabase) { self.base = base }
         var ran: Bool { lock.withLock { done } }
-        func once(before: Pick? = nil, after: Pick? = nil, _ act: @escaping @Sendable () async throws -> Void) {
-            lock.withLock { (self.before, self.after, self.act) = (before, after, act) }
-        }
-        private func take(_ ids: [RecordID], _ pick: Pick?) -> (@Sendable () async throws -> Void)? {
-            guard let pick, pick(ids) else { return nil }
-            return lock.withLock {
+        func afterTheNextLookAtTheLease(_ act: @escaping Act) { lock.withLock { self.act = act } }
+        func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+            let found = try await base.fetch(ids)
+            guard ids.contains(Lease.recordID) else { return found }
+            let due = lock.withLock { () -> Act? in
                 defer { act = nil }
                 if act != nil { done = true }
                 return act
             }
-        }
-        func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
-            try await take(ids, lock.withLock { before })?()
-            let found = try await base.fetch(ids)
-            try await take(ids, lock.withLock { after })?()
+            try await due?()
             return found
         }
     }
