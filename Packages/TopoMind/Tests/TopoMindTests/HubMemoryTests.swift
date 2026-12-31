@@ -58,7 +58,7 @@ final class HubMemoryTests: XCTestCase {
         try write("<p>", "things/a/index.html", in: vault)
         let page = vault.appending(path: "things/a/index.html").path
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: page)
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
         let away = try await HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive).things()
         XCTAssertEqual(away.first?.trouble, "some of its files are not on this device yet")
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive, warm: { folder in
@@ -80,7 +80,7 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(getiopolicy_np(type, IOPOL_SCOPE_PROCESS), IOPOL_MATERIALIZE_DATALESS_FILES_ON)
         let (mac, drive) = (folder(), folder())
         try write("<p>", "things/a/index.html", in: vault(in: drive))
-        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"))
         let seen = try await HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive).things()
         XCTAssertEqual(seen.map(\.slug), ["a"])
         XCTAssertEqual(getiopolicy_np(type, IOPOL_SCOPE_PROCESS), IOPOL_MATERIALIZE_DATALESS_FILES_ON)
