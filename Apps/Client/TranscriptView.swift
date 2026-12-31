@@ -96,9 +96,9 @@ struct TranscriptView: View {
         var settle: (() -> Void)?
         var settling: Task<Void, Never>?
         private var asked = false
-        /// Until when an animated scroll is taken for the transcript's own, to its end. One that moves
-        /// nothing never says it stopped.
-        var toEnd = Date.distantPast
+        /// When the transcript last asked for an animated scroll to its end, which one that stops within a
+        /// second of it is taken for.
+        var askedToEnd = Date.distantPast
 
         /// After the pass that is measuring them, which one of the calls in it stands for.
         func measured() {
@@ -126,7 +126,7 @@ struct TranscriptView: View {
                         DispatchQueue.main.async { if made.settle == nil { made.look() } }
                     }
                 } else if [.tracking, .interacting, .decelerating].contains(made.phase) {
-                    (made.settle, made.toEnd) = (nil, .distantPast)
+                    (made.settle, made.askedToEnd) = (nil, .distantPast)
                     made.look()
                 }
                 made.measured()
@@ -134,8 +134,8 @@ struct TranscriptView: View {
             .onScrollPhaseChange { was, now in
                 made.phase = now
                 guard now == .idle else { return }
-                let toEnd = was == .animating && made.toEnd > .now
-                made.toEnd = .distantPast
+                let toEnd = was == .animating && Date.now.timeIntervalSince(made.askedToEnd) < 1
+                made.askedToEnd = .distantPast
                 if toEnd {
                     // It can stop short, by the heights guessed for rows not made.
                     if made.seen.below >= ReaderPlace.near { DispatchQueue.main.async { put(proxy) } }
@@ -192,7 +192,7 @@ struct TranscriptView: View {
                 }
                 made.pending = nil
                 #if os(iOS)
-                made.toEnd = .distantPast
+                made.askedToEnd = .distantPast
                 #endif
                 withAnimation { proxy.scrollTo(cue.place, anchor: nil) }
             }
@@ -366,8 +366,15 @@ struct TranscriptView: View {
         guard made.phase != .tracking, made.phase != .interacting else { return }
         switch made.place {
         case .end:
-            // One of its own on the way there is left to finish.
-            guard made.phase != .animating || made.toEnd < .now else { return }
+            // One of its own on the way there is left to finish: another over it leaves the scroll
+            // view in the middle of an animation that never ends. One asked for in this pass has not
+            // said it has begun, and one that moves nothing never will, so it is given the time to.
+            let asked = Date.now.timeIntervalSince(made.askedToEnd)
+            if made.phase == .animating, asked < 1 { return }
+            if made.phase == .idle, asked < 0.1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { made.settle?() }
+                return
+            }
             scroll(proxy, animated: false)
         case .row(let id, let down):
             guard let frame = made.frames[id] else {
@@ -405,7 +412,9 @@ struct TranscriptView: View {
         made.place = .end
         // To this end: one put in place in a pass before a turn landed knows only the turns before it.
         if made.settle != nil { made.settle = { put(proxy) } }
-        made.toEnd = animated ? .now + 1 : .distantPast
+        // While a layout is settling the end moves with it, and an animation is aimed at where it was.
+        let animated = animated && made.settle == nil
+        made.askedToEnd = animated ? .now : .distantPast
         #endif
         if animated {
             withAnimation { proxy.scrollTo(end, anchor: .bottom) }
