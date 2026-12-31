@@ -624,11 +624,12 @@ public actor TurnRunner {
 
     /// The lease's `acquire()`, with what it found of another holder kept for `hear`. With
     /// `since`, a mark of the lease's `abandons`: nothing is claimed once the lease has been
-    /// abandoned since (`PrimaryLease.acquire(since:)`).
-    private func acquire(since mark: Int? = nil) async throws -> LeaseOutcome {
+    /// abandoned since (`PrimaryLease.acquire(since:)`); with `ifFree`, nothing that would move
+    /// the mind here from the device that ran it last.
+    private func acquire(since mark: Int? = nil, ifFree: Bool = false) async throws -> LeaseOutcome {
         let outcome: LeaseOutcome
         do {
-            outcome = try await lease.acquire(since: mark)
+            outcome = try await lease.acquire(since: mark, ifFree: ifFree)
         } catch {
             if !(error is CancellationError) { away = true }
             throw error
@@ -812,13 +813,18 @@ public actor TurnRunner {
             await brain.landed(there, nonce: owed.nonce)
         }
         var through: TurnRef?
+        // True when the pass runs for words the brain said unasked and nothing else.
+        var unaskedOnly = false
         waiting: while true {
             guard seen.isComplete else { return nil }
             // An owed reply is written whatever the head is: another device may have answered past
             // the turn it belongs to, and nothing else would ever write it.
             let unresolved = await brain.unresolved(), owes = await brain.owed() != nil
             if Self.awaitsReply(seen, skipping: unresolved) || owes { break }
-            if await brain.unasked() != nil, Self.hasRoomForUnasked(seen), await maySayUnasked() { break }
+            if await brain.unasked() != nil, Self.hasRoomForUnasked(seen), await maySayUnasked() {
+                unaskedOnly = true
+                break
+            }
             guard let coming else { return nil }
             switch await coming() {
             case .saved(let ref):
@@ -850,20 +856,31 @@ public actor TurnRunner {
             case .held, .out: break
             }
         }
-        return try await answering(seen, through: through, since: mark, renewals: acquired ? nil : renewals, choosing: choosing)
+        return try await answering(seen, through: through, unaskedOnly: unaskedOnly, since: mark, renewals: acquired ? nil : renewals,
+                                   choosing: choosing)
     }
 
     /// The rest of a pass, from the probe beside the renewal it was handed (nil when the lease is
     /// asked for the long way).
-    private func answering(_ seen: Transcript, through: TurnRef?, since mark: Int, renewals: Renewals?,
+    private func answering(_ seen: Transcript, through: TurnRef?, unaskedOnly: Bool, since mark: Int, renewals: Renewals?,
                            choosing: @Sendable (ClaudeModel?) async -> ClaudeModel) async throws -> Turn? {
         var (transcript, fetched, asked) = try await probe(seen, through: through)
         guard transcript.isComplete else { return nil }
         // When this pass last heard the lease answer that it is this device's, by a claim.
         var claimed: TimeInterval?
         if renewals == nil {
-            let outcome = try await acquire(since: mark)
-            guard case .primary = outcome else { throw TurnRunnerError.notPrimary(outcome) }
+            // The mind is moved only for a person's turn still waiting or a reply owed: the turn
+            // this pass began for can have been answered elsewhere while the log was read.
+            let skipped = await brain.unresolved(), owes = await brain.owed() != nil
+            let ifFree = unaskedOnly || !(owes || Self.awaitsReply(transcript, skipping: skipped))
+            let outcome = try await acquire(since: mark, ifFree: ifFree)
+            switch outcome {
+            case .primary: break
+            case .held where ifFree, .vacant where ifFree:
+                unaskedAgain = now() + Self.unaskedPause
+                return nil
+            default: throw TurnRunnerError.notPrimary(outcome)
+            }
             claimed = now()
             // A reply another device wrote while the lease was asked for is found by a marker
             // fetched after the claim: the one fetched with the log is from before it.
