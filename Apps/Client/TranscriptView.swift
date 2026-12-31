@@ -12,6 +12,7 @@ import TopoCore
 struct ProbeSettled: ViewModifier {
     @State private var at: AnyHashable?
     @ViewBuilder func body(content: Content) -> some View {
+        #if os(iOS)
         switch PlaceProbe.variant {
         case 1: content.defaultScrollAnchor(.bottom, for: .sizeChanges)
         case 2: content.scrollPosition(id: $at, anchor: .top)
@@ -19,6 +20,9 @@ struct ProbeSettled: ViewModifier {
         case 4: content.scrollPosition(id: $at, anchor: .center)
         default: content
         }
+        #else
+        content
+        #endif
     }
 }
 
@@ -630,7 +634,9 @@ struct RowDrawing {
                     askAgain: askAgain(turn), between: between(turn)).equatable()
                 .onAppear { made.turns.insert(turn.ref) }
                 .onDisappear { made.turns.remove(turn.ref); PlaceProbe.frames[turn.ref] = nil }
+                #if os(iOS)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { PlaceProbe.frames[turn.ref] = $0 }
+                #endif
         case .work(let nonce):
             workRow(nonce)
         }
