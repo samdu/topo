@@ -24,6 +24,10 @@
 #              part fails); and `topo_ui:mic`, that class alone behind
 #              everything `topo_ui` has. One is all but the class and the other the class, so
 #              no test is in neither.
+#   launch     the app opened once on a simulator, to the chat, with the main thread's stack a
+#              phone's: LAUNCH_CLASS alone, run as topo_ui:quiet is. No path selects it and the
+#              PR check asks for no such status, since `topo_ui` runs the class; it is what a
+#              prototype build has in place of the UI tests (docs/process.md, *A prototype build*).
 #   others     the scripts' own tests, the committed manifest, the Swift packages, Womble, the
 #              watch's suite, and the builds no suite hosts: the watch and TV for their own
 #              simulators, a Release build for iOS devices, and the hub.
@@ -94,10 +98,12 @@ REAL_EAR_TEST="TopoUITests/MicrophonePressTests/testParakeetHearsTheFixtureThrou
 # the real Parakeet Ultra hearing the cuts it drops a head on (#982).
 REAL_TURN_TEST="TopoTests/SmartTurnRealTests"
 REAL_HEAD_TEST="TopoTests/HeadRepairRealTests"
-SUITES=(topo_unit topo_ui others scripts)
+SUITES=(topo_unit topo_ui others scripts launch)
 # The class the audio lane exists for, and the order everything asked for runs in: the parts of
 # `topo_ui` are suites by their own names.
 MIC_CLASS="TopoUITests/MicrophonePressTests"
+# The class `launch` is: one launch, signed in, waited on until the chat answers.
+LAUNCH_CLASS="TopoUITests/QuietLaneTests"
 # What a lent Mac's person prepares for that class (mic_prepared): the loopback device the audio
 # lane pins, and the tmux session holding the microphone grant that scripts/validate-and-push.sh
 # starts the part in there. The grant is AVCaptureDevice's authorization status for audio, which
@@ -105,7 +111,7 @@ MIC_CLASS="TopoUITests/MicrophonePressTests"
 MIC_DEVICE="BlackHole 2ch"
 MIC_SESSION="topo-mic"
 MIC_GRANT_JS='ObjC.import("Foundation"); $.NSBundle.bundleWithPath("/System/Library/Frameworks/AVFoundation.framework").load; ObjC.unwrap($.NSClassFromString("AVCaptureDevice").authorizationStatusForMediaType("soun"))'
-ORDER=(topo_unit topo_ui:quiet topo_ui topo_ui:mic others scripts)
+ORDER=(launch topo_unit topo_ui:quiet topo_ui topo_ui:mic others scripts)
 # What --check asks of the disk for each suite, as Finder counts it: a runtime's simulators, a
 # DerivedData, the package state and the pinned downloads are most of a suite's peak. Measured
 # from buddybox's free space (node_exporter's `node_filesystem_avail_bytes`, purgeable space left
@@ -333,7 +339,7 @@ if [ "$check" = yes ]; then
   # locked, and the app asks that of files in the simulator's home, under TopoTests and under
   # the UI tests alike.
   case " ${asked[*]} " in
-    *" topo_unit "* | *" topo_ui:quiet "* | *" topo_ui:mic "*)
+    *" topo_unit "* | *" topo_ui:quiet "* | *" topo_ui:mic "* | *" launch "*)
       # The session of the user the suite runs as, by name: open when it is the one on the
       # screen and not locked. Another user's, or the login window's, is not this one's.
       sessions="$(ioreg -n Root -d1 2>/dev/null | tr '}' '\n' || true)"
@@ -345,7 +351,7 @@ if [ "$check" = yes ]; then
         *) open=no ;;
       esac
       if [ "$open" = no ]; then
-        case "$vault" in *"FileVault is On"*) err "this Mac's disk is encrypted and the session of $(id -un) is locked, or is not the one on the screen: no file can be given complete protection until it is unlocked, and topo_unit and topo_ui's parts ask for that."; lacks=1 ;; esac
+        case "$vault" in *"FileVault is On"*) err "this Mac's disk is encrypted and the session of $(id -un) is locked, or is not the one on the screen: no file can be given complete protection until it is unlocked, and topo_unit, topo_ui's parts and launch ask for that."; lacks=1 ;; esac
       fi
       ;;
   esac
@@ -752,8 +758,8 @@ quiet_launches() {
 # `Models/parakeet-tdt-0.6b-v2`; FluidAudio's own `FluidAudio/Models` where the spotter lives, and
 # `Models/parakeet-ctc-110m-coreml`, where a set made before its home sits until `rehome` moves it;
 # the voice's store, `Voice/phonon-40m-en`, and the `Voice/phonon-40m-en.partial` its copy is made
-# in). The rest of `Models/` is the guest's (its rootfs, bash, Claude Code), which the
-# quiet part fetches. Each file found is named; no folder, or folders with no file in them,
+# in). The rest of `Models/` is the guest's: its rootfs and bash, which the
+# quiet part fetches, and Claude Code (`place_claude`). Each file found is named; no folder, or folders with no file in them,
 # is nothing fetched. A container, a folder on the way to a home or a folder in one that cannot
 # be read is a failure, named, since nothing was proved there. The device's own download
 # staging is listed after, and judges nothing.
@@ -811,19 +817,60 @@ simulator_mic_prompted() {
   err "macOS asked on this Mac's screen whether the Simulator (com.apple.CoreSimulator.SimulatorTrampoline) may use the microphone, and the press tests waited on the answer: this Mac's person allows it, once (docs/simulator.md, *A lent Mac's microphone*)."
 }
 
-# suite_topo_ui <whole|quiet|mic>
+# The guest's Claude Code in the app's data container on a UI simulator, as `ModelStore` keeps it:
+# the file, and beside it the ledger that names its digest, without which the app downloads it again.
+CLAUDE_HOME="Library/Application Support/Models/claude-code"
+# place_claude <udid> — installs the built app and puts this Mac's kept copy of Claude Code there
+# (`fetch-pinned.sh`, which holds it to the manifest's size and digest), a clone where the volume
+# can, so no UI test waits on a download of a third of a gigabyte that a new simulator would
+# otherwise make beside them. The guest's small downloads (its rootfs and bash) are the app's own.
+# The placed file's inode is left in $claude_inode.
+claude_inode=""
+place_claude() {
+  local settings app claude container sha
+  settings="$(xcodebuild -showBuildSettings -json -project Topo.xcodeproj -scheme Topo "${PACKAGES[@]}" \
+    -destination "platform=iOS Simulator,id=$1" 2>"$RESULTS/place-claude.err")" \
+    && app="$(jq -er '[.[] | select(.target == "Topo") | .buildSettings | "\(.TARGET_BUILD_DIR)/\(.FULL_PRODUCT_NAME)"][0]' <<<"$settings")" \
+    && [ -d "$app" ] \
+    || { cat "$RESULTS/place-claude.err" >&2; err "the built app was not found, so Claude Code could not be placed in it."; return 1; }
+  claude="$(scripts/fetch-pinned.sh claude-code "$cache/claude-code")" || return 1
+  sha="$(jq -er '.models[] | select(.id == "claude-code") | .files[] | select(.path == "claude") | .sha256' Apps/Topo/Resources/models.json)" \
+    || { err "the manifest names no digest for claude-code's claude."; return 1; }
+  xcrun simctl install "$1" "$app" || { err "the built app could not be installed on $1."; return 1; }
+  container="$(xcrun simctl get_app_container "$1" zone.hexagon.topo data)" && [ -d "$container" ] \
+    || { err "the app's data container on $1 could not be read, so Claude Code could not be placed in it."; return 1; }
+  mkdir -p "$container/$CLAUDE_HOME" \
+    && cp -c "$claude" "$container/$CLAUDE_HOME/claude" \
+    && jq -n --arg sha "$sha" '{claude: $sha}' > "$container/$CLAUDE_HOME/.verified.json" \
+    && claude_inode="$(stat -f %i "$container/$CLAUDE_HOME/claude")" \
+    || { err "Claude Code could not be placed in the app's data container on $1."; return 1; }
+  echo "Claude Code placed from $claude"
+}
+# claude_kept <udid> — after the tests, the app still has the file that was placed, by its inode:
+# another there is one the app downloaded, or none at all, and the tests ran beside that download.
+claude_kept() {
+  local container now=""
+  container="$(xcrun simctl get_app_container "$1" zone.hexagon.topo data 2>/dev/null)" \
+    && now="$(stat -f %i "$container/$CLAUDE_HOME/claude" 2>/dev/null)"
+  [ -n "$now" ] && [ "$now" = "$claude_inode" ] \
+    || { err "the app did not keep the Claude Code placed for it (scripts/mac-suite.sh, place_claude), so the UI tests ran beside a download of it."; return 1; }
+  echo "The app kept the Claude Code placed for it."
+}
+
+# suite_topo_ui <whole|quiet|mic|launch>: `launch` is the quiet part with one class in it.
 suite_topo_ui() {
-  local part="$1" status=0 udid models="" lane_status name=Topo-ui
+  local part="$1" status=0 udid models="" lane_status name=Topo-ui quiet=no
   local label=""
   [ "$part" = whole ] || { name="Topo-ui-$part"; label=", $part"; }
+  case "$part" in quiet | launch) quiet=yes ;; esac
   ui_steps() {
     fresh_packages
     echo "Lane: $lane"
-    if [ "$part" = quiet ]; then
+    if [ "$quiet" = yes ]; then
       local loud
       loud="$(quiet_launches)" || { err "the UI tests name XCUIApplication outside TopoLaunch.swift, a route round TopoApplication, which holds the ear and the voice loading on the quiet part (TOPO_QUIET_LANE), or TopoLaunch.swift does not name that marker; the quiet part has no lane for the real ones. No test was run."; echo "$loud" >&2; return 1; }
     fi
-    if [ "$part" != quiet ]; then
+    if [ "$quiet" = no ]; then
       # BlackHole as this Mac's default input and output, and the fixture looping into it from
       # one long-lived feeder. It starts before the simulator boots, because a simulator's audio
       # binds to the coreaudiod it booted against and the lane restarts coreaudiod.
@@ -861,7 +908,7 @@ suite_topo_ui() {
 
     # Parakeet's models, fetched from the manifest's pinned revisions and verified file by
     # file. The full lane only.
-    if [ "$lane" = full ] && [ "$part" != quiet ]; then
+    if [ "$lane" = full ] && [ "$quiet" = no ]; then
       say "The ear's models for the microphone test"
       scripts/fetch-ear-models.sh "$cache/ear-models" || return 1
       models="$cache/ear-models"
@@ -877,7 +924,9 @@ suite_topo_ui() {
     # that has answered nothing, so the app's grants are cleared first and the flag tells the
     # test so.
     xcrun simctl bootstatus "$udid" -b >/dev/null || return 1
-    if [ "$part" != quiet ]; then
+    say "Claude Code for the guest, from this Mac's cache"
+    place_claude "$udid" || return 1
+    if [ "$quiet" = no ]; then
       say "Clear Topo's privacy grants on the simulator"
       xcrun simctl privacy "$udid" reset all zone.hexagon.topo || return 1
 
@@ -896,8 +945,9 @@ suite_topo_ui() {
     case "$part" in
       quiet) select+=("-skip-testing:$MIC_CLASS") ;;
       mic) select=("-only-testing:$MIC_CLASS") ;;
+      launch) select=("-only-testing:$LAUNCH_CLASS") ;;
     esac
-    if [ "$lane" = fast ] && [ "$part" != quiet ]; then
+    if [ "$lane" = fast ] && [ "$quiet" = no ]; then
       select+=("-skip-testing:$REAL_EAR_TEST")
       echo "Fast lane: $REAL_EAR_TEST is deselected."
     fi
@@ -907,7 +957,7 @@ suite_topo_ui() {
     # The quiet part declares neither: nothing in it holds the microphone or counts a prompt.
     # It declares itself, and every launch holds the ear and the voice loading (`TopoApplication`).
     local runner=(TEST_RUNNER_TOPO_QUIET_LANE=1)
-    [ "$part" = quiet ] || runner=(TEST_RUNNER_TOPO_UITEST_AUDIO_INPUT=1 TEST_RUNNER_TOPO_UITEST_PRIVACY_RESET=1)
+    [ "$quiet" = yes ] || runner=(TEST_RUNNER_TOPO_UITEST_AUDIO_INPUT=1 TEST_RUNNER_TOPO_UITEST_PRIVACY_RESET=1)
     [ -z "$models" ] || runner+=("TEST_RUNNER_TOPO_UITEST_EAR_MODELS=$models")
     local tests_began
     tests_began="$(date '+%Y-%m-%d %H:%M:%S')"
@@ -917,8 +967,10 @@ suite_topo_ui() {
       "${NO_DIAGNOSE[@]}" \
       "${select[@]}" \
       -resultBundlePath "$RESULTS/$name.xcresult" || ui_status=1
-    [ "$part" = quiet ] || [ "$ui_status" = 0 ] || simulator_mic_prompted "$tests_began" || true
-    if [ "$part" = quiet ]; then
+    [ "$quiet" = yes ] || [ "$ui_status" = 0 ] || simulator_mic_prompted "$tests_began" || true
+    say "The guest's Claude Code is the one placed"
+    claude_kept "$udid" || ui_status=1
+    if [ "$quiet" = yes ]; then
       say "No ear or voice model fetched (the app's data container)"
       quiet_models "$udid" || ui_status=1
       return "$ui_status"
@@ -944,8 +996,9 @@ suite_topo_ui() {
   case "$part" in
     quiet) scripts/ci-require-tests.sh absent "$RESULTS/$name.xcresult" "$MIC_CLASS" || status=1 ;;
     mic) scripts/ci-require-tests.sh named "$RESULTS/$name.xcresult" "$MIC_CLASS" || status=1 ;;
+    launch) scripts/ci-require-tests.sh named "$RESULTS/$name.xcresult" "$LAUNCH_CLASS" || status=1 ;;
   esac
-  if [ "$lane" = full ] && [ "$part" != quiet ]; then
+  if [ "$lane" = full ] && [ "$quiet" = no ]; then
     scripts/ci-require-tests.sh named "$RESULTS/$name.xcresult" "$REAL_EAR_TEST" || status=1
   fi
   return "$status"
@@ -1145,6 +1198,7 @@ for suite in "${ORDER[@]}"; do
   started=$SECONDS
   case "$suite" in
     topo_ui) call=(suite_topo_ui whole) ;;
+    launch) call=(suite_topo_ui launch) ;;
     topo_ui:*) call=(suite_topo_ui "${suite#topo_ui:}") ;;
     *) call=("suite_$suite") ;;
   esac

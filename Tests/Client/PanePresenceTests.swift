@@ -84,8 +84,8 @@ final class PanePresenceTests: XCTestCase {
     }
 
     /// The rise is a parameter of the mapping, so the look's value reaches what is drawn: one
-    /// geometry, two rises, two answers. That the chat hands it `look.composer.presenceRise` is
-    /// by reading `ChatView.panePresence`, not by this test.
+    /// geometry, two rises, two answers. That the chat hands `PaneEdges`
+    /// `look.composer.presenceRise` is by reading `ChatView`, not by this test.
     func testTheRiseChangesTheValueAtOneGeometry() {
         let geometry = paneTop + 24
         XCTAssertEqual(PanePresence.of(contentBottom: geometry, paneTop: paneTop,
@@ -158,5 +158,16 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(jump(580, screens: 5), "2420 points above it, under five screens")
         XCTAssertFalse(JumpToLatest.shown(content: .nan, seenBottom: 580, seen: 580, screens: 1))
         XCTAssertFalse(JumpToLatest.shown(content: 3000, seenBottom: .infinity, seen: 580, screens: 1))
+    }
+
+    /// Room taken under the turns leaves a reader at the end there; a scroll away does not, and
+    /// room taken under one further up does not bring them to it.
+    func testOnlyAScrollTakesTheReaderFromTheEnd() {
+        let end = ReaderAtEnd(below: 0, offset: 900)
+        XCTAssertTrue(ReaderAtEnd(below: 45, offset: 900).holds(after: end, held: true), "a control came")
+        XCTAssertTrue(ReaderAtEnd(below: 30, offset: 870).holds(after: end, held: true), "still near it")
+        XCTAssertFalse(ReaderAtEnd(below: 45, offset: 855).holds(after: end, held: true), "a scroll up")
+        XCTAssertFalse(ReaderAtEnd(below: 345, offset: 600).holds(after: .init(below: 300, offset: 600), held: false), "a control came further up")
+        XCTAssertTrue(ReaderAtEnd(below: 10, offset: 890).holds(after: .init(below: 300, offset: 600), held: false), "scrolled back")
     }
 }
