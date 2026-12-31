@@ -2,5 +2,15 @@
   "text": "[Said aloud]\n\nwhere are my keys?",
   "words": "where are my keys?",
   "typedText": "\\[Said aloud]\n\nnot said",
-  "typedWords": "[Said aloud]\n\nnot said"
+  "typedWords": "[Said aloud]\n\nnot said",
+  "openText": "[Open: things/packing, Packing, for Rome]\n\nlook at this",
+  "openSpokenText": "[Said aloud]\n\n[Open: things/packing, Packing, for Rome]\n\nlook at this",
+  "openWords": "look at this",
+  "openMarkText": "[Open: things/packing, \u0301Packing]\n\n\u0301look",
+  "openMarkTitle": "\u0301Packing",
+  "openMarkWords": "\u0301look",
+  "notOpenLine": "[Open: things/a, b\u2028c]\n\nhello",
+  "notOpenTab": "[Open: things/a, b\u000bc]\n\nhello",
+  "notOpenControl": "[Open: things/a, b\u0085c]\n\nhello",
+  "notOpenBracket": "[Open: things/a, b]c]\n\nhello"
 }

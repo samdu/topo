@@ -16,6 +16,9 @@ import Foundation
 /// cannot say who wrote it, so a person's turn written before the escape, or by a build that
 /// predates it, whose text is backslashes then the form is read as this writer's: with none it
 /// reads as spoken, and with one or more it reads with one backslash fewer.
+///
+/// Under the mark, or first where there is none, a turn may carry the Thing the person had open
+/// (`OpenThing`), which is written and read here with it.
 public enum SpokenMark {
     /// Readable as it stands, to a person on a build that predates the mark and to a mind given
     /// the log's text as it is.
@@ -27,14 +30,15 @@ public enum SpokenMark {
     private static let form = marker + "\n\n"
 
     /// The text a spoken turn is written to the log with.
-    public static func marked(_ words: String) -> String {
-        form + words
+    public static func marked(_ words: String, open thing: OpenThing? = nil) -> String {
+        form + OpenThing.write(words, thing)
     }
 
     /// The text a typed turn is written to the log with: the words, with one `escape` ahead of
     /// them when they begin, after any escapes, with the mark's form.
-    public static func typed(_ words: String) -> String {
-        reachesForm(words) ? escape + words : words
+    public static func typed(_ words: String, open thing: OpenThing? = nil) -> String {
+        let text = OpenThing.write(words, thing)
+        return reachesForm(text) ? escape + text : text
     }
 
     /// Whether `text` is a spoken turn's.
@@ -42,12 +46,17 @@ public enum SpokenMark {
         text.hasPrefix(form)
     }
 
-    /// The person's words in `text`: the text without the mark, a typed turn's without the one
-    /// escape `typed` put ahead of it, or the text itself.
-    public static func words(in text: String) -> String {
-        if isSpoken(text) { return String(text.dropFirst(form.count)) }
-        if text.hasPrefix(escape), reachesForm(text) { return String(text.dropFirst(escape.count)) }
-        return text
+    /// The person's words in `text`: the text without the mark and the open Thing, a typed turn's
+    /// without the one escape `typed` put ahead of it, or the text itself.
+    public static func words(in text: String) -> String { read(text).words }
+
+    /// The Thing the person had open as they said it.
+    public static func open(in text: String) -> OpenThing? { read(text).thing }
+
+    private static func read(_ text: String) -> (thing: OpenThing?, words: String) {
+        if isSpoken(text) { return OpenThing.read(String(text.dropFirst(form.count))) }
+        if text.hasPrefix(escape), reachesForm(text) { return (nil, String(text.dropFirst(escape.count))) }
+        return OpenThing.read(text)
     }
 
     private static func reachesForm(_ text: String) -> Bool {

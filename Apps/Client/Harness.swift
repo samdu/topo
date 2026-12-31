@@ -393,14 +393,18 @@ final class Harness {
         /// Marked spoken (`markSpoken`) while on the line, set straight after the words are put on
         /// it and before anything sends; absent in an outbox written before the mark existed.
         var spoken: Bool?
+        /// The Thing open as it was said; absent for none.
+        var open: OpenThing?
 
         /// The words as they go to the log and to the guest ahead of their turn: the text, with
         /// the spoken mark ahead of it when it was said and its reply will be read aloud
         /// (`SpokenMark`), which is how every device that answers it knows. The row, the line's
         /// readers and the outbox keep the text alone. A typed turn's text that begins with the
         /// mark's form goes escaped (`SpokenMark.typed`).
-        var logged: String { spoken == true ? SpokenMark.marked(text) : SpokenMark.typed(text) }
+        var logged: String { spoken == true ? SpokenMark.marked(text, open: open) : SpokenMark.typed(text, open: open) }
     }
+    /// The Thing the person has open (`ThingsDesk`), which what they say in the chat is told with.
+    var openThing: @MainActor () -> OpenThing? = { nil }
     private static let outboxKey = "topo.harness.outbox"
     /// Where this device stood with the lease when it last asked (`TurnRunner.Standing`), kept
     /// across launches: a phone that was the one answering hears a turn the moment it is said,
@@ -861,7 +865,7 @@ final class Harness {
     @discardableResult
     func willSend(_ text: String) -> String {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let outgoing = Outgoing(text: text, nonce: UUID().uuidString)
+        let outgoing = Outgoing(text: text, nonce: UUID().uuidString, open: openThing())
         guard !text.isEmpty else { return outgoing.nonce }
         let first = pending.isEmpty && !busy
         pending.append(outgoing)

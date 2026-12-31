@@ -67,6 +67,42 @@ import Testing
         #expect(SpokenMark.words(in: SpokenMark.marked(words)) == words)
     }
 
+    /// The Thing a person had open goes with their words, typed or said, and comes off them again.
+    @Test func theOpenThingIsWrittenAsTheFixture() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/spoken-turn.json")
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: String])
+        let thing = try #require(OpenThing(slug: "packing", title: "Packing, for Rome")), words = try #require(json["openWords"])
+        #expect(SpokenMark.typed(words, open: thing) == json["openText"])
+        #expect(SpokenMark.marked(words, open: thing) == json["openSpokenText"])
+        let marks = try #require(OpenThing(slug: "packing", title: json["openMarkTitle"] ?? "")), begins = try #require(json["openMarkWords"])
+        #expect(SpokenMark.typed(begins, open: marks) == json["openMarkText"])
+        #expect(SpokenMark.words(in: SpokenMark.typed(begins, open: marks)) == begins)
+        for name in ["notOpenLine", "notOpenTab", "notOpenControl", "notOpenBracket"] {
+            let words = try #require(json[name])
+            #expect(SpokenMark.typed(words) == words && SpokenMark.words(in: words) == words, "\(name)")
+        }
+    }
+
+    @Test func everyStringRoundTripsWithAThingOpen() throws {
+        let things = try ["One] \n\n[two", "\u{301}One", "\u{FE0F}", "One\u{2028}, two", "", "👩‍👩‍👧", "e" + String(repeating: "\u{301}", count: 1000)].map { try #require(OpenThing(slug: "a", title: $0)) }
+        let form = SpokenMark.typed("", open: OpenThing(slug: "b", title: "B")), said = SpokenMark.marker + "\n\n"
+        for words in ["look at this", "", form, form + "x", "\\" + form, "\\\\" + form + "x", said + form, said, "\\" + said, form + said,
+                      "[Open: things/]\n\n", "[Open: things/B, x]\n\ny", "\\x", "\u{301}x", "\u{200C}x", "[Open: things/a, b\u{2028}c]\n\nx", "[Open: things/a, \u{301}]\n\n\u{301}"] {
+            for open in things + [nil] {
+                let typed = SpokenMark.typed(words, open: open), marked = SpokenMark.marked(words, open: open)
+                #expect(!SpokenMark.isSpoken(typed), "\(words.debugDescription)")
+                #expect(SpokenMark.isSpoken(marked))
+                for text in [typed, marked] {
+                    #expect(SpokenMark.words(in: text) == words, "\(text.debugDescription)")
+                    #expect(SpokenMark.open(in: text) == open, "\(text.debugDescription)")
+                }
+            }
+        }
+        #expect(things.allSatisfy { $0.title.unicodeScalars.count <= 240 })
+        #expect(OpenThing(slug: "../x", title: "x") == nil)
+    }
+
     static func fixture() throws -> (text: String, words: String) {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Fixtures/spoken-turn.json")
