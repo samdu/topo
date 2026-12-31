@@ -48,7 +48,7 @@ struct ThingTool: Tool {
             guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
             guard let all = await agents(slug) else { return .failed("topo: the memory's folder cannot be read now\n") }
             guard arguments[0] == "resume" else {
-                return .ok(all.isEmpty ? "no agent's transcript is kept yet; one is within a few minutes of its agent ending\n" : all.map(Self.line).joined(separator: "\n") + "\n")
+                return .ok(all.isEmpty ? "no agent's transcript is kept yet; one is a few minutes after its agent ends, once the memory syncs\n" : all.map(Self.line).joined(separator: "\n") + "\n")
             }
             guard let agent = all.first(where: { $0.id == arguments[2] }) else {
                 return .failed("topo: \(slug) has no agent \(arguments[2]); `topo thing agents \(slug)` lists them\n")

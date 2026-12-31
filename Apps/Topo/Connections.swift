@@ -85,7 +85,8 @@ final class Connections {
     /// The `topo secret` requests in flight, which a clear of the 1Password token ends.
     let secrets: SecretRequests
     /// Clears the credentials the controls' requests name (`topo control secret`), the Things' keys
-    /// (`ThingKeys`) and the values the guest was answered (`AnsweredSecrets`), which go with the connections' tokens.
+    /// (`ThingKeys`) and the values the guest was answered (`AnsweredSecrets`), which go with the connections'
+    /// tokens, and the Things' agents in the guest's home, whose transcripts have those in them.
     private let clearControlSecrets: @Sendable () throws -> Void
     private var generation = 0
     private var task: Task<Void, Never>?
@@ -101,10 +102,14 @@ final class Connections {
          secrets: SecretRequests = SecretRequests(),
          clearControlSecrets: @escaping @Sendable () throws -> Void = {
              // Each is tried whatever the other answered.
-             let things = Result { try ThingKeys.clearHere() }, answered = Result { try AnsweredSecrets.shared.forget() }
+             // The transcripts first: nothing keeps one with the keys in it no longer known (`ThingAgents.keep`).
+             let agents = Result { try ThingAgents(home: GuestResident.homeDirectory, secrets: { nil }).forget() }
+             let things = Result { try ThingKeys.clearHere() }
+             let answered = Result { try AnsweredSecrets.shared.forget() }
              try ControlSecrets().clearAll()
              try things.get()
              try answered.get()
+             try agents.get()
          }) {
         self.store = store
         self.flow = flow
@@ -422,7 +427,7 @@ final class Connections {
             try clearControlSecrets()
             leftBehind.controlSecrets = nil
         } catch {
-            leftBehind.controlSecrets = "the controls' secrets or the Things' keys could not be removed from this phone's keychain: \(error)"
+            leftBehind.controlSecrets = "the controls' secrets, the Things' keys or what Topo read from 1Password could not be removed from this phone: \(error)"
         }
         sayUnforgotten()
     }
