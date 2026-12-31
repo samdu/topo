@@ -1,0 +1,22 @@
+{"type": "system", "subtype": "init", "model": "claude-sonnet-5-5", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "user", "message": {"role": "user", "content": "(an input)"}, "uuid": "echo-1", "isReplay": true, "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "task-1", "task_type": "local_agent"}], "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "assistant", "message": {"id": "msg-1", "model": "claude-sonnet-5-5", "role": "assistant", "content": [{"type": "text", "text": "started."}]}, "parent_tool_use_id": null, "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "started.", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "task-1", "task_type": "local_agent"}, {"task_id": "task-2", "task_type": "local_bash", "parent_task_id": "task-1"}], "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "task_notification", "task_id": "task-1", "status": "completed", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "task-2", "task_type": "local_bash", "parent_task_id": "task-1"}], "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "init", "model": "claude-sonnet-5-5", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "assistant", "message": {"id": "msg-2", "model": "claude-sonnet-5-5", "role": "assistant", "content": [{"type": "text", "text": "The agent is still waiting on its `sleep 8`, so there's no joke yet. I'll pass it on when the agent reports."}]}, "parent_tool_use_id": null, "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "The agent is still waiting on its `sleep 8`, so there's no joke yet. I'll pass it on when the agent reports.", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "task_notification", "task_id": "task-2", "status": "completed", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": [], "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "task-1", "task_type": "local_agent"}], "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "task_notification", "task_id": "task-1", "status": "completed", "handback": "send", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "background_tasks_changed", "tasks": [], "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "init", "model": "claude-sonnet-5-5", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "user", "message": {"role": "user", "content": "(an agent's message)"}, "uuid": "echo-2", "isReplay": true, "isSynthetic": true, "origin": {"kind": "peer"}, "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "assistant", "message": {"id": "msg-3", "model": "claude-sonnet-5-5", "role": "assistant", "content": [{"type": "text", "text": "The joke: \"I tried to take a nap, but my background process kept me up for eight whole seconds.\""}]}, "parent_tool_use_id": null, "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "The joke: \"I tried to take a nap, but my background process kept me up for eight whole seconds.\"", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "system", "subtype": "init", "model": "claude-sonnet-5-5", "session_id": "44444444-0000-4000-8000-000000000001"}
+{"type": "result", "subtype": "success", "is_error": false, "result": "", "session_id": "44444444-0000-4000-8000-000000000001"}

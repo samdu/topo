@@ -42,9 +42,12 @@ enum MindEvent: Sendable, Equatable {
     case result(Result)
     /// The answer to a control request, by its id.
     case controlResponse(id: String)
-    /// `system`/`background_tasks_changed`: how many agents Claude Code has at work in the background.
-    /// Commands are not counted, since one can be a server that never ends.
-    case backgroundAgents(Int)
+    /// `system`/`background_tasks_changed`: the agents Claude Code has at work in the background, by
+    /// their task's id, and those that started something else in the list (`parent_task_id`), which an
+    /// agent waiting on a command of its own is known by, since it is off the list itself meanwhile.
+    case background(agents: Set<String>, owners: Set<String> = [])
+    /// `system`/`task_notification` of a task that has handed a report over, or did not end well. An agent that only waits is `completed` too, with no `handback`.
+    case taskOver(String)
     /// Anything else, named by its type.
     case other(String)
     /// A line that is not an event.
@@ -83,7 +86,16 @@ enum MindStream {
         case ("system", "background_tasks_changed"):
             guard let tasks = object["tasks"] as? [Any] else { return [.other("system/background_tasks_changed")] }
             // A workflow is one task, whose agents are not listed.
-            return [.backgroundAgents(tasks.count { ["local_agent", "local_workflow"].contains(($0 as? [String: Any])?["task_type"] as? String) })]
+            let listed = tasks.compactMap { $0 as? [String: Any] }
+            return [.background(agents: Set(listed.filter { ["local_agent", "local_workflow"].contains($0["task_type"] as? String) }
+                                        .compactMap { $0["task_id"] as? String }),
+                                owners: Set(listed.compactMap { $0["parent_task_id"] as? String }))]
+        case ("system", "task_notification"):
+            guard let id = object["task_id"] as? String,
+                  object["handback"] is String || object["status"] as? String != "completed" else {
+                return [.other("system/task_notification")]
+            }
+            return [.taskOver(id)]
         case ("assistant", _):
             guard !subagents, let message = object["message"] as? [String: Any] else { return [.other(type)] }
             if object["error"] as? String == "authentication_failed" { return [.signedOut] }

@@ -42,10 +42,10 @@ import TopoTurn
     /// It is at work until each agent has ended and been reported on, and the grace after has passed.
     @Test func anAgentIsWaitedForAndItsReportToo() {
         var own = MindOwnTurns()
-        own.hear(.backgroundAgents(2), answering: true, at: start)
+        own.hear(.background(agents: ["a", "b"]), answering: true, at: start)
         own.hear(result(), answering: true, at: start)
         #expect(own.isWorking(at: start + .seconds(3600)))
-        hear([.backgroundAgents(1), .started(session: "S", model: "m"), .backgroundAgents(0), .text("One.", message: "m1"), result()], in: &own)
+        hear([.background(agents: ["b"]), .started(session: "S", model: "m"), .background(agents: []), .text("One.", message: "m1"), result()], in: &own)
         #expect(own.isWorking(at: start), "the second has its own report coming")
         #expect(!own.isWorking(at: start + MindOwnTurns.reportGrace))
         hear([.started(session: "S", model: "m")], in: &own)
@@ -61,7 +61,7 @@ import TopoTurn
     @Test func aReportDueAsAnInputIsTakenUpIsWaitedForAfterIt() {
         for (taken, due) in [(Duration.seconds(1), true), (.seconds(3), false)] {
             var own = MindOwnTurns()
-            hear([.backgroundAgents(1), .backgroundAgents(0)], in: &own)
+            hear([.background(agents: ["a"]), .background(agents: [])], in: &own)
             own.hear(.received(id: "i"), answering: false, at: start + taken)
             own.hear(.text("42", message: "m"), answering: true, at: start + .seconds(30))
             own.hear(result(), answering: true, at: start + .seconds(60))
@@ -98,8 +98,52 @@ import TopoTurn
     }
 
     @Test func onlyAgentsAndWorkflowsAreCountedAndNothingOfWhatTheyDoIsRead() {
-        let line = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_type":"local_bash"},{"task_type":"local_agent","description":"x"},{"task_type":"local_workflow"}]}"#
-        #expect(MindStream.events(in: line) == [.backgroundAgents(2)])
+        let line = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"c","task_type":"local_bash","parent_task_id":"o"},{"task_id":"a","task_type":"local_agent","description":"x"},{"task_id":"w","task_type":"local_workflow"}]}"#
+        #expect(MindStream.events(in: line) == [.background(agents: ["a", "w"], owners: ["o"])])
+    }
+
+    /// What `isWorking` says `after` each line of a recording but the last of each turn of its own,
+    /// and the words kept, echoes taken as `NativeBrain.hearOwn` takes them.
+    private func replay(_ recording: String, after: Duration = .seconds(3600)) throws -> (working: [Bool], said: [String]) {
+        let file = try #require(Bundle.module.url(forResource: "Fixtures/\(recording)", withExtension: "jsonl"))
+        var own = MindOwnTurns(), answering = false, working: [Bool] = []
+        for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n") {
+            for event in MindStream.events(in: String(line)) {
+                if case .received(let id) = event {
+                    guard id == "echo-1" else { continue }
+                    own.hear(event, answering: false, at: start)
+                    answering = true
+                    continue
+                }
+                own.hear(event, answering: answering, at: start)
+                if case .result = event { answering = false }
+            }
+            working.append(own.isWorking(at: start + after))
+        }
+        return (working, own.take().map(\.text))
+    }
+
+    /// An agent that waits on a command of its own is off Claude Code's list until the command ends
+    /// (recorded from 2.1.332, `--permission-mode auto`). It is at work all the while: ended there,
+    /// it never reports.
+    @Test func anAgentWaitingOnItsOwnCommandIsAtWork() throws {
+        let (working, said) = try replay("agent-waits-on-its-command")
+        // From the line that lists it (the third) to the one before its command's last, whose end
+        // takes both off the list for a moment that `reportGrace` covers.
+        #expect(working[2...11].allSatisfy { $0 }, "\(working)")
+        #expect(working.last == false)
+        #expect(said.count == 2 && said.last?.hasPrefix("The joke") == true)
+    }
+
+    /// One that has reported and left a command running is waited for a while, since it may have said
+    /// only that it is not done, and not for ever, since it may be a server (2.1.358).
+    @Test func anAgentThatLeftAServerRunningIsNotAtWork() throws {
+        let (working, said) = try replay("agent-leaves-a-server")
+        #expect(working[2...6].allSatisfy { $0 }, "\(working)")
+        #expect(working[7] == false && working.last == false, "\(working)")
+        #expect(said.count == 1)
+        let soon = try replay("agent-leaves-a-server", after: MindOwnTurns.ownerGrace - .seconds(1)).working
+        #expect(soon[2...15].allSatisfy { $0 } && soon.last == false, "\(soon)")
     }
 
     /// Its words are given once, so a save the disk refused is made again when it can be.

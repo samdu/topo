@@ -20,7 +20,22 @@ struct MindOwnTurns: Sendable {
     /// What it has said since this was last taken, oldest first.
     private(set) var said: [Said] = []
     private var speaking = false
-    private var agents = 0
+    /// How long an agent that has reported is waited for while a command of its own goes on. It may have
+    /// said only that it is not done, and be started again when the command ends, or have left a server
+    /// running, and nothing Claude Code says tells the two apart. Well short of the 30 minutes such a command
+    /// has by default, at which its agent is started again and may begin another and report: as long as
+    /// that, one wait would run into the next for as long as the process lives.
+    static let ownerGrace: Duration = .seconds(20 * 60)
+
+    /// The agents Claude Code lists, those with something of their own in the list, and when each that
+    /// has reported did.
+    private var listed: Set<String> = []
+    private var owners: Set<String> = []
+    private var over: [String: ContinuousClock.Instant] = [:]
+
+    private func agents(at now: ContinuousClock.Instant) -> Set<String> {
+        listed.union(owners.filter { owner in over[owner].map { now - $0 < Self.ownerGrace } ?? true })
+    }
     /// Whether a report may be coming, and when the wait for it last began. One that may be as the
     /// person's turn begins comes after that turn.
     private var reportDue = false
@@ -32,7 +47,7 @@ struct MindOwnTurns: Sendable {
 
     /// Whether ending the process now would end an agent, or lose what is about to be said of one.
     func isWorking(at now: ContinuousClock.Instant) -> Bool {
-        agents > 0 || speaking || (reportDue && isAwaited(at: now))
+        !agents(at: now).isEmpty || speaking || (reportDue && isAwaited(at: now))
     }
 
     private func isAwaited(at now: ContinuousClock.Instant) -> Bool {
@@ -42,9 +57,13 @@ struct MindOwnTurns: Sendable {
     /// `answering` is whether the line is of the person's turn, from its input's echo to its result.
     mutating func hear(_ event: MindEvent, answering: Bool, at now: ContinuousClock.Instant) {
         if !speaking, !inPersonsTurn, !isAwaited(at: now) { reportDue = false }
-        if case .backgroundAgents(let count) = event {
-            if count < agents { (reportDue, waitBegan) = (true, now) }
-            agents = count
+        if case .taskOver(let id) = event { over[id] = now }
+        if case .background(let listed, let owners) = event {
+            let before = agents(at: now)
+            (self.listed, self.owners) = (listed, owners)
+            // One listed again is at work again, and one with nothing left in the list needs no time kept.
+            over = over.filter { !listed.contains($0.key) && owners.contains($0.key) }
+            if !before.isSubset(of: agents(at: now)) { (reportDue, waitBegan) = (true, now) }
         }
         if answering {
             inPersonsTurn = true
