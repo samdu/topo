@@ -107,6 +107,14 @@ struct TranscriptView: View {
             DispatchQueue.main.async { self.asked = false; self.settle?() }
         }
 
+        /// Whether what is seen is where the reader is.
+        var isBack: Bool {
+            switch place {
+            case .end: abs(seen.below) < ReaderPlace.near
+            case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, seen: seen.size.height) == nil } ?? false
+            }
+        }
+
         func look() { place = .of(frames, seen: seen) ?? place }
         #endif
     }
@@ -182,7 +190,7 @@ struct TranscriptView: View {
             .onChange(of: cue?.serial) { _, _ in
                 guard let cue else { return }
                 #if os(iOS)
-                made.top.id = nil
+                (made.top.id, made.settle) = (nil, nil)
                 #endif
                 guard made.turns.contains(cue.reply) else {
                     made.pending = cue.place
@@ -356,8 +364,15 @@ struct TranscriptView: View {
         made.settle = { put(proxy) }
         made.settling?.cancel()
         made.settling = Task { [made] in
-            try? await Task.sleep(for: .milliseconds(600))
-            if !Task.isCancelled { made.settle = nil }
+            // The last pass can leave them elsewhere and say nothing more, so it is looked at before
+            // they are let go, and again after each time they are put back.
+            for wait in [600, 100, 100, 100, 200] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                if Task.isCancelled || made.settle == nil { return }
+                if made.isBack { break }
+                made.settle?()
+            }
+            made.settle = nil
         }
     }
 
