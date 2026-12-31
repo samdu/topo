@@ -10,6 +10,7 @@ final class PlaceProbeTests: XCTestCase {
     @MainActor @Observable final class Live {
         var size = CGSize(width: 500, height: 800)
         var inset: CGFloat = 100
+        var line: CGFloat { (size.height - 60 - inset) / 3 }
         @ObservationIgnored var geometry: [CGFloat] = []
         @ObservationIgnored var below: CGFloat = .infinity
         @ObservationIgnored weak var window: UIWindow?
@@ -63,7 +64,7 @@ final class PlaceProbeTests: XCTestCase {
 
     /// The turn over a line a third down the screen: what is being read.
     private func reading(_ live: Live) -> (Int64, CGRect)? {
-        let line = live.size.height / 3
+        let line = live.line
         return PlaceProbe.frames.filter { $0.value.minY <= line && $0.value.maxY > line }.min { $0.value.minY > $1.value.minY }.map { (($0.key.base as? TurnRef)?.sequence ?? -1, $0.value) }
     }
 
@@ -91,10 +92,10 @@ final class PlaceProbeTests: XCTestCase {
         let said = PlaceProbe.log.suffix(4).joined(separator: ","); PlaceProbe.log = []
         // Each frame the screen shows on the way: how many had another turn on the line, and the furthest the words on it were moved.
         let ticks = Ticks { [self] in
-            guard let b = before else { return (false, 0) }
-            let share = (live.size.height / 3 - b.1.minY) / b.1.height
+            guard up != nil, let b = before else { return (false, abs(live.below + 85)) }
+            let share = (live.line - b.1.minY) / b.1.height
             guard let f = PlaceProbe.frames.first(where: { ($0.key.base as? TurnRef)?.sequence == b.0 })?.value else { return (true, .infinity) }
-            return (reading(live)?.0 != b.0, abs(f.minY + share * f.height - live.size.height / 3))
+            return (reading(live)?.0 != b.0, abs(f.minY + share * f.height - live.line))
         }
         try await change(live)
         try await pause(700)
@@ -113,7 +114,7 @@ final class PlaceProbeTests: XCTestCase {
     }
 
     func testWhereTheReaderGoes() async throws {
-        for variant in [0, 3, 8, 5, 6] {
+        for variant in [5, 9, 10] {
             for up: CGFloat? in [nil, 800, 1400, 3000, 9000] {
                 try await run(variant, up: up, "one point wider") { $0.size.width = 501 }
                 try await run(variant, up: up, "500 to 320, one step") { $0.size.width = 320 }

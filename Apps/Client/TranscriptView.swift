@@ -17,8 +17,8 @@ struct ProbeSettled: ViewModifier {
         #if os(iOS)
         switch PlaceProbe.variant {
         case 2: content.scrollPosition(id: $at, anchor: .top).onChange(of: at) { PlaceProbe.log.append("at \($1?.sequence ?? -1)") }
-        case 8: content.scrollPosition(id: $any, anchor: .top).defaultScrollAnchor(.bottom, for: .sizeChanges)
-        case 3: content.scrollPosition(id: $any, anchor: .top).onChange(of: any) { PlaceProbe.log.append("any \(($1?.base as? TurnRef)?.sequence ?? -1)") }
+        case 8, 9: content.scrollPosition(id: $any, anchor: .top).defaultScrollAnchor(.bottom, for: .sizeChanges)
+        case 3, 10: content.scrollPosition(id: $any, anchor: .top).onChange(of: any) { PlaceProbe.log.append("any \(($1?.base as? TurnRef)?.sequence ?? -1)") }
         default: content
         }
         #else
@@ -112,8 +112,20 @@ struct TranscriptView: View {
         var frames: [AnyHashable: CGRect] = [:]
         var seen = ReaderPlace.Seen(size: .zero, below: 0)
         var phase = ScrollPhase.idle
+        /// Until when the reader is put back as the rows are measured, after a layout at another size.
+        var settles = Date.distantPast
+        /// Puts them back; one at a time.
+        var settle: (() -> Void)?
+        var asked = false
         /// The animated scroll under way is one of the transcript's own, to its end.
         var toEnd = false
+
+        /// After the pass that is measuring them, which one of the calls in it stands for.
+        func measured() {
+            guard !asked, settles > .now, settle != nil else { return }
+            asked = true
+            DispatchQueue.main.async { self.asked = false; self.settle?() }
+        }
 
         func look() { place = .of(frames, seen: seen) ?? place }
         #endif
@@ -130,8 +142,10 @@ struct TranscriptView: View {
                     PlaceProbe.log.append("size \(was.size) \(now.size)")
                     if made.place == .end || now.size.width != was.size.width { keep(proxy) }
                 } else if [.tracking, .interacting, .decelerating].contains(made.phase) {
+                    made.settles = .distantPast
                     made.look()
                 }
+                made.measured()
             }
             .onScrollPhaseChange { was, now in
                 made.phase = now
@@ -219,7 +233,7 @@ struct TranscriptView: View {
                         VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }.placed(row.id, in: made)
                     }
                 }
-                .scrollTargetLayout(isEnabled: [2, 3, 8].contains(PlaceProbe.variant))
+                .scrollTargetLayout(isEnabled: [2, 3, 8, 9, 10].contains(PlaceProbe.variant))
                 ForEach(queued.before) { queued($0, drawing) }
                 if let draft, draft.drawer == .row {
                     DraftRow(draft: draft).id(Self.draftID)
@@ -336,31 +350,25 @@ struct TranscriptView: View {
     #if os(iOS)
     /// Puts the reader back where they were, after the transcript is laid out at another size: once
     /// that pass has measured the rows, and again while making others moves theirs.
-    private func keep(_ proxy: ScrollViewProxy, passes: Int = 3) {
-        let variant = PlaceProbe.variant
-        guard variant >= 5, variant != 8 else { return }
-        if variant == 6 { put(proxy) }
-        DispatchQueue.main.async {
-            guard put(proxy), passes > 1 else { return }
-            keep(proxy, passes: passes - 1)
-        }
+    private func keep(_ proxy: ScrollViewProxy) {
+        guard [5, 9, 10].contains(PlaceProbe.variant) else { return }
+        made.settles = .now + 0.6
+        made.settle = { put(proxy) }
     }
 
-    /// Whether the reader had to be moved. A finger on the transcript has the say.
-    @discardableResult private func put(_ proxy: ScrollViewProxy) -> Bool {
-        guard made.phase != .tracking, made.phase != .interacting else { return false }
+    /// A finger on the transcript has the say.
+    private func put(_ proxy: ScrollViewProxy) {
+        guard made.phase != .tracking, made.phase != .interacting else { return }
         switch made.place {
         case .end:
             scroll(proxy, animated: false)
-            return false
         case .row(let id, let down):
             guard let frame = made.frames[id] else {
                 proxy.scrollTo(id, anchor: .top)
-                return true
+                return
             }
-            guard let anchor = ReaderPlace.anchor(down: down, frame: frame, seen: made.seen.size.height) else { return false }
+            guard let anchor = ReaderPlace.anchor(down: down, frame: frame, seen: made.seen.size.height) else { return }
             proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: anchor))
-            return true
         }
     }
     #endif
@@ -706,7 +714,7 @@ private extension View {
     /// Keeps where this row is on the screen while it is made.
     func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows) -> some View {
         #if os(iOS)
-        onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; PlaceProbe.frames[id] = $0 }
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; PlaceProbe.frames[id] = $0; made.measured() }
             .onDisappear { made.frames[id] = nil; PlaceProbe.frames[id] = nil }
         #else
         self
