@@ -204,6 +204,23 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// The keyboard as it rises: its room taken in an animation, with the draft's own scroll to the
+    /// end in the same pass. The end stays over it, and the device turned then still has the chat.
+    func testTheEndIsOverARisingKeyboardAndAfterATurnWithItUp() async throws {
+        func draft(typing: Bool) -> Draft { Draft(text: .constant(""), typing: .constant(typing), row: typing) }
+        for turned in [false, true] {
+            let pane = Pane()
+            pane.draft = draft(typing: false)
+            try await check(up: 0, turned ? "turned with the keyboard up" : "the keyboard rising", on: pane) { pane in
+                pane.draft = draft(typing: true)
+                withAnimation(.easeInOut(duration: 0.25)) { pane.inset = 400 }
+                guard turned else { return }
+                try await self.pause(1500)
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 600) }
+            }
+        }
+    }
+
     /// A reply growing at the end moves nobody who is reading further up.
     func testAReplyBeingWrittenMovesNobodyFurtherUp() async throws {
         for up in places.dropFirst() {
