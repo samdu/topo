@@ -600,10 +600,10 @@ enum WidgetAction: Equatable, Sendable {
 
     /// The tools whose every call asks for the phone to be unlocked before a widget runs it: each
     /// reads the person's private data or a secret, or hands one out, or changes what the mind
-    /// keeps or sends (a control's secret, the conversation's threads). A widget can be on the
+    /// keeps or sends (a control's secret, the conversation's threads, a Thing's place). A widget can be on the
     /// lock screen, where anyone holding the phone can tap it.
     static let unlockTools: Set<String> = ["secret", "contacts", "location", "calendar", "log", "perf", "screen",
-                                          "photos", "files", "github", "maps", "context", "control"]
+                                          "photos", "files", "github", "maps", "context", "control", "thing"]
     /// A lock's or a garage door's target by the short names `topo home` gives them (`HomeNames`):
     /// a lock's target is `lock`. A target named by id is resolved against HomeKit at `set` and at
     /// the tap (`HomeTool.unlockTargets`).

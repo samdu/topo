@@ -809,21 +809,6 @@ public actor VaultMirror {
         }
     }
 
-    /// Takes one folder of the vault away with all it holds, hidden files and pictures too; a sync
-    /// then takes its text from the store. False when a folder that is no link is not there.
-    public func remove(folder: VaultPath) async throws -> Bool {
-        try await Self.coordinated(url(of: folder), reading: false,
-                                   options: NSFileCoordinator.WritingOptions.forDeleting.rawValue, asking: asking) { url, cancellation in
-            guard let above = try self.openFolder(of: url, check: cancellation.check) else { return false }
-            defer { close(above) }
-            var status = stat()
-            guard fstatat(above, url.lastPathComponent, &status, AT_SYMLINK_NOFOLLOW) == 0, status.st_mode & S_IFMT == S_IFDIR else { return false }
-            try cancellation.check()
-            try FileManager.default.removeItem(at: url)
-            return true
-        }
-    }
-
     /// The agents whose transcripts a Thing's folder holds, newest first.
     public func agents(of slug: String) async throws -> [ThingAgent] {
         guard let folder = ThingAgent.folder(of: slug) else { return [] }
