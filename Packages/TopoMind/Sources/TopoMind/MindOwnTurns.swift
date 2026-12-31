@@ -13,7 +13,7 @@ struct MindOwnTurns: Sendable {
     }
 
     /// How long the process is given to begin a turn of its own once an agent has ended, and again
-    /// after each such turn, since another may follow. Claude Code begins one within milliseconds;
+    /// after each such turn, since another may follow. Claude Code begins one within a fifth of a second (2.1.358);
     /// of an agent that ended while a tool of the person's turn ran there is none.
     static let reportGrace: Duration = .seconds(2)
 

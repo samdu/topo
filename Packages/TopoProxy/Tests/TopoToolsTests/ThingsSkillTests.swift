@@ -2,12 +2,12 @@ import TopoTools
 import XCTest
 
 final class ThingsSkillTests: XCTestCase {
-    /// What an agent in the background reports after the turn is dropped by the hub's mind, so its
-    /// skill has it do the work itself. The phone's hands it on, and is told of the transcripts it keeps.
-    func testTheHubsMindDoesTheWorkItselfAndThePhonesHandsItOn() {
+    /// Both hand the work to an agent in the background. The phone's alone is told of the transcripts
+    /// it keeps and of what draws a Thing.
+    func testBothHandTheWorkOnAndOnlyThePhonesKeepsTranscripts() {
         let hub = ThingsSkill.hub(memory: "/home/of/memory"), phone = ThingsSkill.phone
-        XCTAssertTrue(hub.contains("do not hand it to an agent in the background"), hub)
-        for word in ["Agent tool", "SendMessage", "topo thing agents", "topo thing resume", "topo thing show", "/home/topo/"] {
+        for text in [hub, phone] { XCTAssertTrue(text.contains("Agent tool and in the background") && text.contains("SendMessage"), text) }
+        for word in ["topo thing agents", "topo thing resume", "topo thing show", "/home/topo/"] {
             XCTAssertFalse(hub.contains(word), word)
             XCTAssertTrue(phone.contains(word), word)
         }

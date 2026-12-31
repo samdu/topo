@@ -349,8 +349,8 @@ public actor NativeBrain: Brain {
         return OwedReply(parents: pending.parents, nonce: pending.nonce, text: text)
     }
 
-    /// Asked at every pass (`TurnRunner.answerPending`), which is what has the process's lines
-    /// between turns read. With a turn under way they are that turn's to read. A save of its words
+    /// Asked by a pass that has read the log whole and found nobody waiting (`TurnRunner.sayUnasked`),
+    /// which is what has the process's lines between turns read. With a turn under way they are that turn's to read. A save of its words
     /// that failed is tried again here.
     public func unasked() async -> UnaskedWords? {
         guard readLedger() else { return nil }
@@ -597,6 +597,17 @@ public actor NativeBrain: Brain {
     /// lines read so far.
     var isWorking: Bool {
         resident.map { !$0.stalled && !$0.process.hasExited && $0.own.isWorking(at: .now) } ?? false
+    }
+
+    /// Whether ending the process now would end a turn or an agent, or lose a report: `isWorking`
+    /// once the lines waiting have been read, since a report can begin, or an agent end, with no
+    /// pass to read of it.
+    func isAtWork() async -> Bool {
+        guard !busy else { return true }
+        await take()
+        await hearBetweenTurns()
+        release()
+        return isWorking
     }
 
     /// The resident process's pid, for the hub's diagnostics and the suites.

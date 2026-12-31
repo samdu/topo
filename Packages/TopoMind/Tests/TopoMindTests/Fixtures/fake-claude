@@ -13,7 +13,7 @@
 # FAKE_HELD_START=1  answers `initialize` once a file named `release-start` is under FAKE_LOG, and not before
 # An input containing FAIL ends with an error result; one containing SLOW waits 1.5 s to answer;
 # one containing AGENT leaves an agent at work, which reports in a turn of Claude Code's own once a
-# file named `agent-done` is under FAKE_LOG;
+# file named `agent-done` is under FAKE_LOG, and with LONG too ends that turn once `report-done` is;
 # one containing HELD answers once a file named `release` is under FAKE_LOG, and not before;
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
 # tool_progress heartbeat (2.1.325's line, every 30 s while a tool runs) every 0.25 s for 3 s and
@@ -98,12 +98,14 @@ def tasks(*types):
     emit({"type": "system", "subtype": "background_tasks_changed", "session_id": session,
           "tasks": [{"task_id": "t" + str(i), "task_type": t, "description": "SECRET-TASK"} for i, t in enumerate(types)]})
 
-def report():
+def report(long):
     held(os.path.join(log, "agent-done"))
     tasks()
     emit({"type": "system", "subtype": "init", "session_id": session, "model": model})
     emit({"type": "assistant", "message": {"id": "msg_report", "model": model, "role": "assistant",
           "content": [{"type": "text", "text": "Your tracker is ready."}]}, "session_id": session, "parent_tool_use_id": None})
+    if long:
+        held(os.path.join(log, "report-done"))
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "Your tracker is ready.",
           "session_id": session, "origin": {"kind": "task-notification"}})
 
@@ -136,7 +138,7 @@ def turn(line):
         time.sleep(1.5)
     if "AGENT" in content:
         tasks("local_agent")
-        threading.Thread(target=report, daemon=True).start()
+        threading.Thread(target=report, args=("LONG" in content,), daemon=True).start()
     if "HELD" in content:
         held(os.path.join(log, "release"))
     if "HANG" in content:
