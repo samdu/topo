@@ -287,14 +287,19 @@ struct ChatView: View {
             // installed this after sending would leave that one turn's work for whatever cue
             // came next. What a revision's push wakes is put up with the login rather than with
             // this screen (`MemoryWake`, from `TopoApp`).
+            // A login that begins or ends over the chat puts the next chat up while this one is
+            // still ending: what the next has put in place is not this one's to clear or replace.
+            let mine = harness.beginChat()
+            if mine > 1 { speaker.endAllWaits("another chat began") }
             harness.onPass = { [memory] in await memory.sync() }
-            defer { harness.onPass = nil }
+            defer { if harness.chat == mine { harness.onPass = nil } }
             Perf.mark("chat.appear")
             // The guest and its resident Claude Code are started beside the first read of the log
             // rather than after it: Claude Code takes longer to come up than the log takes to
             // read, and a question asked into a cold app waits for both. This waits for nothing.
             if let guest = harness.guest { Task { await guest.warm() } }
             await harness.refresh()
+            guard harness.chat == mine else { return }
             Perf.mark("chat.log.read")
             // The row comes back before anything is sent from it: words on their way when the
             // app last went away are the row's again, under the nonce they were first said with,
@@ -302,6 +307,7 @@ struct ChatView: View {
             row.resume(from: harness)
             // Words on their way when the app last went away go first, under their own nonce.
             if harness.hasWaiting { await harness.retry() }
+            guard harness.chat == mine else { return }
             // From here the screen stays current and, as primary, answers what the other devices
             // write into the log. A limb's turn also wakes the loop by a silent push (`TurnPush`),
             // which runs its next pass now instead of beside it; the handler stands exactly as
@@ -311,7 +317,7 @@ struct ChatView: View {
             PushWake.install { [harness] in await harness.wake() }
             // A turn that ended in a failure is owed no reply, so nothing waits for one.
             harness.onTurnFailed = { nonce in speaker.endAwaiting(nonce, "the turn failed") }
-            defer { PushWake.remove() }
+            defer { if harness.chat == mine { PushWake.remove() } }
             // A spoken question gets a spoken answer, and the decision is the log's rather than
             // the screen's: behind the lock nothing is drawn, and whether a view's observer runs
             // is the framework's to decide. It fires for a reply this phone wrote and for one
@@ -324,7 +330,7 @@ struct ChatView: View {
             // and only a session whose destination is a send is carried (`Conversation`).
             conversation.send = { heard in await sendSpoken(heard) }
             conversation.sends = { dictation.sends }
-            defer {
+            defer { if harness.chat == mine {
                 conversation.send = nil
                 conversation.sends = nil
                 // Sign-out, the screen going: nothing here is going to read a reply
@@ -335,7 +341,7 @@ struct ChatView: View {
                 harness.onTurnFailure = nil
                 speaker.settled = nil
                 speaker.endAllWaits("the chat stopped answering")
-            }
+            } }
             await withDiscardingTaskGroup { group in
                 group.addTask { try? await TurnPush.ensureSubscription() }
                 await harness.answering(every: Self.loopInterval)
@@ -531,7 +537,7 @@ struct ChatView: View {
     /// The way out, built here because this is where the things it ends are in scope, and
     /// handed to the settings sheet. On a device that stays a client of the person's others, what is waiting goes into the log first and the transcript stays.
     private var signOut: SignOut {
-        SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { if arrival.others == true { await harness.becomeClient() } else { await harness.forget() } },
+        SignOut(moveEpoch: { signIn.beginSignOut(); LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { if arrival.others == true { await harness.becomeClient() } else { await harness.forget() } },
                 forgetMemory: { memory.forget() }, runTeardowns: { LoginLife.shared.runTeardowns() }, forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .signOut) },
                 forgetConnections: { connections.forget() },
                 forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })

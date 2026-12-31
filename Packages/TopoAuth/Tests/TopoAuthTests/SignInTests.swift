@@ -435,6 +435,21 @@ func settle() async {
         #expect(third.discarded == 0)
     }
 
+    /// The app died while the sign-out was still at its earlier steps, before `signOut()`.
+    @Test func aSignOutTheAppDiedInBeforeItsLastStepIsFinishedAtTheNextLaunch() async {
+        let cache = cache()
+        cache.save(claudeAI)
+        let first = SignIn(login: FakeLogin(), cache: cache)
+        first.beginSignOut()
+        #expect(first.phase == .signedIn, "the login stands for the steps before its end")
+        let relaunched = FakeLogin()
+        let signIn = SignIn(login: relaunched, cache: cache)
+        #expect(relaunched.discarded == 1)
+        #expect(signIn.phase == .preparing(""))
+        await signIn.loggedOut()
+        #expect(!cache.defaults.bool(forKey: SignIn.signOutOwedKey))
+    }
+
     /// A credential that would not go keeps the sign-out owed, so the next launch takes it away
     /// again; a sign-in after it writes a new one, which nothing then takes away.
     @Test func aSignOutWhoseCredentialWouldNotGoStaysOwedUntilASignIn() async {

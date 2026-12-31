@@ -8,6 +8,7 @@ struct RootView: View {
     #if os(iOS)
     @Environment(SignIn.self) private var signIn
     @Environment(Arrival.self) private var arrival
+    @Environment(\.scenePhase) private var scenePhase
     #endif
 
     var body: some View {
@@ -27,7 +28,7 @@ struct RootView: View {
                     ThingsBeside { ChatView() }.environment(\.turnImageFiles, nil).id(false)
                 }
             } else if arrival.others == nil {
-                DecidingView(trouble: arrival.trouble) { await arrival.look() }
+                DecidingView(trouble: arrival.trouble)
             } else {
                 SignInView().environment(\.turnImageFiles, nil)
             }
@@ -42,8 +43,12 @@ struct RootView: View {
             }
         }
         .onChange(of: signedIn) { _, now in if now { arrival.signingIn = false } }
-        // Another device may have come or gone since this was last known.
-        .task(id: signedIn) { if arrival.others != nil || signedIn { await arrival.look() } }
+        // Another device may have come or gone since this was last known, and a read that failed
+        // is asked again, whatever is on screen meanwhile.
+        .task(id: [signedIn, scenePhase == .active]) {
+            guard scenePhase == .active else { return }
+            await arrival.keepLooking(unless: { if case .approving = signIn.phase { true } else { false } })
+        }
         #elseif os(watchOS)
         WatchRootView()
         #elseif os(tvOS)
@@ -69,11 +74,10 @@ struct ViewerPlaceholder: View {
 }
 
 #if os(iOS)
-/// First launch, before the records have said whether the person has another device. Reads again on its own
-/// while iCloud is out of reach, and says so.
+/// First launch, before the records have said whether the person has another device. `RootView`
+/// reads again while iCloud is out of reach, and this says so.
 struct DecidingView: View {
     var trouble: String?
-    var decide: () async -> Void
 
     var body: some View {
         VStack(spacing: 12) {
@@ -84,12 +88,6 @@ struct DecidingView: View {
                 .multilineTextAlignment(.center)
         }
         .padding()
-        .task {
-            while !Task.isCancelled {
-                await decide()
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            }
-        }
     }
 }
 #endif
