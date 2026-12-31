@@ -113,7 +113,7 @@ final class ThingCameraTests: XCTestCase {
         do {
             _ = try await ThingCamera.draw(live, width: 320, dark: false, other: { _, _ in nil })
             XCTFail("drawn")
-        } catch { XCTAssertTrue(error is ThingRefusal, "\(error)") }
+        } catch { XCTAssertTrue((error as? ThingRefusal)?.words.contains("live page") == true, "\(error)") }
     }
 
     func testAListThatScrollsInsideAPageIsOpenedOut() async throws {
@@ -168,6 +168,8 @@ final class ThingCameraTests: XCTestCase {
         await fulfillment(of: [loaded], timeout: 30)
         host.failed = { _ in }
         _ = try await web.callAsyncJavaScript("top.style ? 0 : 0; document.getElementById('top').style.background = '#0f0'", arguments: [:], in: nil, contentWorld: .page)
+        // Scrolled before the view has the page's height, it is put back to the top.
+        for _ in 0..<100 where web.scrollView.contentSize.height < 2000 { try await Task.sleep(for: .milliseconds(50)) }
         web.scrollView.contentOffset.y = 300
         _ = try await web.callAsyncJavaScript("list.scrollTop = 250; await new Promise(done => setTimeout(done, 300)); n = 0", arguments: [:], in: nil, contentWorld: .page)
         let seen = try await ThingCamera.live("live")
