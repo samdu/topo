@@ -161,20 +161,26 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(JumpToLatest.shown(content: 3000, seenBottom: .infinity, seen: 580, screens: 1))
     }
 
-    /// Where a reader is: at the end, or so far along the turn that is on the screen whole or fills it.
-    func testAReaderIsAtTheEndOrSoFarAlongATurn() {
-        func ref(_ n: Int64) -> TurnRef { TurnRef(device: DeviceID("phone"), sequence: n) }
-        func place(_ frames: [CGFloat: CGFloat], below: CGFloat = 900) -> ReaderPlace? {
-            .of(Dictionary(uniqueKeysWithValues: frames.enumerated().map { (ref(Int64($0.offset)), CGRect(x: 0, y: $0.element.key, width: 300, height: $0.element.value)) }),
-                seen: .init(height: 600, below: below))
+    /// Where a reader is: at the end, or so far down the row on the line they read at.
+    func testAReaderIsAtTheEndOrSoFarDownARow() {
+        func place(_ frames: [String: ClosedRange<CGFloat>], below: CGFloat = 900) -> ReaderPlace? {
+            .of(Dictionary(uniqueKeysWithValues: frames.map { (AnyHashable($0), CGRect(x: 0, y: $1.lowerBound, width: 300, height: $1.upperBound - $1.lowerBound)) }),
+                seen: .init(size: CGSize(width: 300, height: 600), below: below))
         }
-        XCTAssertEqual(place([0: 100], below: 0), .end)
-        XCTAssertEqual(place([0: 100], below: 39), .end, "near it")
-        XCTAssertEqual(place([250: 100]), .turn(ref(0), along: 0.5), "one in the middle")
-        XCTAssertEqual(place([-900: 2400]), .turn(ref(0), along: 0.5), "halfway down one taller than the screen")
-        XCTAssertEqual(place([-1800: 2400]), .turn(ref(0), along: 1), "at its foot")
-        XCTAssertEqual(place([-300: 610]), .turn(ref(0), along: 2), "never far off the screen for one about as tall as it")
-        XCTAssertNil(place([700: 100]), "none on the screen")
+        XCTAssertEqual(place(["a": 0...600], below: 0), .end)
+        XCTAssertEqual(place(["a": 0...600], below: 39), .end, "near it")
+        XCTAssertEqual(place(["a": -100...100, "b": 110...310]), .row("b", down: 0.45))
+        XCTAssertEqual(place(["a": -1800...600]), .row("a", down: 2000 / 2400), "one taller than the screen")
+        XCTAssertEqual(place(["a": 100...196, "b": 208...300]), .row("a", down: 100 / 96), "between two, the nearer")
         XCTAssertNil(place([:]))
+    }
+
+    /// The words on the line stay there when the row they are in has another height.
+    func testARowIsScrolledToWhereItsWordsAreOnTheLine() throws {
+        for (height, seen) in [(3700.0, 640.0), (200, 640), (900, 300)] {
+            let anchor = try XCTUnwrap(ReaderPlace.anchor(down: 0.6, frame: CGRect(x: 0, y: 5000, width: 300, height: height), seen: seen))
+            XCTAssertEqual(anchor * (seen - height) + 0.6 * height, seen / 3, accuracy: 0.01)
+        }
+        XCTAssertNil(ReaderPlace.anchor(down: 0.5, frame: CGRect(x: 0, y: 100, width: 300, height: 200), seen: 600), "there already")
     }
 }
