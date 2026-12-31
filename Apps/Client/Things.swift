@@ -25,9 +25,8 @@ struct Thing: Identifiable, Equatable, Sendable {
     var reaches: [ThingReach] = []
     /// The folder's own text files, by their path in it.
     var files: [String: String]
-    /// Its other files, a picture, a font or a text too long to sync, each with a stamp that changes as
-    /// the file does. They are read as a page asks for them (`VaultMirror.data`), and are on the device
-    /// that has them alone.
+    /// Its other files, a picture or a font, each with a stamp that changes as the file does. They
+    /// are read as a page asks for them (`VaultMirror.data`), and are on the device that has them alone.
     var others: [String: String] = [:]
     /// The most of one such file a page is given.
     static let otherBytes = 50 * 1024 * 1024
@@ -70,7 +69,7 @@ struct Thing: Identifiable, Equatable, Sendable {
             var thing = make(slug, files)
             thing.others = rest[slug] ?? [:]
             if let one = [page, about, data].first(where: { thing.others[$0] != nil }), isSlug(slug) {
-                thing.trouble = "its \(one) is not text of at most \(VaultMirror.textBytes / 1000) KB; what is long goes in a file of its own beside it"
+                thing.trouble = "its \(one) is not text"
             } else if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
             return thing
         }

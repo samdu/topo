@@ -572,14 +572,14 @@ public actor VaultMirror {
     /// every call after it looks up again, cannot promise.
     /// The same read, from the vault root down: every name on the way refuses a link, so a
     /// file the walk found is read as the vault's only if all of it is the vault's.
-    private nonisolated func reading(_ relative: String, most: Int = .max) -> Reading {
+    private nonisolated func reading(_ relative: String) -> Reading {
         let root = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard root >= 0 else { return .missing }
         defer { close(root) }
-        return reading(relative, in: root, options: O_NOFOLLOW_ANY, most: most)
+        return reading(relative, in: root, options: O_NOFOLLOW_ANY)
     }
 
-    private nonisolated func reading(_ name: String, in folder: Int32, options: Int32 = O_NOFOLLOW, most: Int = .max) -> Reading {
+    private nonisolated func reading(_ name: String, in folder: Int32, options: Int32 = O_NOFOLLOW) -> Reading {
         let descriptor = openat(folder, name, O_RDONLY | options)
         guard descriptor >= 0 else {
             // ELOOP is the link; ENOENT and ENOTDIR are nothing there. Anything else — no
@@ -601,7 +601,6 @@ public actor VaultMirror {
             // A picture is told by how it begins, so a long one is not read whole at every scan.
             let head = try handle.read(upToCount: Self.headBytes) ?? Data()
             guard Self.beginsAsText(head) else { return .blocked("\(Self.notText) (\(status.st_size) bytes)") }
-            guard status.st_size <= most else { return .blocked("\(Self.tooLong) (\(status.st_size) bytes)") }
             data = try head + (handle.readToEnd() ?? Data())
         } catch {
             return .blocked("could not be read: \(error)")
@@ -614,10 +613,6 @@ public actor VaultMirror {
 
     private static let notText = "is not UTF-8 text"
     private static let headBytes = 64 * 1024
-    /// The longest text that syncs. A file's text is one field of one record, which CloudKit takes to
-    /// 1 MB, and one refused ends the pass and every one after it, for all the files.
-    public static let textBytes = 900_000
-    private static let tooLong = "is text over \(textBytes / 1000) KB, too long to sync"
 
     /// Whether `head` could be the start of UTF-8 text: a character may be cut at its end.
     private static func beginsAsText(_ head: Data) -> Bool {
@@ -773,8 +768,8 @@ public actor VaultMirror {
 
     /// Every text file under one folder of the vault, by its path, read as `contents(at:)` reads
     /// one: inside a coordination, with no link followed, and beside them the names that hold
-    /// something this could not read, which are not absences, among them those that are files
-    /// this does not carry, not text or too long (`others`), each with a stamp that changes as it does. Hidden names are left out,
+    /// something this could not read, which are not absences, among them those that are files but
+    /// not text (`others`), each with a stamp that changes as it does. Hidden names are left out,
     /// and a folder that is not there holds nothing.
     public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String]) {
         try await coordinatedRead(url(of: folder)) { _ in
@@ -1007,7 +1002,7 @@ public actor VaultMirror {
     struct Scan: Sendable {
         var files: [VaultPath: String] = [:]
         var unreadable: Set<VaultPath> = []
-        /// Those of the unreadable that are files the mirror does not carry, not text or too long, each with its stamp.
+        /// Those of the unreadable that are files and not text, each with its stamp.
         var others: [VaultPath: String] = [:]
         var skipped: [String] = []
         /// Why each skipped name was left alone, so a folder that will not sync says which
@@ -1043,7 +1038,7 @@ public actor VaultMirror {
             // link at any point of the way down is refused by the open rather than by a
             // look taken before it — so nothing outside the vault is ever read as being in
             // it, and a name this pass cannot read is left for the next one to look at.
-            switch reading(relative, most: Self.textBytes) {
+            switch reading(relative) {
             case .missing:
                 continue
             case .folder:
@@ -1056,7 +1051,7 @@ public actor VaultMirror {
                 scan.reasons[relative] = why
                 if let path = VaultPath(relative) {
                     scan.unreadable.insert(path)
-                    if why.hasPrefix(Self.notText) || why.hasPrefix(Self.tooLong) { scan.others[path] = stamp(relative) }
+                    if why.hasPrefix(Self.notText) { scan.others[path] = stamp(relative) }
                 }
             case .text(let text):
                 guard let path = VaultPath(relative) else {

@@ -453,7 +453,7 @@ final class ThingsTests: XCTestCase {
         let read = try XCTUnwrap(Thing.read([:], unreadable: [page]).first)
         XCTAssertEqual(read.trouble, "some of its files are not on this device yet")
         XCTAssertNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/mark.png")!]).first?.trouble)
-        XCTAssertTrue(try XCTUnwrap(Thing.read([VaultPath("things/a/app.js")!: "1"], unreadable: [page], others: [page: "9"]).first?.trouble).contains("900 KB"))
+        XCTAssertTrue(try XCTUnwrap(Thing.read([VaultPath("things/a/app.js")!: "1"], unreadable: [page], others: [page: "9"]).first?.trouble).contains("is not text"))
         XCTAssertNotNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/data.json")!]).first?.trouble, "an empty page would be taken for one that has kept nothing")
     }
 
