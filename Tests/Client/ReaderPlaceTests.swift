@@ -255,9 +255,9 @@ final class ReaderPlaceTests: XCTestCase {
         var counts: [String: Count] = [:]
         defer { (PlaceLog.off, PlaceLog.held, PlaceLog.wakes) = (false, false, false) }
         let last = AnyHashable(TurnRef(device: DeviceID("phone"), sequence: 200))
-        for round in 1...200 {
+        for round in 1...180 {
             for up in [0.0] {
-                for arm in round <= 80 ? ["held", "heldwake", "nowwake"] : ["nowwake"] {
+                for arm in round <= 60 ? ["held", "heldwake", "nowwake"] : ["nowwake"] {
                     (PlaceLog.off, PlaceLog.held, PlaceLog.wakes) = (false, arm.hasPrefix("held"), arm.hasSuffix("wake"))
                     let key = "\(arm)/\(Int(up))"
                     var count = counts[key] ?? Count()

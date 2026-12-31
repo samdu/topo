@@ -111,11 +111,6 @@ struct TranscriptView: View {
     /// own place, and the block waiting on its row to be made; a reference, so a row coming and
     /// going redraws nothing.
     @State var made = MadeRows()
-    /// Scratch.
-    @State private var redraws = 0
-    @State private var redrawsAndScrolls = 0
-    @State private var redrawsAndScrollsSlowly = 0
-    @State private var nudge: CGFloat = 0
     /// How tall the scroll view is, which is how far past the last turn a tap still lowers the
     /// keyboard.
     @State private var height: CGFloat = 0
@@ -192,9 +187,6 @@ struct TranscriptView: View {
                 }
                 made.measured()
             }
-            .onChange(of: redraws) { _, _ in }
-            .onChange(of: redrawsAndScrolls) { _, _ in scroll(proxy, animated: false) }
-            .onChange(of: redrawsAndScrollsSlowly) { _, _ in scroll(proxy, animated: true) }
             .onScrollPhaseChange { was, now in
                 made.phase = now
                 guard now == .idle else { return }
@@ -316,7 +308,6 @@ struct TranscriptView: View {
             }
             .padding(.horizontal, look.transcript.horizontalPadding)
             .padding(.vertical, look.transcript.spacing)
-            .padding(.top, nudge)
             .frame(maxWidth: look.transcript.maximumLineWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
             #if os(iOS)
@@ -444,10 +435,13 @@ struct TranscriptView: View {
     private func wake(_ proxy: ScrollViewProxy, _ way: Int) {
         Trace.add("#\(made.tag) wake \(way)")
         switch way {
-        case 0: redraws += 1
-        case 1: redrawsAndScrolls += 1
-        case 2: redrawsAndScrollsSlowly += 1
-        default: nudge = nudge == 0 ? 0.5 : 0
+        case 0: scroll(proxy, animated: false)
+        case 1:
+            made.top.id = nil
+            if turns.count > 1 { proxy.scrollTo(turns[turns.count - 2].ref, anchor: .top) }
+            DispatchQueue.main.async { put(proxy) }
+        case 2: withAnimation(.linear(duration: 0.01)) { scroll(proxy, animated: false) }
+        default: scroll(proxy, animated: true)
         }
     }
 
