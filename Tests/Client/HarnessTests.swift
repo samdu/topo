@@ -636,6 +636,45 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("Topo idle after the sign-out") { mascot.state.input.activity == "idle" }
     }
 
+    /// A sign-out while the loop asks the brain whether there is anything to do ends the loop
+    /// there: the pass would be the next login's, on a log the sign-out has left.
+    func testASignOutAsTheLoopLooksForWorkStartsNoPass() async throws {
+        let db = InMemoryRecordDatabase()
+        try await limb(db, "When are the bins?")
+        let seen = Seen(), asked = LockedBox(0)
+        let harness = Harness(database: db, device: phone, ensureZone: {}, defaults: makeDefaults(),
+                              brain: SignsOutWhenAsked(asked: asked) { await seen.harness?.forget() },
+                              leaseSleep: parked, pause: { _ in throw CancellationError() }, now: PrimaryLease.continuousUptime)
+        seen.harness = harness
+        await harness.answering(every: .seconds(5))
+        XCTAssertEqual(asked.with { $0 }, 0, "a pass ran after the sign-out")
+        let turns = try await log(db).map(\.text)
+        XCTAssertEqual(turns, ["When are the bins?"])
+    }
+
+    /// With a runner there and nothing of the person's waiting, the loop's next pass writes what the
+    /// brain has said unasked since the last.
+    func testTheLoopWritesWhatTheBrainSaysUnasked() async throws {
+        let db = InMemoryRecordDatabase(), beats = Beats(), brain = SaysUnasked()
+        try await limb(db, "make me a tracker")
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: DeviceID("pad")).append(.assistant, "It's under way.", continuing: try await log.read())
+        let harness = Harness(database: db, device: phone, ensureZone: {}, defaults: makeDefaults(), brain: brain,
+                              leaseSleep: parked, pause: { try await beats.pause($0) }, now: PrimaryLease.continuousUptime)
+        let loop = Task { await harness.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        // The first makes the runner; the second finds nothing to do.
+        try await eventually("the first pass") { await beats.passes == 1 }
+        await beats.tick()
+        try await eventually("the second pass") { await beats.passes == 2 }
+        brain.says.with { $0 = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.") }
+        await beats.tick()
+        try await eventually("the pass that says it") { await beats.passes == 3 }
+        let turns = try await self.log(db).map(\.text)
+        XCTAssertEqual(turns, ["make me a tracker", "It's under way.", "Your tracker is ready."])
+        XCTAssertNil(brain.says.with { $0 })
+    }
+
     // MARK: A failed model call
 
     func testAFailedModelCallLeavesTheTurnInTheLogAndTheNextPassAnswersItOnce() async throws {
@@ -4397,6 +4436,30 @@ private final class SentenceLog: @unchecked Sendable {
 @MainActor
 private final class RowTaker {
     var act: () -> Void = {}
+}
+
+/// A brain under which the person signs out as it is asked for words it said unasked.
+private struct SignsOutWhenAsked: Brain {
+    let asked: LockedBox<Int>
+    let signOut: @Sendable () async -> Void
+    func unasked() async -> UnaskedWords? {
+        await signOut()
+        return nil
+    }
+    func answer(_ request: BrainRequest) async throws -> Reply {
+        asked.with { $0 += 1 }
+        throw CancellationError()
+    }
+    func describe() async -> String { "signs out" }
+}
+
+/// A brain that answers nothing and says what it is given to say, until that has landed.
+private struct SaysUnasked: Brain {
+    let says = LockedBox<UnaskedWords?>(nil)
+    func unasked() async -> UnaskedWords? { says.with { $0 } }
+    func landed(_ reply: Turn, nonce: String) async { says.with { if $0?.nonce == nonce { $0 = nil } } }
+    func answer(_ request: BrainRequest) async throws -> Reply { throw CancellationError() }
+    func describe() async -> String { "says unasked" }
 }
 
 /// A brain whose every answer fails with `error`.
