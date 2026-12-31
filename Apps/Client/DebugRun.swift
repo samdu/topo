@@ -201,6 +201,12 @@ enum DebugRun {
         case "empty": []
         case "long": PreviewTurns.long
         case "full": PreviewTurns.full
+        case "place": (1...200).map { i in
+            let words = "Turn \(i). " + String(repeating: "The bins go out on Tuesday, the plants on the stairs want water, and the post is by the door. ", count: 1 + i * 7 % 5)
+            let text = i.isMultiple(of: 2) ? Array(repeating: words, count: 1 + i * 5 % 12).enumerated().map { "**\(i).\($0.offset + 1)** " + $0.element }.joined(separator: "\n\n") : "Question \(i), and a few more words to it"
+            return Turn(ref: TurnRef(device: DeviceID("phone"), sequence: Int64(i)), parents: [], role: i.isMultiple(of: 2) ? .assistant : .person,
+                        text: text, at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "n\(i)")
+        }
         case "continuity": PreviewTurns.continuity
         case "continuity-short": PreviewTurns.continuityShort
         case "ragged": PreviewTurns.ragged

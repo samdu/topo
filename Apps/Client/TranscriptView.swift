@@ -4,6 +4,32 @@ import TopoCore
 /// The transcript, read-only, on whatever screen it is given. The phone, the
 /// watch and the TV all show the same turns in the same order; what changes
 /// between them is the `Look` each platform defaults to.
+/// Scratch: what is on the reading line at each frame the screen shows.
+@MainActor final class PlaceLog: NSObject {
+    static let shared = PlaceLog()
+    static let off = ProcessInfo.processInfo.environment["PLACE_OFF"] == "1"
+    private var link: CADisplayLink?, made: TranscriptView.MadeRows?, last = "", file: FileHandle?
+    func start(_ made: TranscriptView.MadeRows) {
+        self.made = made
+        guard link == nil, let path = ProcessInfo.processInfo.environment["PLACE_LOG"] else { return }
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        file = FileHandle(forWritingAtPath: path); file?.seekToEndOfFile()
+        link = CADisplayLink(target: self, selector: #selector(tick)); link?.add(to: .main, forMode: .common)
+    }
+    @objc private func tick() {
+        guard let made else { return }
+        func name(_ place: ReaderPlace?) -> String {
+            switch place { case nil: "none"; case .end: "end"; case .row(let id, let down): "\((id.base as? TurnRef)?.sequence ?? -1)@\(String(format: "%.3f", down))" }
+        }
+        var off = "-"
+        if case .row(let id, let down) = made.place, let f = made.frames[id] { off = "\(Int(f.minY + down * f.height - made.seen.size.height / 3))" }
+        let now = "\(Int(made.seen.size.width))x\(Int(made.seen.size.height)) below \(Int(made.seen.below)) shows \(name(.of(made.frames, seen: made.seen))) kept \(name(made.place)) off \(off) \(made.phase)"
+        guard now != last else { return }
+        last = now
+        file?.write(Data((String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + now + "\n").utf8))
+    }
+}
+
 struct TranscriptView: View {
     let turns: [Turn]
     /// The reply being written, drawn as the newest turn: apart from the log's, so that a piece of
@@ -137,7 +163,7 @@ struct TranscriptView: View {
                 DispatchQueue.main.async { scroll(proxy, animated: false) }
             }
             #endif
-            .onAppear { scroll(proxy, animated: false) }
+            .onAppear { scroll(proxy, animated: false); PlaceLog.shared.start(made) }
             .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
             .onChange(of: draft?.drawer) { _, _ in scroll(proxy, animated: true) }
@@ -328,6 +354,7 @@ struct TranscriptView: View {
     /// Puts the reader back where they were, after the transcript is laid out at another size: once
     /// that pass has measured the rows, and again while making others moves theirs.
     private func keep(_ proxy: ScrollViewProxy) {
+        guard !PlaceLog.off else { return }
         made.settle = { put(proxy) }
         made.settling?.cancel()
         made.settling = Task { [made] in
@@ -382,7 +409,9 @@ struct TranscriptView: View {
 private struct TopRowStays: ViewModifier {
     @State private var top: AnyHashable?
 
-    func body(content: Content) -> some View { content.scrollPosition(id: $top, anchor: .top) }
+    @ViewBuilder func body(content: Content) -> some View {
+        if PlaceLog.off { content } else { content.scrollPosition(id: $top, anchor: .top) }
+    }
 }
 #endif
 
