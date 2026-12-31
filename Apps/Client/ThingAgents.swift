@@ -14,8 +14,8 @@ import TopoCore
 struct ThingAgents: Sendable {
     /// The guest's home, as the app sees it.
     let home: URL
-    /// Every key and token the app holds, each hidden in what is kept as it is and as an address
-    /// or a JSON string writes it.
+    /// Every key and token the app holds and each value the guest was answered, hidden in what is kept as
+    /// it is and as an address, a JSON string or base64 writes it.
     /// Nil when they cannot be read, and then nothing is kept.
     let secrets: @Sendable () async -> [String]?
     /// How long a transcript lies unchanged before it is kept while its agent has not said it is
@@ -73,17 +73,82 @@ struct ThingAgents: Sendable {
         return refused
     }
 
-    /// Hides each of `secrets` wherever it is, and then every credential of a known form.
+    /// Hides each of `secrets` wherever it is, and then every credential of a known form. One of several
+    /// lines is hidden by each long one too, which is how a file it is part of has it.
     static func hiding(_ secrets: [String]) -> @Sendable (String) -> String {
-        // The longest first, so none is left in part by one inside it. One too short to be a key
-        // would take words with it.
-        let secrets = Set(secrets.filter { $0.count >= 6 }.flatMap { secret -> [String] in
-            let quoted = secret.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-            return [secret, quoted, quoted.replacingOccurrences(of: "/", with: "\\/"), Data(secret.utf8).base64EncodedString()]
+        // One too short to be a key would take words with it.
+        let secrets = Set(secrets.flatMap { secret in
+            [secret] + secret.split(whereSeparator: \.isNewline).map(String.init).filter { $0.count >= 16 }
+        }.filter { $0.count >= 6 })
+        // The longest first, so none is left in part by one inside it.
+        let written = Set(secrets.flatMap { secret -> [String] in
+            let quoted = secret.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n")
+            return [secret, quoted, quoted.replacingOccurrences(of: "/", with: "\\/")]
                 + [secret.addingPercentEncoding(withAllowedCharacters: unreserved)].compactMap(\.self)
         }).sorted { $0.count > $1.count }
+        let encoded = Set(secrets.flatMap(encodings)).sorted { $0.count > $1.count }
         return { text in
-            GuestResident.redacted(secrets.reduce(text) { $0.replacingOccurrences(of: $1, with: "[redacted]") })
+            GuestResident.redacted(withoutEncoded(encoded, in: written.reduce(text) { $0.replacingOccurrences(of: $1, with: "[redacted]") }))
+        }
+    }
+
+    /// What base64 makes of `secret` whatever it is encoded with: the letters that are its alone, at each
+    /// of the three places in a group of three bytes it can begin, in the alphabet of an address too.
+    static func encodings(of secret: String) -> [Data] {
+        let bytes = Data(secret.utf8)
+        return (0..<3).flatMap { before -> [Data] in
+            let letters = Array((Data(count: before) + bytes).base64EncodedString().utf8)
+            let own = String(decoding: letters[((before * 8 + 5) / 6)..<((before + bytes.count) * 8 / 6)], as: UTF8.self)
+            return Set([own, own.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")]).map { Data($0.utf8) }
+        }
+    }
+
+    /// `text` with each run of base64 that has one of `encoded` in it hidden, broken into lines or not.
+    private static func withoutEncoded(_ encoded: [Data], in text: String) -> String {
+        let all = Array(text.utf8)
+        guard let shortest = encoded.last?.count, all.count >= shortest else { return text }
+        // The text with nothing between its words, and where each byte of that is in it.
+        var joined = Data(), places: [Int] = [], at = 0
+        joined.reserveCapacity(all.count)
+        places.reserveCapacity(all.count)
+        while at < all.count {
+            // A line's end as itself, or as a string in a string writes it.
+            if all[at] == UInt8(ascii: "\\"), at + 1 < all.count, [UInt8(ascii: "n"), UInt8(ascii: "r")].contains(all[at + 1]) { at += 2; continue }
+            if ![0x20, 0x09, 0x0A, 0x0D].contains(all[at]) {
+                joined.append(all[at])
+                places.append(at)
+            }
+            at += 1
+        }
+        var hidden: [Range<Int>] = []
+        for one in encoded {
+            var from = 0
+            while let found = joined.range(of: one, in: from..<joined.count) {
+                var (start, end) = (places[found.lowerBound], places[found.upperBound - 1] + 1)
+                // Not the letter of a line's end written out.
+                while start > 0, isLetter(all[start - 1]), !(start > 1 && all[start - 2] == UInt8(ascii: "\\")) { start -= 1 }
+                while end < all.count, isLetter(all[end]) { end += 1 }
+                hidden.append(start..<end)
+                from = found.upperBound
+            }
+        }
+        guard !hidden.isEmpty else { return text }
+        var kept: [UInt8] = [], next = 0
+        for range in hidden.sorted(by: { $0.lowerBound < $1.lowerBound }) where range.upperBound > next {
+            if range.lowerBound >= next {
+                kept += all[next..<range.lowerBound]
+                kept += Array("[redacted]".utf8)
+            }
+            next = range.upperBound
+        }
+        return String(decoding: kept + all[next...], as: UTF8.self)
+    }
+
+    private static func isLetter(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
+             UInt8(ascii: "+"), UInt8(ascii: "/"), UInt8(ascii: "-"), UInt8(ascii: "_"), UInt8(ascii: "="): true
+        default: false
         }
     }
 
@@ -92,14 +157,20 @@ struct ThingAgents: Sendable {
 
     enum Trouble: Error { case noSession }
 
-    /// Puts an agent's transcript where `session` finds it. One the session has already, as new
-    /// or newer, is left as it is.
+    /// Puts an agent's transcript where `session` finds it: the one kept, or the guest's own of another
+    /// session where that is as new or newer, which has what was said since. One the session has
+    /// already, as new or newer, is left as it is.
     func putBack(_ agent: ThingAgent, transcript: Data, in session: String) throws {
         guard ThingAgent.isID(session), ThingAgent.isID(agent.id),
               let project = folders(in: Self.projects).first(where: { HomeFile.facts(named: "\(session).jsonl", in: $0, under: home) != nil })
         else { throw Trouble.noSession }
         let folder = project + [session, "subagents"], name = ThingAgent.transcript(agent.id)
         if let there = HomeFile.facts(named: name, in: folder, under: home), there.changed >= agent.changed { return }
+        var agent = agent, transcript = transcript
+        if let own = working().first(where: { $0.agent.id == agent.id && $0.agent.slug == agent.slug }), own.agent.changed >= agent.changed,
+           let newer = HomeFile.read(named: name, in: own.folder, under: home) {
+            (agent, transcript) = (own.agent, newer)
+        }
         // The transcript last, since it is what says the agent is there.
         try HomeFile.replace(Data(agent.about.utf8), named: ThingAgent.about(agent.id), in: folder, under: home, dated: agent.changed)
         try HomeFile.replace(transcript, named: name, in: folder, under: home, dated: agent.changed)

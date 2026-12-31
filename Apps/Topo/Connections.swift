@@ -84,8 +84,8 @@ final class Connections {
     let leftBehind: ConnectionsLeftBehind
     /// The `topo secret` requests in flight, which a clear of the 1Password token ends.
     let secrets: SecretRequests
-    /// Clears the credentials the controls' requests name (`topo control secret`) and the Things'
-    /// keys (`ThingKeys`), which go with the connections' tokens.
+    /// Clears the credentials the controls' requests name (`topo control secret`), the Things' keys
+    /// (`ThingKeys`) and the values the guest was answered (`AnsweredSecrets`), which go with the connections' tokens.
     private let clearControlSecrets: @Sendable () throws -> Void
     private var generation = 0
     private var task: Task<Void, Never>?
@@ -101,9 +101,10 @@ final class Connections {
          secrets: SecretRequests = SecretRequests(),
          clearControlSecrets: @escaping @Sendable () throws -> Void = {
              // Each is tried whatever the other answered.
-             let things = Result { try ThingKeys.clearHere() }
+             let things = Result { try ThingKeys.clearHere() }, answered = Result { try AnsweredSecrets.shared.forget() }
              try ControlSecrets().clearAll()
              try things.get()
+             try answered.get()
          }) {
         self.store = store
         self.flow = flow

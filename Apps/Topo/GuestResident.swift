@@ -479,15 +479,19 @@ final class StartOnce<Value: Sendable> {
 }
 
 extension GuestResident {
-    /// Every key and token the app holds or hands the guest: the tool service's, the connections'
-    /// and the Things'. Nil when one cannot be read.
+    /// Every key and token the app holds or hands the guest: the tool service's, the connections', the
+    /// Things' and the controls', and each value the guest was answered. Nil when one cannot be read.
     func secrets(connections: any ConnectionStore) async -> [String]? {
         do {
-            var held = try ConnectionService.allCases.compactMap { try connections.load($0)?.token }
-            held += try ThingKeys.held()
+            // Security's calls block, so they are not made on the main actor.
+            var held = try await Task.detached {
+                try ConnectionService.allCases.compactMap { try connections.load($0)?.token } + ThingKeys.held()
+                    + ControlSecrets().held() + AnsweredSecrets.shared.held()
+            }.value
             if let tools { held.append(await tools.token) }
             return held + Self.developerEnvironment.values
         } catch {
+            TopoLog(.cloud).notice("agents: the keys to leave out cannot be read: \(error)")
             return nil
         }
     }
