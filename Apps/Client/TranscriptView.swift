@@ -92,6 +92,7 @@ struct TranscriptView: View {
         /// The rows made, and where the lazy stack ends on what is seen.
         var drawn: [AnyHashable: RowMark] = [:]
         var stackBottom: CGFloat = 0
+        var last: AnyHashable?
         var seen = ReaderPlace.Seen(size: .zero, below: 0)
         var phase = ScrollPhase.idle
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
@@ -117,11 +118,18 @@ struct TranscriptView: View {
         /// and no scroll brings them back.
         var isBlank: Bool { drawn.isEmpty && (stackBottom > 0 || seen.below < -ReaderPlace.near) }
 
+        /// Whether the lazy stack's last row is where the stack ends, for a stack whose end is seen. The
+        /// scroll view can be at its end with that row elsewhere, or with room under it.
+        var endsAtItsLastRow: Bool {
+            guard stackBottom > 0, let last else { return true }
+            return drawn[last] != nil && frames[last].map { abs($0.maxY - stackBottom) < ReaderPlace.near } ?? false
+        }
+
         /// Whether what is seen is where the reader is.
         var isBack: Bool {
             guard !isBlank else { return false }
             return switch place {
-            case .end: abs(seen.below) < ReaderPlace.near
+            case .end: abs(seen.below) < ReaderPlace.near && endsAtItsLastRow
             case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, seen: seen.size.height) == nil } ?? false
             }
         }
@@ -345,6 +353,11 @@ struct TranscriptView: View {
         if let row = workEnd(rowWork) { return row }
         if draft?.drawer == .row { return AnyHashable(Self.draftID) }
         if let last = queued.before.last { return end(of: last) }
+        return lastRow
+    }
+
+    /// The lazy stack's last row.
+    private var lastRow: AnyHashable? {
         guard let last = newest else { return nil }
         return (last.role == .person ? workEnd(last.nonce) : nil) ?? AnyHashable(last.ref)
     }
@@ -380,17 +393,29 @@ struct TranscriptView: View {
     /// that pass has measured the rows, and again while making others moves theirs.
     private func keep(_ proxy: ScrollViewProxy) {
         made.settle = { put(proxy) }
+        made.last = lastRow
         made.settling?.cancel()
         made.settling = Task { [made] in
-            // The last pass can leave them elsewhere and say nothing more, so it is looked at before
-            // they are let go, and again after each time they are put back.
-            for (tries, wait) in [600, 100, 100, 100, 200].enumerated() {
-                try? await Task.sleep(for: .milliseconds(wait))
+            // The last pass can leave them elsewhere and say nothing more, so it is looked at while rows
+            // are being measured, and after that until they are back.
+            var misses = 0
+            for tenth in 1...11 {
+                try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled || made.settle == nil { return }
-                if made.isBack { break }
-                // Room the scroll view claims under the last row is not scrolled past either.
-                let isStuck = made.isBlank || tries > 0 && made.place == .end && made.seen.below >= ReaderPlace.near
-                if isStuck, newest != nil { drawAgain() } else { made.settle?() }
+                if made.isBack {
+                    misses = 0
+                    if tenth >= 6 { break }
+                    continue
+                }
+                misses += 1
+                // No scroll brings back rows that are not made, and one to the end that has not got
+                // there twice does not get there.
+                if newest != nil, made.isBlank ? misses > 1 : made.place == .end && made.seen.below > -ReaderPlace.near && misses > 2 {
+                    misses = 0
+                    drawAgain()
+                } else {
+                    made.settle?()
+                }
             }
             made.settle = nil
         }
@@ -452,7 +477,7 @@ struct TranscriptView: View {
         if made.top.id != nil { made.top.id = nil }
         made.place = .end
         // To this end: one put in place in a pass before a turn landed knows only the turns before it.
-        if made.settle != nil { made.settle = { put(proxy) } }
+        if made.settle != nil { (made.settle, made.last) = ({ put(proxy) }, lastRow) }
         // While a layout is settling the end moves with it, and an animation is aimed at where it was.
         let animated = animated && made.settle == nil
         made.askedToEnd = animated ? .now : .distantPast
