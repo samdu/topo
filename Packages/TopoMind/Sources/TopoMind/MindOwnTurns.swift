@@ -22,8 +22,10 @@ struct MindOwnTurns: Sendable {
     private var speaking = false
     /// How long an agent that has reported is waited for while a command of its own goes on. It may have
     /// said only that it is not done, and be started again when the command ends, or have left a server
-    /// running, and nothing Claude Code says tells the two apart. As long as such a command has by default.
-    static let ownerGrace: Duration = .seconds(30 * 60)
+    /// running, and nothing Claude Code says tells the two apart. Well short of the 30 minutes such a command
+    /// has by default, at which its agent is started again and may begin another and report: as long as
+    /// that, one wait would run into the next for as long as the process lives.
+    static let ownerGrace: Duration = .seconds(20 * 60)
 
     /// The agents Claude Code lists, those with something of their own in the list, and when each that
     /// has reported did.
