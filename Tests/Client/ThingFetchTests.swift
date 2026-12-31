@@ -117,7 +117,7 @@ final class ThingFetchTests: XCTestCase {
         }
         XCTAssertTrue(StubServer.seen.isEmpty, "\(StubServer.seen.map(\.url))")
         for url in ["https://three.example/", "http://one.example/", "https://one.example:8443/", "http://one.example:443/", "http://192.168.1.2:8123/", "https://two.example/",
-                    "https://a.one.example/", "https://one.example.evil.example/", "https://one.example./"] {
+                    "https://a.one.example/", "https://one.example.evil.example/", "https://one.example./", "https://\u{43E}ne.example/"] {
             let seen = StubServer.seen.count
             _ = try await answer(url, holder)
             XCTAssertEqual(StubServer.seen.count, seen + 1, url)
@@ -161,6 +161,13 @@ final class ThingFetchTests: XCTestCase {
         _ = try await answer("https://two.example/back", mine, method: "POST", body: Data("x".utf8))
         let end = try XCTUnwrap(StubServer.seen.last)
         XCTAssertEqual([end.url, end.method, end.headers["X-Key"]], ["https://one.example/end", "POST", "k secret"])
+        // Sent there by one the Thing does not name, which chose what would be asked with the key.
+        StubServer.reset(["https://feed.example/": (307, ["Location": "https://two.example/on"], Data()),
+                          "https://two.example/on": (307, ["Location": "https://one.example/end"], Data()),
+                          "https://one.example/round": (302, ["Location": "/round"], Data())])
+        _ = try await answer("https://feed.example/", mine)
+        XCTAssertEqual(StubServer.seen.last?.url, "https://one.example/end")
+        XCTAssertNil(StubServer.seen.last?.headers["X-Key"])
         await refused("https://one.example/round", mine, "for ever")
         XCTAssertLessThan(StubServer.seen.count, 18)
     }

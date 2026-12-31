@@ -761,7 +761,26 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(saves, 0)
     }
 
-    /// What a game or a chart is made with is there: the page is closed off, and not cut down.
+    /// WebKit reports a script's own click as a link followed, and only a person's opens unasked.
+    /// Mutant: `isTrusted` not looked at.
+    func testALinkAScriptClicksIsNotTakenForATap() async throws {
+        for to in ["https://x.example/", "tel:123"] {
+            let page = "<script>setTimeout(() => { const a = document.createElement('a'); a.href = '\(to)'; document.body.append(a); a.click(); }, 800)</script><p>"
+            for tap in [false, true] {
+                let host = ThingHost(try thing(["index.html": page])), left = expectation(description: "left")
+                var way: (URL, Bool)?
+                host.leave = { url, tapped in way = (url, tapped); left.fulfill() }
+                let web = try await opened(host)
+                if tap { host.tapped() }
+                await fulfillment(of: [left], timeout: 10)
+                XCTAssertEqual(way?.0.absoluteString, to)
+                XCTAssertEqual(way?.1, tap, to)
+                withExtendedLifetime(web) {}
+            }
+        }
+    }
+
+    /// What a game or a chart is made with is there.
     func testAPageHasWhatAGameIsMadeWith() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
         let kinds = try await run("""

@@ -139,12 +139,17 @@ struct ThingFetch: Sendable {
         let slug = thing().slug
         let session = session()
         defer { session.invalidateAndCancel() }
+        // Whether every address that sent it on is one the Thing names.
+        var isNamed = true
         for _ in 0...Self.hops {
             guard let origin = Self.origin(of: asked.url) else {
                 throw ThingRefusal(words: "topo.fetch asks http and https addresses, with no user or password in them")
             }
-            // One that is not `https`, or not named, is sent with no key.
-            let reach = ThingAddress(of: asked.url).flatMap { address in thing().reaches.first { $0.address == address } }
+            // One that is not `https`, or not named, is sent with no key, and so is all it sends on
+            // to: it would choose what is asked with the key.
+            let named = ThingAddress(of: asked.url).flatMap { address in thing().reaches.first { $0.address == address } }
+            isNamed = isNamed && named != nil
+            let reach = isNamed ? named : nil
             var request = URLRequest(url: asked.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
             request.httpMethod = asked.method
             request.httpShouldHandleCookies = false
