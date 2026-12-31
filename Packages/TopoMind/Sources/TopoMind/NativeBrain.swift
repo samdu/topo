@@ -670,6 +670,10 @@ public actor NativeBrain: Brain {
     }
 
     private func hearOwn(_ event: MindEvent, answering: Bool) {
+        // Claude Code echoes an agent's message to it as it does an input (2.1.332 and 2.1.358, with
+        // `--permission-mode auto`), in the turn that says what came of it: no input of this mind's,
+        // which would end those words as the person's turn beginning.
+        if case .received(let id) = event, resident?.sent.contains(id) != true { return }
         resident?.own.hear(event, answering: answering, at: .now)
         guard loaded, let said = resident?.own.take(), !said.isEmpty else { return }
         ledger.unasked = (ledger.unasked ?? []) + said

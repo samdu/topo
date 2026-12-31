@@ -102,6 +102,10 @@ def report(long):
     held(os.path.join(log, "agent-done"))
     tasks()
     emit({"type": "system", "subtype": "init", "session_id": session, "model": model})
+    # The agent's own message, echoed as an input is (2.1.332 and 2.1.358, `--permission-mode auto`).
+    emit({"type": "user", "message": {"role": "user", "content": "<agent-message>SECRET-REPORT</agent-message>"},
+          "session_id": session, "parent_tool_use_id": None, "uuid": str(uuid.uuid4()), "isReplay": True,
+          "isSynthetic": True, "origin": {"kind": "peer"}})
     emit({"type": "assistant", "message": {"id": "msg_report", "model": model, "role": "assistant",
           "content": [{"type": "text", "text": "Your tracker is ready."}]}, "session_id": session, "parent_tool_use_id": None})
     if long:
