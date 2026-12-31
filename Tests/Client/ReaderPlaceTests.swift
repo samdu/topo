@@ -233,7 +233,7 @@ final class ReaderPlaceTests: XCTestCase {
                 let window = try XCTUnwrap(self.window), before = try self.scrollView(in: window)
                 pane.size.width = 420
                 try await self.pause(500)
-                pane.made.drawn = []
+                pane.made.drawn = [:]
                 XCTAssertTrue(pane.made.isBlank)
                 try await self.pause(900)
                 XCTAssertFalse(try self.scrollView(in: window) === before, "up \(Int(up)): the scroll view is the same one")
