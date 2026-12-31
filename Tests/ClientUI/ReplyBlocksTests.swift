@@ -29,8 +29,7 @@ final class ReplyBlocksTests: XCTestCase {
         // its home must draw the picture, and with none the image is its words and why.
         let picture = app.images["A chart of the three sizes"]
         let words = app.staticTexts["A chart of the three sizes"]
-        let deadline = Date().addingTimeInterval(45)
-        while ChatReading.chat(app)?.guestHome != true, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.5)) }
+        _ = ChatReading.guestUp(app, timeout: 45)
         let guest = try XCTUnwrap(ChatReading.chat(app)?.guestHome, "the chat does not say whether it has a guest")
         if guest {
             XCTAssertTrue(picture.waitForExistence(timeout: 30), "the guest has its home and the image is not drawn as a picture")

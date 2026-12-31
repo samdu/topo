@@ -33,7 +33,9 @@
 # TopoLaunch.swift does not name TOPO_QUIET_LANE, runs over the repository's own UI tests, and
 # is red, naming each file, when the app's data container on its simulator, read after its tests
 # and before the simulator is deleted, holds a file under a model's home, or cannot be read, a
-# folder on the way to a home or in one included.
+# folder on the way to a home or in one included; and every part of `topo_ui`, and `launch`, has
+# the Mac's kept Claude Code in the app's container before its tests, with its digest beside it,
+# and is red when the app has another or none after them.
 #
 #   scripts/tests/mac-suite-test.sh
 set -uo pipefail
@@ -88,7 +90,12 @@ fake "$tree/scripts/fetch-phonon.sh" 'exit 0'
 fake "$tree/scripts/ci-require-tests.sh" '[ "$1" != "${REQUIRE_RED-}" ]'
 fake "$tree/scripts/check-built-plist.sh" 'exit 0'
 fake "$tree/scripts/check-built-assets.sh" 'exit 0'
-fake "$tree/scripts/fetch-pinned.sh" 'echo "$2"'
+# One entry of several files gives its directory and Claude Code's gives the file, as the real one.
+fake "$tree/scripts/fetch-pinned.sh" '[ "$1" = claude-code ] || { echo "$2"; exit 0; }
+[ -z "${FAKE_NO_CLAUDE-}" ] || exit 1; mkdir -p "$2"; echo claude > "$2/claude"; echo "$2/claude"'
+mkdir -p "$tree/Apps/Topo/Resources" "$work/products/Topo.app"
+echo '{"models":[{"id":"claude-code","files":[{"path":"claude","size":7,"sha256":"c1a0de"}]}]}' > "$tree/Apps/Topo/Resources/models.json"
+export PRODUCTS="$work/products"
 fake "$tree/scripts/fetch-ear-models.sh" 'exit 0'
 fake "$tree/scripts/model-manifest.sh" 'exit 0'
 # The pinned Xcode is the selected one unless FAKE_XCODE names another; with DEVELOPER_DIR set,
@@ -107,7 +114,14 @@ case "$*" in
   -version) [ ! -e "${DEVELOPER_DIR:-/nonexistent}/broken" ] || exit 1
     if [ -n "${DEVELOPER_DIR-}" ]; then echo "Xcode $(plutil -extract CFBundleShortVersionString raw -o - "$DEVELOPER_DIR/../version.plist")"; else echo "Xcode ${FAKE_XCODE:-'"$pin"'}"; fi; echo "Build version 1" ;;
   build-for-testing*) echo "${DEVELOPER_DIR-selected}" >> "$CALLS.developer"; exit 0 ;;
+  -showBuildSettings*) echo "[{\"target\":\"TopoWidgets\",\"buildSettings\":{\"TARGET_BUILD_DIR\":\"$PRODUCTS\",\"FULL_PRODUCT_NAME\":\"TopoWidgets.appex\"}},{\"target\":\"Topo\",\"buildSettings\":{\"TARGET_BUILD_DIR\":\"$PRODUCTS\",\"FULL_PRODUCT_NAME\":\"${FAKE_PRODUCT:-Topo.app}\"}}]" ;;
   *test-without-building*-only-testing:TopoUITests*)
+    # What the app did with its container under the tests: downloaded Claude Code over the one
+    # placed, lost it, or left a folder that cannot be read.
+    placed="$CALLS.container/Library/Application Support/Models/claude-code"
+    echo "claude at the tests: $(cat "$placed/claude" 2>/dev/null) $(jq -c . "$placed/.verified.json" 2>/dev/null)" >> "$CALLS"
+    case "${FAKE_CLAUDE-}" in again) echo claude > "$placed/new"; mv "$placed/new" "$placed/claude" ;; gone) rm "$placed/claude" ;; esac
+    [ -z "${UNREADABLE-}" ] || chmod 000 "$CALLS.container/$UNREADABLE"
     echo "ui flags: quiet=${TEST_RUNNER_TOPO_QUIET_LANE-} input=${TEST_RUNNER_TOPO_UITEST_AUDIO_INPUT-} reset=${TEST_RUNNER_TOPO_UITEST_PRIVACY_RESET-} models=${TEST_RUNNER_TOPO_UITEST_EAR_MODELS-}" >> "$CALLS"
     exit "${UI_TEST:-0}" ;;
   *test-without-building*-skip-testing:TopoUITests*)
@@ -180,7 +194,7 @@ fake "$work/bin/xcrun" '
 case "$1 $2" in
   "simctl list") [ -z "${FAKE_NO_RUNTIMES-}" ] || { echo "{\"devices\":{}}"; exit 0; }; stale=""; for pid in ${FAKE_LEFT_PIDS-}; do stale="$stale{\"name\":\"topo-validate-unit-$pid\",\"udid\":\"LEFT-$pid\",\"deviceTypeIdentifier\":\"type.iPhone\"},"; done; echo "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-3\":[$stale{\"name\":\"iPhone 1\",\"deviceTypeIdentifier\":\"type.iPhone\"}],\"com.apple.CoreSimulator.SimRuntime.watchOS-27-3\":[{\"name\":\"Apple Watch 1\",\"deviceTypeIdentifier\":\"type.Watch\"}]}}" ;;
   "simctl create") echo "UDID-$3" ;;
-  "simctl get_app_container") [ -z "${FAKE_NO_CONTAINER-}" ] || exit 2; mkdir -p "$CALLS.container"; echo "$CALLS.container" ;;
+  "simctl get_app_container") case "${FAKE_NO_CONTAINER-}" in "") ;; last) [ "$(grep -c "^xcrun simctl get_app_container" "$CALLS")" -lt 3 ] || exit 2 ;; *) exit 2 ;; esac; mkdir -p "$CALLS.container"; echo "$CALLS.container" ;;
 esac'
 # The scripts' own tests are not this test's to run again: each is a fake that passes.
 mkdir -p "$tree/scripts/tests"
@@ -328,7 +342,7 @@ suite packages-unit topo_unit
 is "pins that moved, topo_unit: every resolution came after the state was made afresh" "$(resolved "$(pin three)"):$(calls 'packages=')" "2:2"
 pin four > "$pins"
 suite packages-ui topo_ui
-is "pins that moved, topo_ui: every resolution came after the state was made afresh" "$(resolved "$(pin four)"):$(calls 'packages=')" "2:2"
+is "pins that moved, topo_ui: every resolution came after the state was made afresh" "$(resolved "$(pin four)"):$(calls 'packages=')" "3:3"
 is "pins that moved: the new ones are in it" "$(cat "$tree/build/device/Package.resolved")" "$(pin two bbb)"
 rm -f "$tree/build/device/Package.resolved"
 suite device-unknown others
@@ -386,10 +400,32 @@ is "the quiet part: the target is required of its results" "$(calls "ci-require-
 is "the quiet part: the microphone's class is required out of them" "$(calls "ci-require-tests.sh absent $RESULTS_DIR/Topo-ui-quiet.xcresult TopoUITests/MicrophonePressTests\$")" 1
 is "the quiet part: nothing is required by name" "$(calls 'ci-require-tests.sh named')" 0
 is "the quiet part: its simulator is deleted" "$(calls 'xcrun simctl delete')" "$(calls 'xcrun simctl create')"
-is "the quiet part: the app's data container is read on its own simulator" "$(grep -c "^xcrun simctl get_app_container UDID-topo-validate-ui-[0-9]* zone.hexagon.topo data$" "$CALLS")" 1
+is "the quiet part: the app's data container is read on its own simulator" "$(grep -c "^xcrun simctl get_app_container UDID-topo-validate-ui-[0-9]* zone.hexagon.topo data$" "$CALLS")" 3
 is "the quiet part: the container is read after the tests and before the simulator goes" \
   "$(grep -E '^xcrun simctl (get_app_container|shutdown|delete)|^xcodebuild test-without-building' "$CALLS" | cut -d' ' -f1-3 | tr '\n' '|')" \
-  "xcodebuild test-without-building -project|xcrun simctl get_app_container|xcrun simctl shutdown|xcrun simctl delete|"
+  "xcrun simctl get_app_container|xcodebuild test-without-building -project|xcrun simctl get_app_container|xcrun simctl get_app_container|xcrun simctl shutdown|xcrun simctl delete|"
+# Claude Code is in the container before any UI test, with the ledger that vouches for it, and is
+# the same file after them: one the app downloaded in its place, or none, is red, and so is a copy
+# that could not be placed, with no test run.
+is "Claude Code: the kept copy and its digest are there when the tests start" "$(grep '^claude at the tests' "$CALLS")" 'claude at the tests: claude {"claude":"c1a0de"}'
+is "Claude Code: the app is installed on the part's own simulator, before the tests" \
+  "$(grep -E '^xcrun simctl install|^xcodebuild test-without-building' "$CALLS" | sed 's/-[0-9]* / /' | cut -d' ' -f1-5 | tr '\n' '|')" \
+  "xcrun simctl install UDID-topo-validate-ui $PRODUCTS/Topo.app|xcodebuild test-without-building -project Topo.xcodeproj -scheme|"
+for part in topo_ui topo_ui:mic launch; do
+  suite "claude-$part" "$part"
+  is "Claude Code, $part: placed too" "$status:$(grep '^claude at the tests' "$CALLS")" '0:claude at the tests: claude {"claude":"c1a0de"}'
+done
+for did in again gone; do
+  FAKE_CLAUDE=$did suite "claude-$did" topo_ui:quiet
+  is "Claude Code, $did under the tests: a failure" "$status:$(results)" "1:topo_ui:quiet=failure "
+  is "Claude Code, $did under the tests: said" "$(grep -c 'did not keep the Claude Code placed' "$work/claude-$did.log")" 1
+done
+FAKE_NO_CLAUDE=1 suite claude-unfetched topo_ui:quiet
+is "Claude Code not fetched: a failure, and no test run" "$status:$(results):$(ui_tests | wc -l | tr -d ' ')" "1:topo_ui:quiet=failure :0"
+FAKE_PRODUCT=Missing.app suite claude-no-app topo_ui:quiet
+is "no built app to place it in: a failure, and no test run" "$status:$(results):$(ui_tests | wc -l | tr -d ' ')" "1:topo_ui:quiet=failure :0"
+FAKE_NO_CONTAINER=1 suite claude-no-container topo_ui:quiet
+is "no container to place it in: a failure, and no test run" "$status:$(results):$(ui_tests | wc -l | tr -d ' ')" "1:topo_ui:quiet=failure :0"
 # What the quiet part's tests fetched, in that container: a file under any model home is red
 # and every one is named; folders with nothing in them are nothing fetched; a container, a
 # folder on the way to a home or one in a home that cannot be read is red and named.
@@ -399,7 +435,6 @@ models() {  # models <case> <want status:results> <named, |-separated, or ""> [p
   for path in "$@"; do
     case "$path" in */) mkdir -p "$c/$path" ;; *) mkdir -p "$(dirname "$c/$path")"; : > "$c/$path" ;; esac
   done
-  [ -z "${UNREADABLE-}" ] || chmod 000 "$c/$UNREADABLE"
   suite "models-$case" topo_ui:quiet
   chmod -R u+rwx "$c" 2>/dev/null
   is "the quiet part, $case: $want" "$status:$(results):$(ui_tests | wc -l | tr -d ' ')" "$want:1"
@@ -427,7 +462,7 @@ models every-file-named "1:topo_ui:quiet=failure " \
 models empty-homes "0:topo_ui:quiet=success " "No ear or voice model" "$support/Voice/phonon-40m-en/" "$support/FluidAudio/Models/"
 models the-guests-downloads "0:topo_ui:quiet=success " "" "$support/Models/claude-code/claude" "$support/Models/alpine-bash/.verified.json"
 models elsewhere-in-the-container "0:topo_ui:quiet=success " "" "$support/notes.json" "Library/Caches/x"
-FAKE_NO_CONTAINER=1 models no-container "1:topo_ui:quiet=failure " "could not be read"
+FAKE_NO_CONTAINER=last models no-container "1:topo_ui:quiet=failure " "could not be read"
 UNREADABLE="$support/Voice/phonon-40m-en" models a-home-not-listable "1:topo_ui:quiet=failure " "could not be read|Voice/phonon-40m-en" "$support/Voice/phonon-40m-en/c.bin"
 UNREADABLE="$support/Voice/phonon-40m-en/mimi" models a-folder-in-a-home-not-listable "1:topo_ui:quiet=failure " "could not be read|Voice/phonon-40m-en/mimi|$support/Voice/phonon-40m-en/c.bin" \
   "$support/Voice/phonon-40m-en/c.bin" "$support/Voice/phonon-40m-en/mimi/d.bin"
@@ -1165,6 +1200,60 @@ is "holder: its socket is handed to the unit tests" "$(grep '^unit port53' "$CAL
 : > "$work/not-a-socket"
 PORT53="$work/not-a-socket" suite holder-file topo_unit
 is "holder: a file that is not a socket is not handed on" "$(grep '^unit port53' "$CALLS")" "unit port53="
+
+# scripts/fetch-pinned.sh itself, whose cache the suites share: a file is admitted only at the
+# manifest's size and sha256, a kept one is not fetched again, and two runs into one cold cache
+# at once each end with the file whole. In a tree of its own, against file URLs, offline.
+pinned="$work/pinned"
+mkdir -p "$pinned/scripts" "$pinned/Apps/Topo/Resources" "$pinned/origin" "$pinned/bin"
+cp "$root/scripts/fetch-pinned.sh" "$pinned/scripts/"
+echo one > "$pinned/origin/one"
+echo two > "$pinned/origin/two"
+entry() { printf '{"path":"%s","size":%s,"sha256":"%s"}' "$1" "$(wc -c < "$pinned/origin/$1" | tr -d ' ')" "$(shasum -a 256 "$pinned/origin/$1" | cut -d' ' -f1)"; }
+cat > "$pinned/Apps/Topo/Resources/models.json" <<M
+{"models":[{"id":"single","url":"file://$pinned/origin/","files":[$(entry one)]},
+{"id":"several","url":"file://$pinned/origin/","files":[$(entry one),$(entry two)]},
+{"id":"wrong","url":"file://$pinned/origin/","files":[{"path":"one","size":4,"sha256":"0000"}]},
+{"id":"absent","url":"file://$pinned/origin/","files":[{"path":"nothing-here","size":4,"sha256":"0000"}]}]}
+M
+# curl is recorded. With MEET set, a run that has its download waits, up to ten seconds, for the
+# other to have one too, so both partials are there at once.
+cat > "$pinned/bin/curl" <<'CURL'
+#!/bin/bash
+echo "curl $*" >> "$CALLS"
+/usr/bin/curl "$@" || exit
+[ -n "${MEET-}" ] || exit 0
+: > "$MEET/$$"
+for _ in $(seq 100); do [ "$(ls "$MEET" | wc -l)" -ge 2 ] && exit 0; sleep 0.1; done
+exit 1
+CURL
+chmod +x "$pinned/bin/curl"
+export CALLS="$work/pinned.calls"
+fetch() { PATH="$pinned/bin:$PATH" "$pinned/scripts/fetch-pinned.sh" "$@"; }
+
+: > "$CALLS"
+is "fetch-pinned, one file: its path is printed" "$(fetch single "$pinned/cache" 2>&1)" "$pinned/cache/one"
+is "fetch-pinned, one file: whole, and nothing beside it" "$(cat "$pinned/cache/one"):$(ls -A "$pinned/cache")" "one:one"
+fetch single "$pinned/cache" >/dev/null 2>&1
+is "fetch-pinned, a kept file is not fetched again" "$(grep -c '^curl' "$CALLS")" 1
+echo bad > "$pinned/cache/one"
+fetch single "$pinned/cache" >/dev/null 2>&1
+is "fetch-pinned, a kept file that is not the manifest's is fetched again" "$(cat "$pinned/cache/one")" one
+is "fetch-pinned, several files: the directory is printed" "$(fetch several "$pinned/several" 2>&1)" "$pinned/several"
+is "fetch-pinned, several files: each is there" "$(ls -A "$pinned/several" | tr '\n' ' ')" "one two "
+
+for id in wrong absent; do
+  fetch "$id" "$pinned/$id" >/dev/null 2>&1 && status=0 || status=$?
+  is "fetch-pinned, $id: refused, and nothing left behind" "$([ "$status" != 0 ] && echo refused):$(ls -A "$pinned/$id")" "refused:"
+done
+
+mkdir "$pinned/meet"
+MEET="$pinned/meet" fetch single "$pinned/shared" > "$pinned/first" 2>&1 & first=$!
+MEET="$pinned/meet" fetch single "$pinned/shared" > "$pinned/second" 2>&1 & second=$!
+wait "$first"; one=$?
+wait "$second"; two=$?
+is "fetch-pinned, two runs into one cold cache at once: both succeed" "$one:$two:$(cat "$pinned/first" "$pinned/second" | sort -u)" "0:0:$pinned/shared/one"
+is "fetch-pinned, two runs into one cold cache at once: the file whole, no partial left" "$(cat "$pinned/shared/one"):$(ls -A "$pinned/shared")" "one:one"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)"
