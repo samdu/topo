@@ -101,7 +101,7 @@ struct TranscriptView: View {
     /// own place, and the block waiting on its row to be made; a reference, so a row coming and
     /// going redraws nothing.
     @State var made = MadeRows()
-    /// How many times the scroll view has been made again for drawing nothing (`drawAgain`).
+    /// How many times the scroll view has been made again (`drawAgain`).
     @State private var rebuilt = 0
     /// How tall the scroll view is, which is how far past the last turn a tap still lowers the
     /// keyboard.
@@ -119,8 +119,9 @@ struct TranscriptView: View {
         /// Where each made row is on what is seen of the transcript, and how much of that there is.
         var frames: [AnyHashable: CGRect] = [:]
         /// The rows made, and where the lazy stack ends on what is seen.
-        var drawn: Set<AnyHashable> = []
+        var drawn: [AnyHashable: RowMark] = [:]
         var stackBottom: CGFloat = 0
+        var last: AnyHashable?
         var seen = ReaderPlace.Seen(size: .zero, below: 0)
         var phase = ScrollPhase.idle
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
@@ -146,11 +147,18 @@ struct TranscriptView: View {
         /// and no scroll brings them back.
         var isBlank: Bool { drawn.isEmpty && (stackBottom > 0 || seen.below < -ReaderPlace.near) }
 
+        /// Whether the lazy stack's last row is where the stack ends, for a stack whose end is seen. The
+        /// scroll view can be at its end with that row elsewhere, or with room under it.
+        var endsAtItsLastRow: Bool {
+            guard stackBottom > 0, let last else { return true }
+            return drawn[last] != nil && frames[last].map { abs($0.maxY - stackBottom) < ReaderPlace.near } ?? false
+        }
+
         /// Whether what is seen is where the reader is.
         var isBack: Bool {
             guard !isBlank else { return false }
             return switch place {
-            case .end: abs(seen.below) < ReaderPlace.near
+            case .end: abs(seen.below) < ReaderPlace.near && endsAtItsLastRow
             case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, seen: seen.size.height) == nil } ?? false
             }
         }
@@ -375,6 +383,11 @@ struct TranscriptView: View {
         if let row = workEnd(rowWork) { return row }
         if draft?.drawer == .row { return AnyHashable(Self.draftID) }
         if let last = queued.before.last { return end(of: last) }
+        return lastRow
+    }
+
+    /// The lazy stack's last row.
+    private var lastRow: AnyHashable? {
         guard let last = newest else { return nil }
         return (last.role == .person ? workEnd(last.nonce) : nil) ?? AnyHashable(last.ref)
     }
@@ -411,21 +424,35 @@ struct TranscriptView: View {
     private func keep(_ proxy: ScrollViewProxy) {
         guard !PlaceLog.off else { return }
         made.settle = { put(proxy) }
+        made.last = lastRow
         made.settling?.cancel()
         made.settling = Task { [made] in
-            // The last pass can leave them elsewhere and say nothing more, so it is looked at before
-            // they are let go, and again after each time they are put back.
-            for wait in [600, 100, 100, 100, 200] {
-                try? await Task.sleep(for: .milliseconds(wait))
+            // The last pass can leave them elsewhere and say nothing more, so it is looked at while rows
+            // are being measured, and after that until they are back.
+            var misses = 0
+            for tenth in 1...11 {
+                try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled || made.settle == nil { return }
-                if made.isBack { break }
-                if made.isBlank, newest != nil { drawAgain() } else { made.settle?() }
+                if made.isBack {
+                    misses = 0
+                    if tenth >= 6 { break }
+                    continue
+                }
+                misses += 1
+                // No scroll brings back rows that are not made, and one to the end that has not got
+                // there twice does not get there.
+                if newest != nil, made.isBlank ? misses > 1 : made.place == .end && made.seen.below > -ReaderPlace.near && misses > 2 {
+                    misses = 0
+                    drawAgain()
+                } else {
+                    made.settle?()
+                }
             }
             made.settle = nil
         }
     }
 
-    /// A new scroll view for one that draws nothing, which puts the reader back as it appears.
+    /// A new scroll view for one that draws nothing or is stuck short of its end, which puts the reader back as it appears.
     private func drawAgain() {
         (made.frames, made.phase, made.askedToEnd) = ([:], .idle, .distantPast)
         rebuilt += 1; PlaceLog.shared.note("DRAWN AGAIN")
@@ -481,7 +508,7 @@ struct TranscriptView: View {
         if made.top.id != nil { made.top.id = nil }
         made.place = .end
         // To this end: one put in place in a pass before a turn landed knows only the turns before it.
-        if made.settle != nil { made.settle = { put(proxy) } }
+        if made.settle != nil { (made.settle, made.last) = ({ put(proxy) }, lastRow) }
         // While a layout is settling the end moves with it, and an animation is aimed at where it was.
         let animated = animated && made.settle == nil
         made.askedToEnd = animated ? .now : .distantPast
@@ -835,13 +862,33 @@ private extension View {
     func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows) -> some View {
         #if os(iOS)
         onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; made.measured() }
-            .onAppear { made.drawn.insert(id) }
-            .onDisappear { (made.frames[id], _) = (nil, made.drawn.remove(id)) }
+            .modifier(MarksRow(id: id, made: made))
         #else
         self
         #endif
     }
 }
+
+#if os(iOS)
+/// One making of a row: a new scroll view's row is made before the old one's goes (`drawAgain`).
+final class RowMark {}
+
+/// Notes a row as made while it is.
+private struct MarksRow: ViewModifier {
+    let id: AnyHashable
+    let made: TranscriptView.MadeRows
+    @State private var mark = RowMark()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { made.drawn[id] = mark }
+            .onDisappear {
+                guard made.drawn[id] === mark else { return }
+                (made.frames[id], made.drawn[id]) = (nil, nil)
+            }
+    }
+}
+#endif
 
 /// What draws a row, and nothing of the transcript that made it: it is kept with the log's rows.
 @MainActor

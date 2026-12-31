@@ -80,7 +80,7 @@ final class ReaderPlaceTests: XCTestCase {
         }
         let made = pane.made, was = ReaderPlace.of(made.frames, seen: made.seen)
         try await change(pane)
-        try await pause(900)
+        try await pause(1200)
         let at = "up \(Int(up)), \(name)"
         if endsAtTheEnd { return XCTAssertLessThan(abs(made.seen.below), ReaderPlace.near, "\(at): the end is not on the screen") }
         switch try XCTUnwrap(was, at) {
@@ -233,7 +233,7 @@ final class ReaderPlaceTests: XCTestCase {
                 let window = try XCTUnwrap(self.window), before = try self.scrollView(in: window)
                 pane.size.width = 420
                 try await self.pause(500)
-                pane.made.drawn = []
+                pane.made.drawn = [:]
                 XCTAssertTrue(pane.made.isBlank)
                 try await self.pause(900)
                 XCTAssertFalse(try self.scrollView(in: window) === before, "up \(Int(up)): the scroll view is the same one")
