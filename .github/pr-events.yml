@@ -9,3 +9,8 @@ review_posted: >-
   Push nothing after a passing verdict: it starts a new round, and after a
   passing last round turns review_gate red. Hand non-blocking findings to the
   PM. Out of rounds, blocker open: stop, tell the PM.
+ci_failed: >-
+  If test is red with 'No passing status', no suite has failed yet: it waits
+  2 minutes and the Mac suites take about an hour. Their result arrives as
+  validated, and a pass re-runs the check. Look further only if a local/*
+  status failed.
