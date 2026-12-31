@@ -138,9 +138,10 @@ its engineer stands.
 
 What was last said of each PR and issue is kept as a fingerprint in the state
 file (`reported`), and an item whose fingerprint has not moved is silent
-however old it gets; once per `DIGEST` one line names what still stands. A
-state file that is missing, corrupt or without that record is a first run:
-what stands is recorded and named in that one line, never said item by item.
+however old it gets, but for step 5's two lines said once per `REPEAT`;
+once per `DIGEST` one line names what still stands. A state file that is
+missing, corrupt or without that record is a first run: what stands is
+recorded and named in that one line, never said item by item.
 
 Everything it decides is a function of what it read, the model's answer in
 step 7 included; everything it does is a `gh`, `git`, `tmux` or shell call
@@ -3133,11 +3134,16 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 daily = [w for w in reports if condition(w["key"]) in DAILY]
                 rest = [w for w in reports if w not in daily and not (daily and condition(w["key"]) == "idle")]
                 for w in daily:
+                    # A leading line has a key of its own, so a device box ticked
+                    # after the verdict was said leads at once; it answers for
+                    # the ordinary line too.
+                    key = f"{n}:leading-{condition(w['key'])}:{head}" if leading else w["key"]
                     if seeded.get("prs"):
-                        say(w["key"], w["text"], leading=leading)
-                    else:
-                        state["fired"][w["key"]] = now.isoformat()
+                        say(key, w["text"], leading=leading)
+                    elif due(state, key, now):
+                        state["fired"][key] = now.isoformat()
                         first.add(item)
+                    state["fired"][w["key"]] = state["fired"][key]
                 named = rest if seeded.get("prs") else reports
                 if named:
                     standing[item] = ", ".join(condition(w["key"]) for w in named)

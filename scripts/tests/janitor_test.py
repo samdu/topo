@@ -5484,6 +5484,29 @@ class WholePass(unittest.TestCase):
         self.run_pass(self.scripted(prs=drafts, runs={}, worktrees=""))
         self.assertEqual(self.report_lines(), got, "and the pass after it is quiet")
 
+    def test_a_ticked_draft_is_in_one_first_digest_while_the_pr_list_is_not_read_whole(self):
+        os.remove(self.state)
+        s = self.scripted(prs=[pr(isDraft=True, body="- [x] device: the phone shows it"), pr(number=8, headRefOid="8" * 40)],
+                          runs={}, worktrees="", runs_error={"8" * 40: "API rate limit exceeded"})
+        self.run_pass(s)
+        self.run_pass(s)
+        self.assertFalse(self.state_file()["seeded"].get("prs"))
+        self.assertEqual(sum("first pass with no record" in l for l in self.report_lines()), 1, self.report_lines())
+
+    def test_a_box_ticked_after_the_verdict_was_said_leads_at_once_and_once(self):
+        blocked = lambda **kw: self.scripted(prs=[pr(updatedAt=ago(timedelta(minutes=1)), **kw)], runs={HEAD: [run("failure")]},
+                                             jobs=jobs(**self.BLOCKED), worktrees="")
+        ticked = "- [x] device: the phone shows it"
+        self.run_pass(blocked(body="- [ ] device: the phone shows it"))
+        self.assertEqual([l for l in self.report_lines() if "the reviewer blocked" in l and "first," not in l], self.report_lines())
+        n = len(Bridge.received)
+        self.run_pass(blocked(body=ticked))
+        self.assertTrue(self.report_lines(n)[0].startswith("- first, Sam's device test is ticked and it is not merging: #7"), self.report_lines(n))
+        n = len(Bridge.received)
+        self.run_pass(blocked(body=ticked))
+        self.run_pass(blocked(body=ticked, isDraft=True))
+        self.assertFalse(any("the reviewer blocked" in l for l in self.report_lines(n)), self.report_lines(n))
+
     def test_a_leading_line_is_saved_when_the_pass_stops_before_it_ends(self):
         red = jobs(select="success", test="success", review_cap="success", codex="success", post_feedback="success",
                    reviewer_ran="success", review_gate="failure")
