@@ -33,6 +33,23 @@ import TopoCoreTesting
         #expect(Set(all).count == all.count)
     }
 
+    /// Mutant: the device in hand claiming after four seconds however many Macs there are, beside
+    /// the third and ahead of the fourth.
+    @Test(arguments: 0...6) func everyMacThatRanGoesBeforeTheDeviceInHand(count: Int) {
+        let macs = (0..<count).map { _ in DeviceID("mac-" + UUID().uuidString.lowercased()) }
+        let order = ClaimOrder((macs + [Self.pad]).enumerated().map { Self.turn($1, 1, .assistant, at: -Double($0)) })
+        let waits = (macs + [Self.phone, Self.pad]).map { order.wait(for: $0, sentBy: Self.phone) }
+        #expect(waits == waits.sorted() && Set(waits).count == waits.count, "\(waits)")
+    }
+
+    /// A Mac that has never run it is in nobody's log, so the sender cannot leave it a place: past
+    /// one Mac that has, the two claim together and the lease settles it.
+    @Test func aMacThatNeverRanTakesThePlaceAfterTheOnesThatDid() {
+        #expect(Self.ran(Self.macA).wait(for: Self.macB, sentBy: Self.phone) == ClaimOrder.macStep)
+        let two = Self.ran(Self.macA, Self.macB), new = DeviceID("mac-" + UUID().uuidString.lowercased())
+        #expect(two.wait(for: new, sentBy: Self.phone) == two.wait(for: Self.phone, sentBy: Self.phone))
+    }
+
     @Test func aSenderThatRunsNoMindKeepsNoPlace() {
         let order = Self.ran(Self.phone, Self.pad)
         #expect(order.wait(for: Self.phone, sentBy: Self.watch) == 0)
@@ -45,11 +62,25 @@ import TopoCoreTesting
         #expect(Self.ran(Self.macA, Self.phone).wait(for: Self.phone, sentBy: Self.phone, skippingMacs: true) == 0)
     }
 
-    /// Mutant: a read of the log's end alone forgetting the Mac that last answered before it.
-    @Test func aReadOfTheLogsEndKeepsWhoRanBeforeIt() {
+    /// Mutant: a read of a part of the log forgetting the Mac whose replies are outside it.
+    @Test func aReadOfAPartKeepsWhoRanOutsideIt() {
         var order = Self.ran(Self.macA, Self.phone)
         order.note([Self.turn(Self.pad, 9, .assistant, at: 50), Self.turn(Self.phone, 9, .person, at: 60)])
         #expect(order.ran == [Self.pad, Self.macA, Self.phone])
+    }
+
+    /// Mutant: a read of a part of the log putting whoever it holds first, however old the reply,
+    /// so two devices that read different parts work out different orders.
+    @Test func partsOfTheLogGiveTheWholeLogsOrderHoweverTheyAreRead() {
+        let a = Self.turn(Self.macA, 1, .assistant, at: 100), b = Self.turn(Self.macB, 1, .assistant, at: 50)
+        let c = Self.turn(Self.phone, 1, .assistant, at: 75)
+        let whole = ClaimOrder([a, b, c])
+        #expect(whole.ran == [Self.macA, Self.phone, Self.macB])
+        for parts in [[[a], [b], [c]], [[a, c], [b]], [[b], [a], [b]] + [[c]], [[c], [b, a], []]] {
+            var order = ClaimOrder()
+            parts.forEach { order.note($0) }
+            #expect(order == whole)
+        }
     }
 
     // MARK: The runner
