@@ -448,18 +448,14 @@ struct TranscriptView: View {
 private struct TopRowStays: ViewModifier {
     @Bindable var top: TopRow
 
-<<<<<<< HEAD
     @ViewBuilder func body(content: Content) -> some View {
-        if PlaceLog.off { content } else { content.scrollPosition(id: $top, anchor: .top) }
+        if PlaceLog.off { content } else { content.scrollPosition(id: $top.id, anchor: .top) }
     }
-=======
-    func body(content: Content) -> some View { content.scrollPosition(id: $top.id, anchor: .top) }
 }
 
 /// Observed by `TopRowStays` alone, so a row passing the top runs nothing of the transcript.
 @MainActor @Observable final class TopRow {
     var id: AnyHashable?
->>>>>>> buddy/reader-keeps-place
 }
 #endif
 
