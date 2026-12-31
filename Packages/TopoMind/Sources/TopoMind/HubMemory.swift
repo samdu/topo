@@ -50,10 +50,20 @@ public actor HubMemory {
     private let device: DeviceID
     /// This Mac's iCloud Drive and the other apps' folders in it, `~/Library/Mobile Documents`.
     private let drive: URL
+    /// Has iCloud Drive bring the files under a folder that it has taken off this Mac.
+    private let warm: @Sendable (URL) async -> VaultDownloads.Report
+
+    /// Has every file this process and the ones it starts open be brought by iCloud Drive where it
+    /// has been taken off this Mac: a process nobody opened from a login shell is otherwise refused it
+    /// (`EDEADLK`), and so would the mind be, in its own reads of the vault. Before the mind starts.
+    public static func bringsWhatIsOpened() {
+        setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+    }
 
     public init(folder: URL, config: URL, store: MemoryStore, device: DeviceID,
-                drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory)) {
-        (link, self.config, self.store, self.device, self.drive) = (Self.plain(folder), config, store, device, drive)
+                drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory),
+                warm: @escaping @Sendable (URL) async -> VaultDownloads.Report = { await VaultDownloads.warm($0) }) {
+        (link, self.config, self.store, self.device, self.drive, self.warm) = (Self.plain(folder), config, store, device, drive, warm)
     }
 
     /// The ask that ends last of those begun: the next waits for it, so what the phone said is
@@ -202,8 +212,9 @@ public actor HubMemory {
         let vault = try await vault()
         guard let things = VaultPath(Thing.folder) else { return [] }
         do { try Self.readable(Self.plain(vault) + "/" + Thing.folder) } catch Missing.notArrived { return [] }
-        // The mirror's coordinated read, which has iCloud Drive bring a file it has taken off this
-        // Mac. It is never synced: the vault is the phone's to mirror.
+        // All at once, and for so long: a Thing whose files are still away then says so.
+        _ = await warm(vault.appending(path: Thing.folder, directoryHint: .isDirectory))
+        // The mirror's coordinated read. It is never synced: the vault is the phone's to mirror.
         let read = try await VaultMirror(directory: vault, store: store, device: device).texts(under: things)
         return Thing.read(read.files, unreadable: read.unreadable)
     }

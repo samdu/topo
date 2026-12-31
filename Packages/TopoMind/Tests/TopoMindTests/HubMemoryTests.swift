@@ -51,6 +51,41 @@ final class HubMemoryTests: XCTestCase {
         }
     }
 
+    /// iCloud Drive's part is stood in for: a file nobody may read, until it is asked for.
+    func testAFileTakenOffThisMacIsBroughtBeforeTheThingsAreRead() async throws {
+        let (mac, drive) = (folder(), folder())
+        let vault = vault(in: drive)
+        try write("<p>", "things/a/index.html", in: vault)
+        let page = vault.appending(path: "things/a/index.html").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: page)
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        let away = try await HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive).things()
+        XCTAssertEqual(away.first?.trouble, "some of its files are not on this device yet")
+        let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive, warm: { folder in
+            XCTAssertEqual(folder.lastPathComponent, "things")
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: page)
+            return .init()
+        })
+        let seen = try await hub.things()
+        XCTAssertEqual(seen.first?.files["index.html"], "<p>")
+        XCTAssertNil(seen.first?.trouble)
+    }
+
+    /// What the mind's processes inherit, and what the listing's own thread is left with.
+    func testAProcessThatBringsWhatIsOpenedStillDoesAfterAListing() async throws {
+        let type = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, before = getiopolicy_np(type, IOPOL_SCOPE_PROCESS)
+        defer { setiopolicy_np(type, IOPOL_SCOPE_PROCESS, before) }
+        setiopolicy_np(type, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        HubMemory.bringsWhatIsOpened()
+        XCTAssertEqual(getiopolicy_np(type, IOPOL_SCOPE_PROCESS), IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+        let (mac, drive) = (folder(), folder())
+        try write("<p>", "things/a/index.html", in: vault(in: drive))
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        let seen = try await HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive).things()
+        XCTAssertEqual(seen.map(\.slug), ["a"])
+        XCTAssertEqual(getiopolicy_np(type, IOPOL_SCOPE_PROCESS), IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+    }
+
     func testThePhonesVaultIsWorkedInWhereItIs() async throws {
         let (mac, drive) = (folder(), folder())
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)

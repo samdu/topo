@@ -1,15 +1,15 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
 import Foundation
 
 /// Asking iCloud Drive for the files it has taken off this device, before the mirror looks at
 /// them.
 ///
-/// A folder in iCloud Drive holds files whose bytes are not on the phone: iCloud Drive evicts what
+/// A folder in iCloud Drive holds files whose bytes are not on the device: iCloud Drive evicts what
 /// has not been opened lately and leaves the name behind. The mirror reads bytes, and a file it
 /// cannot read is one it reports as unreadable and acts on in no direction — which is right, and
 /// is also a file of the person's memory that never syncs. So every pass over an iCloud Drive home
 /// asks for what is not downloaded and waits for it, with a bound, and what has not arrived by
-/// then is left for the next pass.
+/// then is left for the next pass. The hub asks the same way before it lists the Things.
 ///
 /// Only a regular file whose status is `.notDownloaded` is asked for, because that is the one
 /// status that says the bytes are not here. A folder in iCloud Drive has a downloading status of
@@ -18,28 +18,30 @@ import Foundation
 /// `.downloaded` is a local copy that is merely out of date, which reads as text either way and
 /// which the next pass sees the newer of. Waiting on any of those is a wait that answers nothing
 /// about a file that is perfectly readable.
-enum VaultDownloads {
+public enum VaultDownloads {
     /// How long the files a pass asked for are waited for. A bound, because the wait is a pass of
     /// the mirror not running and the next cue is seconds away.
-    static let timeout: Duration = .seconds(20)
+    public static let timeout: Duration = .seconds(20)
     /// How often the statuses are read while waiting.
-    static let interval: Duration = .milliseconds(250)
+    public static let interval: Duration = .milliseconds(250)
 
     /// What one warm-up did, for the diagnostics row.
-    struct Report: Equatable {
+    public struct Report: Equatable, Sendable {
         /// Files that were not downloaded when the pass began.
-        var asked: [String] = []
+        public var asked: [String] = []
         /// Of those, the ones iCloud Drive had delivered before the bound.
-        var arrived: [String] = []
+        public var arrived: [String] = []
         /// Files iCloud Drive refused to download, and what it said.
-        var refused: [String: String] = [:]
+        public var refused: [String: String] = [:]
 
-        var waiting: [String] { asked.filter { !arrived.contains($0) && refused[$0] == nil }.sorted() }
+        public init() {}
 
-        var isEmpty: Bool { asked.isEmpty }
+        public var waiting: [String] { asked.filter { !arrived.contains($0) && refused[$0] == nil }.sorted() }
+
+        public var isEmpty: Bool { asked.isEmpty }
 
         /// What the `memory` row says about it, or nothing when there was nothing to ask for.
-        var summary: String? {
+        public var summary: String? {
             guard !isEmpty else { return nil }
             var parts = ["downloaded \(arrived.count) of \(asked.count)"]
             if !waiting.isEmpty { parts.append("still waiting for \(waiting.count)") }
@@ -54,7 +56,7 @@ enum VaultDownloads {
     /// The walk is the same shape as the mirror's: hidden names are somebody else's business and
     /// are not descended into, and what is at a name is read from its own resource values rather
     /// than assumed from the walk.
-    static func pending(in folder: URL,
+    public static func pending(in folder: URL,
                         status: @Sendable (URL) -> URLUbiquitousItemDownloadingStatus? = Self.status) -> [String] {
         var out: [String] = []
         let base = plainPath(folder)
@@ -80,7 +82,7 @@ enum VaultDownloads {
     }
 
     /// Asks iCloud Drive for everything `pending` found and waits for it, up to the bound.
-    static func warm(_ folder: URL, timeout: Duration = Self.timeout,
+    public static func warm(_ folder: URL, timeout: Duration = Self.timeout,
                      status: @escaping @Sendable (URL) -> URLUbiquitousItemDownloadingStatus? = Self.status,
                      startDownload: @Sendable (URL) throws -> Void = { try FileManager.default.startDownloadingUbiquitousItem(at: $0) },
                      now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
@@ -114,7 +116,7 @@ enum VaultDownloads {
         return report
     }
 
-    static let status: @Sendable (URL) -> URLUbiquitousItemDownloadingStatus? = { url in
+    public static let status: @Sendable (URL) -> URLUbiquitousItemDownloadingStatus? = { url in
         try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
             .ubiquitousItemDownloadingStatus
     }

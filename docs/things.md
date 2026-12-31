@@ -42,7 +42,7 @@ Claude Code judges a write by where a link leads and denies one that leads out o
 
 Where there is nothing to link to, a file of the hub's has the link's name and says why, since a mind that finds nothing there makes a folder of its own.
 
-The hub's skills give the folder by its whole path, since Claude Code keeps a memory directory of its own and a mind told only of "the memory" writes there. iCloud Drive carries a change in its own time, so what the mind reads can be older than what the person has just ticked.
+The hub's skills give the folder by its whole path, since Claude Code keeps a memory directory of its own and a mind told only of "the memory" writes there. iCloud Drive carries a change in its own time, so what the mind reads can be older than what the person has just ticked. It also takes files off a Mac and leaves their names. macOS refuses such a file to an app like the hub unless the process asks for it to be brought, so the hub asks at launch, before the mind starts (`HubMemory.bringsWhatIsOpened`), and the mind's own reads wait for the file. `topo thing list` asks for everything missing under `things/` at once and waits up to 20 seconds (`VaultDownloads`); a Thing whose files are still away says so.
 
 The hub's mind opens no Thing on the person's phone, since replacing what is on their screen is theirs to do: its `topo thing` has `list` alone, and it tells them the title. The Mac draws no Things, since Topo Hub is a menu-bar app with no chat for one to be beside.
 
