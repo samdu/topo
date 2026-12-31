@@ -4,6 +4,24 @@ import TopoCore
 /// The transcript, read-only, on whatever screen it is given. The phone, the
 /// watch and the TV all show the same turns in the same order; what changes
 /// between them is the `Look` each platform defaults to.
+@MainActor enum PlaceProbe {
+    static var frames: [TurnRef: CGRect] = [:]
+    static var variant = 0
+}
+
+struct ProbeSettled: ViewModifier {
+    @State private var at: AnyHashable?
+    @ViewBuilder func body(content: Content) -> some View {
+        switch PlaceProbe.variant {
+        case 1: content.defaultScrollAnchor(.bottom, for: .sizeChanges)
+        case 2: content.scrollPosition(id: $at, anchor: .top)
+        case 3: content.scrollPosition(id: $at)
+        case 4: content.scrollPosition(id: $at, anchor: .center)
+        default: content
+        }
+    }
+}
+
 struct TranscriptView: View {
     let turns: [Turn]
     /// The reply being written, drawn as the newest turn: apart from the log's, so that a piece of
@@ -168,6 +186,7 @@ struct TranscriptView: View {
                         VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }
                     }
                 }
+                .scrollTargetLayout(isEnabled: PlaceProbe.variant >= 2)
                 ForEach(queued.before) { queued($0, drawing) }
                 if let draft, draft.drawer == .row {
                     DraftRow(draft: draft).id(Self.draftID)
@@ -184,6 +203,7 @@ struct TranscriptView: View {
             .background(alignment: .top) { lowering }
             #endif
         }
+        .modifier(ProbeSettled())
         #if os(iOS)
         // A drag down the transcript takes the keyboard down with the finger.
         .scrollDismissesKeyboard(.interactively)
@@ -609,7 +629,8 @@ struct RowDrawing {
             TurnRow(turn: turn, replay: replay, actions: actions, cue: cue?.reply == turn.ref ? cue : nil,
                     askAgain: askAgain(turn), between: between(turn)).equatable()
                 .onAppear { made.turns.insert(turn.ref) }
-                .onDisappear { made.turns.remove(turn.ref) }
+                .onDisappear { made.turns.remove(turn.ref); PlaceProbe.frames[turn.ref] = nil }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { PlaceProbe.frames[turn.ref] = $0 }
         case .work(let nonce):
             workRow(nonce)
         }
