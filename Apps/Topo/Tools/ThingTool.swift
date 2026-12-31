@@ -23,11 +23,13 @@ struct ThingTool: Tool {
     topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
     topo thing show NAME                open that Thing in front of the person, once its files are written
     topo thing draw NAME [WIDTH...] [--appearance light|dark]
-                                        draw that Thing without the person seeing it, the whole page with nothing left to
-                                        scroll, at each width in points, 240 to 1000, at most 4 (320, the width it has on
+                                        draw that Thing without the person seeing it, the whole page to its end,
+                                        at each width in points, 240 to 950, at most 4 (320, the width it has on
                                         this screen and 700 when none is named), in this phone's appearance
-                                        when none is named: a PNG for each piece, to Read, and what does not fit
-    topo thing look NAME                the page as the person has it open now, the whole of it, in the same way
+                                        when none is named: a PNG for each piece, to Read, and in words
+                                        what does not fit and what scrolls inside a box of its own; not for a live page
+    topo thing look NAME                what the person has on the screen of it now, as PNGs, and in words what is
+                                        scrolled out of sight
     topo thing shelf                    show the shelf of all of them
     topo thing agents NAME              the agents that worked on it: each one's id, when, and what for
     topo thing resume NAME ID           make that agent one you can go on with, by SendMessage to its ID
@@ -56,12 +58,14 @@ struct ThingTool: Tool {
         case ("look", 2):
             return await picture(arguments[1], as: "open") { [try await ThingCamera.live($0.slug)] }
         case ("draw", 2...):
-            guard let asked = Self.asked(Array(arguments.dropFirst(2))) else { return .usage("topo: thing draw takes NAME, at most 4 widths from 240 to 1000 and --appearance light or dark\n") }
+            guard let asked = Self.asked(Array(arguments.dropFirst(2))) else { return .usage("topo: thing draw takes NAME, at most 4 widths from 240 to 950 and --appearance light or dark\n") }
             let file = file
             return await picture(arguments[1], as: "drawn") { thing in
-                let widths = asked.widths.isEmpty ? Self.usualWidths : asked.widths
+                let widths = asked.widths.isEmpty ? Self.usualWidths(for: thing.slug) : asked.widths
                 let dark = asked.dark ?? (UITraitCollection.current.userInterfaceStyle == .dark)
                 let drawing = widths.map { width in Task { try await ThingCamera.draw(thing, width: width, dark: dark, other: file) } }
+                // One that fails ends the others.
+                defer { drawing.forEach { $0.cancel() } }
                 return try await withTaskCancellationHandler {
                     var seen: [ThingCamera.Seen] = []
                     for one in drawing { seen.append(try await one.value) }
@@ -103,9 +107,11 @@ struct ThingTool: Tool {
     }
 
     /// The narrowest phone, the width a Thing has here, and half a large iPad.
-    @MainActor static var usualWidths: [Int] {
+    @MainActor static func usualWidths(for slug: String) -> [Int] {
         let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }.first ?? CGRect(x: 0, y: 0, width: 402, height: 874)
-        let here = Int(ThingsPlan.plan(for: screen.size, inFront: true, putAway: false).frames(in: screen).things.width)
+        // Open, it has what the divider and the fold leave it.
+        let open = ThingHost.opened[slug]?.host?.web.flatMap { $0.window == nil ? nil : Int($0.bounds.width) }
+        let here = open ?? Int(ThingsPlan.plan(for: screen.size, inFront: true, putAway: false).frames(in: screen).things.width)
         return [320, min(max(here, ThingCamera.widths.lowerBound), ThingCamera.widths.upperBound), 700].reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 

@@ -234,7 +234,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     struct Opened { weak var host: ThingHost? }
     /// The pages in the person's view of the Things, for a picture of one (`ThingCamera`).
     static var opened: [String: Opened] = [:]
-    var isPictured = false
     /// Drawn for the mind and not opened by the person, who is asked nothing.
     var isDrawing = false
     /// Loaded, with nothing it asked for still out.

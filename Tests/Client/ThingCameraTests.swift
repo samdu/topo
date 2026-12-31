@@ -41,6 +41,81 @@ final class ThingCameraTests: XCTestCase {
         XCTAssertEqual(seen.notes, [])
     }
 
+    /// What is in the strip two pieces share is in both, at the same place.
+    func testPiecesMeet() async throws {
+        let seen = try await draw("<div style='height:950px;background:#f00'></div><div style='height:20px;background:#00f'></div><div style='height:630px;background:#0f0'></div>")
+        for piece in 0...1 {
+            XCTAssertEqual(try colour(seen, piece, x: 100, y: 945), [1, 0, 0])
+            XCTAssertEqual(try colour(seen, piece, x: 100, y: 960), [0, 0, 1])
+            XCTAssertEqual(try colour(seen, piece, x: 100, y: 975), [0, 1, 0])
+        }
+    }
+
+    /// A box with a height of its own is not opened by a taller view, and leaves no blank page behind it.
+    func testABoxThatStaysShutIsSaidAndNotGrownFor() async throws {
+        let rows = "<div style='height:1800px;background:#0f0'></div>"
+        let log = try await draw("<div style='height:100px'></div><div id=log style='max-height:300px;overflow:auto'>\(rows)</div>")
+        XCTAssertEqual(log.height, 800)
+        XCTAssertEqual(log.pieces.count, 1)
+        XCTAssertTrue(log.notes.contains { $0.contains("div#log") && $0.contains("0 to 300 of its 1800") }, "\(log.notes)")
+        let field = try await draw("<textarea id=note rows=6></textarea><script>note.value = 'line\\n'.repeat(60)</script>")
+        XCTAssertEqual(field.height, 800)
+        XCTAssertTrue(field.notes.contains { $0.contains("textarea#note") }, "\(field.notes)")
+        // Beside a list that is opened, a taller one that is not adds nothing.
+        let both = try await draw("<div style='height:100vh;display:flex;flex-direction:column'><div id=log style='height:200px;flex:none;overflow:auto'>\(rows)\(rows)</div><div style='flex:1;overflow:auto'><div style='height:1000px;background:#f00'></div></div></div>")
+        XCTAssertEqual(both.height, 1200)
+        XCTAssertEqual(try colour(both, 1, x: 100, y: 1190), [1, 0, 0])
+    }
+
+    /// A first screen as tall as the view would take every point the view gains.
+    func testAPageThatGrowsWithItsViewIsScrolledThrough() async throws {
+        let seen = try await draw("<div style='height:100vh;background:#f00'></div><div style='height:1000px;background:#0f0'></div><div style='height:60px;background:#00f'></div>")
+        XCTAssertEqual(seen.height, 1860)
+        XCTAssertEqual(seen.pieces.last?.to, 1860)
+        XCTAssertEqual(try colour(seen, 0, x: 100, y: 700), [1, 0, 0])
+        XCTAssertEqual(try colour(seen, 1, x: 100, y: 1000), [0, 1, 0])
+        XCTAssertEqual(try colour(seen, seen.pieces.count - 1, x: 100, y: 1850), [0, 0, 1])
+    }
+
+    /// WebKit never answers for such a page. The drawing ends all the same, and its view goes.
+    func testAPageThatNeverRestsIsGivenUpOnAndLetGo() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let page = try thing("<p>busy</p><script>for(;;){}</script>"), windows = scene.windows.count
+        func drawing(_ patience: Duration) -> Task<ThingCamera.Seen, any Error> {
+            Task { try await ThingCamera.draw(page, width: 320, dark: false, other: { _, _ in nil }, patience: patience) }
+        }
+        for cancelled in [false, true] {
+            weak var web: WKWebView?
+            let task = drawing(.seconds(2))
+            for _ in 0..<50 where web == nil {
+                try await Task.sleep(for: .milliseconds(20))
+                autoreleasepool { web = scene.windows.first { $0.windowLevel == .normal - 1 }?.rootViewController?.view.subviews.compactMap { $0 as? WKWebView }.first }
+            }
+            XCTAssertNotNil(web)
+            if cancelled {
+                try await Task.sleep(for: .seconds(4))
+                task.cancel()
+            }
+            let began = ContinuousClock.now
+            do {
+                _ = try await task.value
+                XCTFail("pictured though it never rests")
+            } catch { XCTAssertEqual(error is CancellationError, cancelled, "\(error)") }
+            XCTAssertLessThan(ContinuousClock.now - began, cancelled ? .seconds(2) : .seconds(25))
+            for _ in 0..<50 where web != nil { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertNil(web, "its process runs on")
+            XCTAssertEqual(scene.windows.count, windows)
+        }
+    }
+
+    func testALivePageIsNotDrawn() async throws {
+        let live = try XCTUnwrap(Thing.read([VaultPath("things/live/thing.json")!: #"{"url": "https://one.example/"}"#]).first)
+        do {
+            _ = try await ThingCamera.draw(live, width: 320, dark: false, other: { _, _ in nil })
+            XCTFail("drawn")
+        } catch { XCTAssertTrue(error is ThingRefusal, "\(error)") }
+    }
+
     func testAListThatScrollsInsideAPageIsOpenedOut() async throws {
         let seen = try await draw("<div style='height:100vh;display:flex;flex-direction:column'><div style='height:50px;background:#f00'></div><div style='flex:1;overflow:auto'><div style='height:2000px;background:#0f0'></div><div style='height:60px;background:#00f'></div></div></div>")
         XCTAssertEqual(seen.height, 2110)
@@ -69,9 +144,10 @@ final class ThingCameraTests: XCTestCase {
         XCTAssertEqual(try colour(dark, 0, x: 10, y: 200), [0, 0, 0])
     }
 
-    /// The page the person has, with what it holds, and left as it was.
+    /// What the person has on the screen, with what the page holds, and left as it was: a page sees
+    /// itself resized or scrolled.
     func testTheOpenPageIsPicturedAsItStands() async throws {
-        let host = ThingHost(try thing("<div id=top style='height:1800px;background:#f00'></div><div style='height:200px;background:#00f'></div>", slug: "live"))
+        let host = ThingHost(try thing("<div id=top style='height:1800px;background:#f00'></div><div id=list style='height:200px;overflow:auto'><div style='height:900px'></div></div><script>let n = 0; addEventListener('resize', () => n++); addEventListener('scroll', () => n++, true)</script>", slug: "live"))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene), frame = CGRect(x: 0, y: 100, width: 320, height: 500)
         window.rootViewController = UIViewController()
@@ -93,10 +169,15 @@ final class ThingCameraTests: XCTestCase {
         host.failed = { _ in }
         _ = try await web.callAsyncJavaScript("top.style ? 0 : 0; document.getElementById('top').style.background = '#0f0'", arguments: [:], in: nil, contentWorld: .page)
         web.scrollView.contentOffset.y = 300
+        _ = try await web.callAsyncJavaScript("list.scrollTop = 250; await new Promise(done => setTimeout(done, 300)); n = 0", arguments: [:], in: nil, contentWorld: .page)
         let seen = try await ThingCamera.live("live")
         XCTAssertEqual(seen.height, 2000)
-        XCTAssertEqual(try colour(seen, 0, x: 100, y: 10), [0, 1, 0], "changed since it was loaded")
-        XCTAssertEqual(try colour(seen, seen.pieces.count - 1, x: 100, y: 1990), [0, 0, 1])
+        XCTAssertEqual(seen.pieces.map { [$0.from, $0.to] }, [[300, 800]])
+        XCTAssertEqual(try colour(seen, 0, x: 100, y: 310), [0, 1, 0], "changed since it was loaded")
+        XCTAssertTrue(seen.notes.contains { $0.contains("300 to 800 of the page's 2000") }, "\(seen.notes)")
+        XCTAssertTrue(seen.notes.contains { $0.contains("div#list") && $0.contains("250 to 450 of its 900") }, "\(seen.notes)")
+        let after = try await web.callAsyncJavaScript("await new Promise(done => setTimeout(done, 300)); return n + ' ' + list.scrollTop", arguments: [:], in: nil, contentWorld: .page) as? String
+        XCTAssertEqual(after, "0 250")
         XCTAssertEqual(web.frame, frame)
         XCTAssertEqual(web.scrollView.contentOffset.y, 300)
         XCTAssertEqual(window.rootViewController?.view.subviews.count, 1)
