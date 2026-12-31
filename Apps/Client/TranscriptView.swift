@@ -13,8 +13,7 @@ import TopoCore
     func start(_ made: TranscriptView.MadeRows) {
         self.made = made
         guard link == nil, let path = ProcessInfo.processInfo.environment["PLACE_LOG"] else { return }
-        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
-        file = FileHandle(forWritingAtPath: path); file?.seekToEndOfFile()
+        file = FileHandle(fileDescriptor: open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644))
         link = CADisplayLink(target: self, selector: #selector(tick)); link?.add(to: .main, forMode: .common)
     }
     @objc private func tick() {
@@ -118,6 +117,9 @@ struct TranscriptView: View {
         var frames: [AnyHashable: CGRect] = [:]
         var seen = ReaderPlace.Seen(size: .zero, below: 0)
         var phase = ScrollPhase.idle
+        /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
+        /// finger's, which it would undo at the next layout.
+        let top = TopRow()
         /// Puts the reader back, for as long after a layout at another size as rows are being measured.
         var settle: (() -> Void)?
         var settling: Task<Void, Never>?
@@ -181,14 +183,19 @@ struct TranscriptView: View {
             }
             .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
-            .onChange(of: draft?.drawer) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: draft?.drawer) { _, _ in if followsDraft { scroll(proxy, animated: true) } }
             // Only while the row draws them: words typed in the pane's field move nothing here,
             // so someone scrolled back to read an older turn while writing is left reading it.
-            .onChange(of: draft?.followed) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: draft?.followed) { was, now in
+                if was != nil && now != nil || followsDraft { scroll(proxy, animated: true) }
+            }
             .onChange(of: queued.before.last?.id) { _, _ in scroll(proxy, animated: true) }
             .onChange(of: queued.after.last?.id) { _, _ in scroll(proxy, animated: true) }
             // A reply the guest wrote ahead of iCloud arrives under words already drawn.
-            .onChange(of: end) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: end) { was, now in
+                let isDraft = [was, now].contains(AnyHashable(Self.draftID))
+                if !isDraft || followsDraft { scroll(proxy, animated: true) }
+            }
             .onChange(of: unsavedWords) { _, _ in scroll(proxy, animated: true) }
             // The live turn's work grows under the newest turn before any word of the reply.
             .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in scroll(proxy, animated: true) }
@@ -200,6 +207,9 @@ struct TranscriptView: View {
             // block once it says it has been made — however tall the row, and wherever in it.
             .onChange(of: cue?.serial) { _, _ in
                 guard let cue else { return }
+                #if os(iOS)
+                made.top.id = nil
+                #endif
                 guard made.turns.contains(cue.reply) else {
                     made.pending = cue.place
                     proxy.scrollTo(cue.reply, anchor: nil)
@@ -250,7 +260,7 @@ struct TranscriptView: View {
                     }
                 }
                 #if os(iOS)
-                .scrollTargetLayout()
+                .scrollTargetLayout(isEnabled: !PlaceLog.off)
                 #endif
                 ForEach(queued.before) { queued($0, drawing) }
                 if let draft, draft.drawer == .row {
@@ -269,7 +279,7 @@ struct TranscriptView: View {
             #endif
         }
         #if os(iOS)
-        .modifier(TopRowStays())
+        .modifier(TopRowStays(top: made.top))
         // A drag down the transcript takes the keyboard down with the finger.
         .scrollDismissesKeyboard(.interactively)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -404,9 +414,21 @@ struct TranscriptView: View {
         #endif
     }
 
+    /// Whether the row coming or going takes the transcript to its end: for a turn on its way, and
+    /// for a reader who is there. The keyboard moves unsent words between the row and the glass, and
+    /// a reader further up is left there by it.
+    private var followsDraft: Bool {
+        #if os(iOS)
+        PlaceLog.off || draft?.state == .inFlight || made.place == .end
+        #else
+        true
+        #endif
+    }
+
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
         #if os(iOS)
+        if made.top.id != nil { made.top.id = nil }
         made.place = .end
         made.toEnd = animated ? .now + 1 : .distantPast
         #endif
@@ -424,11 +446,20 @@ struct TranscriptView: View {
 /// again. It keeps the row's edge, not the words in it, and nothing of a reader at the end
 /// (`ReaderPlace`). The rows are known by `AnyHashable`, and an ID of any other type finds none.
 private struct TopRowStays: ViewModifier {
-    @State private var top: AnyHashable?
+    @Bindable var top: TopRow
 
+<<<<<<< HEAD
     @ViewBuilder func body(content: Content) -> some View {
         if PlaceLog.off { content } else { content.scrollPosition(id: $top, anchor: .top) }
     }
+=======
+    func body(content: Content) -> some View { content.scrollPosition(id: $top.id, anchor: .top) }
+}
+
+/// Observed by `TopRowStays` alone, so a row passing the top runs nothing of the transcript.
+@MainActor @Observable final class TopRow {
+    var id: AnyHashable?
+>>>>>>> buddy/reader-keeps-place
 }
 #endif
 

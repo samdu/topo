@@ -4,9 +4,8 @@ final class PlaceAppTests: XCTestCase {
     @MainActor private func run(off: Bool) throws {
         let path = ProcessInfo.processInfo.environment["PLACE_LOG"] ?? "/tmp/th-place-app.log"
         func mark(_ what: String) {
-            if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
-            guard let file = FileHandle(forWritingAtPath: path) else { return }
-            file.seekToEndOfFile(); file.write(Data("== \(off ? "main" : "fix") \(what)\n".utf8)); try? file.close()
+            let file = FileHandle(fileDescriptor: open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644), closeOnDealloc: true)
+            file.write(Data("\(String(format: "%.3f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))) == \(off ? "main" : "fix") \(what)\n".utf8))
         }
         func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
         for up in [0, 1, 4] {
