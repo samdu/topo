@@ -52,7 +52,7 @@ enum ThingCamera {
             (top, bottom) = (rect.maxY - overlap, rect.maxY)
         } while bottom < size.height && seen.pieces.count < most
         if !host.isReady || web.isLoading { seen.notes.append("it was still loading or asking when this was taken") }
-        if CGFloat(measured.height) > size.height + 1 { seen.notes.append("they have \(Int(above)) to \(Int(above + size.height)) of the page's \(seen.height) points on the screen; the rest is not pictured") }
+        if CGFloat(measured.height) > size.height + 1 { seen.notes.append("it is scrolled to \(Int(above)) to \(Int(above + size.height)) of the page's \(seen.height) points; the rest is not pictured") }
         seen.notes += measured.notes
         return seen
     }
@@ -197,7 +197,7 @@ enum ThingCamera {
         seen.height = Int(height)
         if !settled { seen.notes.append("it was still loading, asking or moving when this was taken") }
         if done < height - 1 { seen.notes.append("the rest, from \(Int(done)) to \(Int(height)) points, is not pictured") }
-        if scrolled { seen.notes.append("it was scrolled for these; what stays put as it scrolls is in the first and the last") }
+        if scrolled { seen.notes.append("it was scrolled for these, so what stays put as it scrolls can be in one and not in the next") }
         seen.notes += measured.notes
         return seen
     }
@@ -285,7 +285,7 @@ enum ThingCamera {
     }
 
     private static let script = """
-    const camera = globalThis.topoCamera ??= {shut: new Set(), was: new Map(), all: 0, over: 0, high: 0, page: false, stop: false, locked: false};
+    const camera = globalThis.topoCamera ??= {shut: new Set(), was: new Map(), all: 0, over: 0, high: 0, page: false, stop: false, start: innerHeight, locked: false};
     const wide = [], cut = [], inside = [], also = [], told = new Set(), left = new Map();
     const few = all => all.length > 6 ? [...all.slice(0, 6), 'and ' + (all.length - 6) + ' more'] : all;
     const name = e => {
@@ -307,7 +307,10 @@ enum ThingCamera {
       if (style.visibility === 'hidden') continue;
       // A list left no height at all is the one most worth saying.
       if (!box.height && !(/auto|scroll/.test(style.overflowY) && e.scrollHeight > 1)) continue;
-      if (/fixed|sticky/.test(style.position) && box.width > innerWidth / 2 && box.height < innerHeight / 3) bars.push(box);
+      // What stays put over the page: a fixed box, or a sticky one held at its own edge. One as tall as the view is its ground.
+      const held = style.position === 'fixed' || style.position === 'sticky'
+        && (Math.abs(box.top - parseFloat(style.top)) < 1 || Math.abs(innerHeight - box.bottom - parseFloat(style.bottom)) < 1);
+      if (held && box.width > innerWidth / 2 && box.height < innerHeight * 0.9 && box.bottom > 0 && box.top < innerHeight) bars.push(box);
       if (/auto|scroll/.test(style.overflowY)) {
         if (e.scrollHeight > e.clientHeight + 1) {
           left.set(e, e.scrollHeight - e.clientHeight);
@@ -336,13 +339,16 @@ enum ThingCamera {
     const scroller = own && room(body) > room(outer) ? body : outer;
     if (asking === 'place' && to >= 0) scroller.scrollTo({top: Math.min(to, room(scroller)), behavior: 'instant'});
     const at = Math.min(scroller.scrollTop, room(scroller));
-    // Bars one under another at either edge, each beginning where the last ends.
+    // Clear of every bar, by the half of the view it is in, wherever in it the bar floats.
     let above = 0, below = 0;
-    for (const box of bars.sort((a, b) => a.top - b.top)) if (box.top <= above + 1 && box.bottom > above) above = box.bottom;
-    for (const box of bars.sort((a, b) => b.bottom - a.bottom)) if (box.bottom >= innerHeight - below - 1 && box.top < innerHeight - below) below = innerHeight - box.top;
-    if (above + below > innerHeight / 2) { also.push('what stays put covers over half of it'); above = below = 0; }
+    for (const box of bars) {
+      if (box.top + box.bottom < innerHeight) above = Math.max(above, box.bottom);
+      else below = Math.max(below, innerHeight - box.top);
+    }
+    if (above + below > innerHeight * 0.85) { also.push('what stays put leaves almost none of the page to see, and some of it is behind that in these'); above = below = 0; }
     const [rootY, bodyY] = [root, body].map(e => e ? getComputedStyle(e).overflowY : 'visible');
-    if (over > 1 && /hidden|clip/.test(own ? bodyY : rootY !== 'visible' ? rootY : bodyY)) camera.locked = true;
+    // By the page as it was opened: made taller, it may have nothing to scroll.
+    if (innerHeight === camera.start) camera.locked = over > 1 && /hidden|clip/.test(own ? bodyY : rootY !== 'visible' ? rootY : bodyY);
     if (camera.locked) also.push('the page is longer than its view and its overflow is hidden, so the person cannot scroll to what is past their screen');
     const moving = document.getAnimations().filter(a => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime)).length;
     const need = camera.stop ? 0 : Math.max(camera.page || over <= 1 ? 0 : over, ...[...left].filter(([e]) => !camera.shut.has(e)).map(([, hidden]) => hidden));
