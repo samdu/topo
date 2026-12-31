@@ -883,8 +883,7 @@ public actor HubMind {
     }
 
     /// The model a turn is answered with: the person's choice in the zone (`ModelChoice`), which
-    /// the device they hold says before it hands this Mac a turn, or this Mac's own picker where no
-    /// device has said. A pass is handed the choice by the runner, read in the request that reads
+    /// the device it is made on says at once, or this Mac's own copy where no device has said. A pass is handed the choice by the runner, read in the request that reads
     /// the log's newest turns, and only by a pass with a turn to answer
     /// (`answerPending(since:choosingFrom:)`).
     private static func chosen(said: ClaudeModel?, picker: @Sendable () -> ClaudeModel) -> ClaudeModel {

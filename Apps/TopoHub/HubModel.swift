@@ -63,10 +63,10 @@ final class HubModel {
     private(set) var mindOn: Bool
     /// What the mind last said of itself; nil until it is made.
     private(set) var mind: HubMind.Snapshot?
-    /// The model the mind answers with: the phone's choices and default, kept on this Mac.
-    var model: ClaudeModel {
-        didSet { UserDefaults.standard.set(model.rawValue, forKey: Self.modelKey) }
-    }
+    /// The conversation's model, one for every device (`SharedModel`), as the menu draws it: read
+    /// from the zone by the run loop, and set by `choose(_:)`.
+    private(set) var model: ClaudeModel
+    private let shared: SharedModel
     /// Whether a phone that nudges this Mac is sent its turn's reply as the mind writes it, over
     /// the nudge's channel (`ReplyFrame`, `NudgeKey`, `docs/hub.md`, *The reply as it is written*):
     /// on by default, kept in the hub's defaults under `streamKey`.
@@ -80,7 +80,7 @@ final class HubModel {
     /// Where the mind's home is.
     let mindRoot: URL
 
-    nonisolated static let modelKey = "model"
+    nonisolated static let modelKey = SharedModel.key
     /// Whether each reply is also sent to the person's devices as a notification; on unless set false.
     nonisolated static let replyPushKey = "reply.push"
     nonisolated static let streamKey = "stream.replies"
@@ -137,7 +137,8 @@ final class HubModel {
         database = store == .cloudKit ? CloudKitRecordDatabase() : InMemoryRecordDatabase()
         // The first line the hub writes: which records it is about to touch.
         Self.log.notice("hub store \(self.store.rawValue, privacy: .public)")
-        model = UserDefaults.standard.string(forKey: Self.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default
+        shared = SharedModel(defaults: .standard, database: database)
+        model = shared.model
         streams = Self.streamsNow
         mindOn = MindSwitch.persisted(key: launch.switchKey)
         if store == .cloudKit {
@@ -388,6 +389,7 @@ final class HubModel {
             await saveNudgeKey()
             await followSwitch()
             await refreshLease()
+            await followModel()
             handshakesFailed = await server?.handshakesFailed ?? 0
             writeStatus()
             await refreshDevices()
@@ -671,6 +673,25 @@ final class HubModel {
     }
 
     /// Reads the lease for the menu, and what the mind says of itself. Reads only.
+    /// The menu's picker: this Mac's choice of model, said to the other devices at once.
+    func choose(_ model: ClaudeModel) {
+        shared.choose(model)
+        self.model = model
+        // Before this Mac knows its own id, the run loop's first round says it (`followModel`).
+        if !device.rawValue.isEmpty { Task { [shared, device] in await shared.say(by: device) } }
+    }
+
+    /// The model as the zone says it, for the menu; a choice made here that could not be said is
+    /// said again. The mind reads the record itself for each turn (`HubMind`).
+    private func followModel() async {
+        let changes = shared.changes
+        if let read = try? await database.fetch([ModelChoice.recordID]) {
+            shared.take(read[ModelChoice.recordID], since: changes)
+            if model != shared.model { model = shared.model }
+        }
+        if shared.needsSaying { await shared.say(by: device) }
+    }
+
     private func refreshLease() async {
         if let record = try? await database.fetch(Lease.recordID) { lease = Lease(record: record) }
         if let hubMind { mind = await hubMind.snapshot() }

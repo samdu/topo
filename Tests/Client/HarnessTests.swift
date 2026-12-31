@@ -1414,6 +1414,43 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(second, .fable)
     }
 
+    /// One model for the conversation: chosen on one device, every other draws it from its next
+    /// read. Mutant: a device behind the choice sending a turn, and its own older model with it.
+    func testTheModelChosenOnOneDeviceIsEveryDevicesAndNoneBehindUndoesIt() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport())
+        phone.model = .opus
+        try await eventually("the choice said") { try await ModelChoice.read(from: db) == .opus }
+        await pad.refresh()
+        XCTAssertEqual(pad.model, .opus)
+        pad.model = .fable
+        try await eventually("the newer choice said") { try await ModelChoice.read(from: db) == .fable }
+        XCTAssertEqual(phone.model, .opus, "control: the phone has not read it yet")
+        await phone.send("bins?")
+        let said = try await ModelChoice.read(from: db)
+        XCTAssertEqual(said, .fable)
+        await phone.refresh()
+        XCTAssertEqual(phone.model, .fable)
+    }
+
+    /// A phone or a pad running the mind answers another device's turn with the choice in the
+    /// zone. Mutant: the pass given this device's own copy, which has not been read since.
+    func testAPassAnswersWithTheModelChosenOnAnotherDevice() async throws {
+        let db = InMemoryRecordDatabase()
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport((200, reply("tomorrow"))))
+        try await ModelChoice.say(.fable, by: phone, to: db)
+        try await limb(db, "bins?")
+        XCTAssertEqual(pad.model, .sonnet)
+        let marks = Said()
+        await Perf.$observer.withValue({ mark in Task { @MainActor in marks.add(mark) } }) { await pad.answerPending() }
+        let texts = try await log(db).map(\.text)
+        XCTAssertEqual(texts, ["bins?", "tomorrow"])
+        try await eventually("the model's mark") { marks.texts.contains("turn.pass.model fable") }
+        XCTAssertEqual(pad.model, .fable)
+    }
+
     /// A limb's turn that names a file kept here carries it for the device that answers: saved in
     /// the zone under the turn's nonce before the turn, so the hub finds it as it reads the turn
     /// (#859). One that names none, or one this phone cannot read, saves nothing and the turn goes.

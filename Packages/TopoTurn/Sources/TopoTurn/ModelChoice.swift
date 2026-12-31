@@ -2,9 +2,8 @@ import Foundation
 import TopoCore
 
 /// The person's choice of model, where every device can read it: one record in the zone
-/// (`ModelChoice`, `choice/model`), which a device writes when it hands a turn to another device
-/// to answer and its slider says otherwise, and which the hub reads when it has a turn to answer.
-/// So the model a hub answers with is the one chosen on the device the person is holding.
+/// (`ModelChoice`, `choice/model`), which the device a choice is made on writes at once, every
+/// device follows (`SharedModel`), and whichever runs the mind reads when it has a turn to answer.
 ///
 /// A record of its own rather than a field of the turn, because a save the schema refuses
 /// (a build that writes it against an environment it was never deployed to) loses only the

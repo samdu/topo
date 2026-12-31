@@ -12,7 +12,7 @@ import TopoUserland
 @MainActor
 @Observable
 final class Harness {
-    static let modelKey = "model"
+    static let modelKey = SharedModel.key
 
     private(set) var turns: [Turn] = []
     /// A read of the log has returned, with turns or with none: what the transcript draws is the
@@ -265,6 +265,7 @@ final class Harness {
     private let ensureZone: @Sendable () async throws -> Void
     /// Where the unsettled turns and the model setting are kept.
     private let defaults: UserDefaults
+    private let shared: SharedModel
     /// What answers: the runner asks it, and the harness asks it what is unresolved.
     let brain: any Brain
     /// How the lease this harness makes waits between heartbeats.
@@ -488,6 +489,7 @@ final class Harness {
         self.device = device
         self.ensureZone = ensureZone
         self.defaults = defaults
+        shared = SharedModel(defaults: defaults, database: self.database.answering(within: LeaseTiming.standard.patience))
         self.brain = brain
         self.relay = relay
         self.leaseSleep = leaseSleep
@@ -543,20 +545,43 @@ final class Harness {
     /// What `model` is called: the look's name for it, or its family's where the look has none.
     func name(of model: ClaudeModel) -> String { mind.name(model.rawValue) ?? model.displayName }
 
-    /// The model setting. A change reaches the brain at once, which for the guest replaces the
-    /// resident process at its next idle moment, never in the middle of a turn. What the brain is
-    /// told is the setting as it is when the telling runs, not as it was set: two choices made
-    /// in a moment set it twice, and the last of them is what must stand.
+    /// The conversation's model, one for every device (`SharedModel`). Set by the person's choice
+    /// here, which is said to the other devices at once; another device's is taken as the log is
+    /// read (`refresh`) and as a pass answers (`chosen(said:since:)`).
     var model: ClaudeModel {
-        get { defaults.string(forKey: Self.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default }
+        get { shared.model }
         set {
-            defaults.set(newValue.rawValue, forKey: Self.modelKey)
-            let brain = brain
-            Task { [weak self] in
-                guard let self else { return }
-                await brain.use(model: self.model)
-            }
+            shared.choose(newValue)
+            useModel()
+            Task { [shared, device] in await shared.say(by: device) }
         }
+    }
+
+    /// Tells the brain the model, which for the guest replaces the resident process at its next
+    /// idle moment, never in the middle of a turn. What the brain is told is the model as it is
+    /// when the telling runs, not as it was set: two choices made in a moment set it twice, and
+    /// the last of them is what must stand.
+    private func useModel() {
+        let brain = brain
+        Task { [weak self] in
+            guard let self else { return }
+            await brain.use(model: self.model)
+        }
+    }
+
+    /// The choice in the zone as a read begun at `since` found it, taken as this device's unless
+    /// one made here is still to be said, which is then said again.
+    private func takeModel(_ record: Record?, since: Int) {
+        if shared.take(record, since: since) { useModel() }
+        if shared.needsSaying { Task { [shared, device] in await shared.say(by: device) } }
+    }
+
+    /// The model a pass answers with: what the zone says as the pass read it, or the choice made
+    /// here that is newer.
+    private func chosen(said: ClaudeModel?, since: Int) -> ClaudeModel {
+        let model = if let said, since == shared.changes, !shared.isUnsaid { said } else { self.model }
+        Perf.mark("turn.pass.model \(model.rawValue)")
+        return model
     }
 
     /// When the mind's context is compacted by itself. A change reaches the brain at once, as
@@ -804,8 +829,12 @@ final class Harness {
         let reads = self.reads
         await readUnsaved()
         do {
-            let transcript = try await log.read()
+            // The choice of model comes in the request that completes the read.
+            let changes = shared.changes
+            let read = try await log.probed(try await log.feed(), also: [ModelChoice.recordID])
+            let transcript = read.transcript
             guard self.reads == reads else { return false }
+            takeModel(read.fetched[ModelChoice.recordID], since: changes)
             let dropped = turns.filter { transcript[$0.ref] == nil }.count
             if dropped > 0 { Perf.mark("chat.refresh.dropped \(dropped)") }
             turns = transcript.ordered
@@ -1391,8 +1420,8 @@ final class Harness {
                 status = "Saving what you said…"
                 // The person's choice of model is what the other device answers this turn with:
                 // said before the turn is saved, while the log is read, so it is there to be read
-                // when that device answers. A choice that cannot be said leaves the turn to that
-                // device's own setting; the turn goes either way.
+                // when that device answers. A choice that cannot be said leaves the turn to the one
+                // the zone holds; the turn goes either way.
                 // Bounded per request, so a stalled save holds the turn no longer than the lease's
                 // patience; a choice that ran out is a choice unsaid.
                 let saying = choiceSaid ?? sayChoice()
@@ -1453,15 +1482,10 @@ final class Harness {
         return false
     }
 
-    /// The person's choice of model said in the zone (`ModelChoice`), one fetch by ID and a save
-    /// only when the record says otherwise, bounded per request by the lease's patience; a choice
-    /// that cannot be said is marked and leaves the turn to the answering device's own setting.
-    private func sayChoice() -> Task<Void, Never> {
-        let model = self.model, database = self.database.answering(within: LeaseTiming.standard.patience), device = self.device
-        return Task {
-            do { try await ModelChoice.say(model, by: device, to: database) } catch { Perf.mark("turn.model.unsaid") }
-        }
-    }
+    /// A choice of model made here that the zone has not been given (`SharedModel.say`), given it
+    /// before another device answers this turn: one fetch by ID and a save, bounded per request by
+    /// the lease's patience, and nothing at all when there is none.
+    private func sayChoice() -> Task<Void, Never> { Task { [shared, device] in await shared.say(by: device) } }
 
     /// The file `text` names (`AttachmentLine`) saved in the zone for the device that answers the
     /// turn (`TurnAttachment`, `attachment/<nonce>`, create-only), or nil when the words name none
@@ -2097,7 +2121,10 @@ final class Harness {
             }
             guard let runner, self.login == login else { return }
             defer { keepStanding(of: runner, under: login) }
-            let answered = try await runner.answerPending(model: model)
+            let changes = shared.changes, kept = model
+            let answered = try await runner.answerPending(since: nil, choosingFrom: { [weak self] said in
+                await self?.chosen(said: said, since: changes) ?? kept
+            })
             // A sign-out during the pass: what it found is for a screen that has gone.
             guard self.login == login else { return }
             clearPassFailure()
