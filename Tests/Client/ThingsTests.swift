@@ -669,6 +669,9 @@ final class ThingsTests: XCTestCase {
                              agents: { _ in [] }, putBack: { _ in nil })
         let list = await tool.run(["list"])
         XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
+        let shown = await tool.run(["show", "a"])
+        XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
+        XCTAssertFalse(shown.text.contains("AGENTS.md"), shown.text)
     }
 
     /// The hub may not open one on the phone: `thing` is no tool of a remote call's.
