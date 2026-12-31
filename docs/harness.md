@@ -8,6 +8,7 @@ How a turn is taken on the phone: the runner, the one seam to a model, the row a
 - `Harness.withdraw` takes words back only on a read of the log that lacks them, never while an attempt on them may be landing, and a cancel only after `Brain.claim` says the guest has not begun on them (*A turn ahead of iCloud*).
 - Words the phone's brain has begun on (`Brain.began`) are this phone's to answer: the runner takes the lease back from a hub rather than save them as a limb's turn, since the hub would run their tools a second time, and a take-back that fails leaves the turn `unsaved`.
 - A share, a Shortcut's turn, a timer's press and a composer pick are kept only through `ShareStore.keep` under the login the door names, and become one turn: on the line under the record's nonce before the record is removed, its marking line ahead of anything another app handed over (*The share sheet*).
+- The conversation has one model, the last the person chose on any device: a device writes the `ModelChoice` record only for a choice made on it that is later than the record's, and nothing but `SharedModel` sets the device's copy.
 - What was shared, a note, a prompt, a timer's words and a file's name or path appear in no log line or mark.
 
 ## The runner and the brain

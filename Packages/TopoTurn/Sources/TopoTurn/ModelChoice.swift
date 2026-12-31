@@ -28,7 +28,7 @@ public enum ModelChoice {
     public static func made(_ record: Record) -> Date { record.date("at") ?? .distantPast }
 
     /// Makes the record say `model`, chosen on `device` at `at`: nothing when it already does,
-    /// and nothing when it holds a later choice, which is returned. Otherwise a compare-and-set
+    /// chosen then, and nothing when it holds a later choice, which is returned. Otherwise a compare-and-set
     /// over the version read, tried again when another device wrote between, and thrown when it
     /// keeps losing.
     @discardableResult
@@ -36,7 +36,7 @@ public enum ModelChoice {
         var current = try await database.fetch(recordID), tries = 0
         while true {
             if let current, made(current) > at { return current }
-            if current?.string("model") == model.rawValue { return nil }
+            if let current, current.string("model") == model.rawValue, made(current) >= at { return nil }
             let record = Record(type: recordType, id: recordID, fields: [
                 "model": .string(model.rawValue),
                 "device": .string(device.rawValue),

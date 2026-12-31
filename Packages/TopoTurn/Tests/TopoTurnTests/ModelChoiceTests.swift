@@ -9,12 +9,18 @@ import TopoCoreTesting
     @Test func aChoiceIsSaidOnceAndReadAsTheFamily() async throws {
         let db = InMemoryRecordDatabase()
         #expect(try await ModelChoice.read(from: db) == nil)
-        try await ModelChoice.say(.opus, by: DeviceID("ios-1a2b3c4d"), to: db)
+        let noon = Date(timeIntervalSince1970: 1_800_000_000)
+        try await ModelChoice.say(.opus, at: noon, by: DeviceID("ios-1a2b3c4d"), to: db)
         #expect(try await ModelChoice.read(from: db) == .opus)
         let tag = await db.current(ModelChoice.recordID)?.changeTag
         // Said again: nothing written.
-        try await ModelChoice.say(.opus, by: DeviceID("ios-1a2b3c4d"), to: db)
+        try await ModelChoice.say(.opus, at: noon, by: DeviceID("ios-1a2b3c4d"), to: db)
         #expect(await db.current(ModelChoice.recordID)?.changeTag == tag)
+        // Chosen again later: a choice made between the two, landing after, does not stand.
+        try await ModelChoice.say(.opus, at: noon + 60, by: DeviceID("ios-1a2b3c4d"), to: db)
+        let later = try await ModelChoice.say(.fable, at: noon + 30, by: DeviceID("ios-99999999"), to: db)
+        #expect(ModelChoice.said(by: later) == .opus)
+        #expect(try await ModelChoice.read(from: db) == .opus)
         // Another device's choice replaces it.
         try await ModelChoice.say(.fable, by: DeviceID("ios-99999999"), to: db)
         #expect(try await ModelChoice.read(from: db) == .fable)
