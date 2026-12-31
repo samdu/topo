@@ -46,12 +46,14 @@ judgement:
      (`update-ref -d` with the old value), so a commit landing at any point
      is never dropped;
   5. reports a ready PR that needs a person, once, and again only when the
-     PR itself changes: a verdict that blocks, a green PR with Proof boxes
-     unticked, a ready PR with no validate run, a run cancelled again
-     after its rerun, and a PR nothing has touched for `IDLE` while no run
-     is in progress. A draft is its engineer's: its runs are never read by
-     this step, and it is reported only for a ticked device box. Any open
-     PR, a draft included, whose head has had a validate run for
+     PR itself changes: a green PR with Proof boxes unticked, a ready PR
+     with no validate run, a run cancelled again after its rerun, and a PR
+     nothing has touched for `IDLE` while no run is in progress. A draft is
+     its engineer's: it is reported only for a ticked device box and a
+     verdict that blocked its head. A ticked draft, and a blocking verdict
+     on any PR, are said once per `REPEAT` whatever changes on the PR, the
+     draft by its number and the verdict by its head. Any open PR, a draft
+     included, whose head has had a validate run for
      `UNVALIDATED` with `test` not green and no `local/*` status is said
      once for that head: no suite has run on it;
   6. reports each open issue that is untriaged — no `triaged` label and no
@@ -239,11 +241,12 @@ NO_REPLY = "No reply is read: topo-janitor is a script with no session, so do no
 GRACE = timedelta(minutes=15)      # a box's, a lone run's, an issue's, before it is said
 SETTLE = timedelta(minutes=10)     # a red run is left this long before a rerun
 IDLE = timedelta(minutes=45)       # nothing moving, nothing running
-REPEAT = timedelta(hours=24)       # a failed read, a refusal, a worktree left: said again after this
+REPEAT = timedelta(hours=24)       # a failed read, a refusal, a worktree left, a DAILY condition: said again after this
 POOL_WAIT = timedelta(minutes=30)  # a runnable vm-linux job waiting this long is a pool that is not serving
 POOL_LABEL = "vm-linux"
 HELD = "held"                     # a PR the PM holds on purpose: no unticked-box, never-cut or idle line
 POOL_PAGE = 100   # per_page of the pool reads; a full page is refused as maybe not whole
+DAILY = {"verdict", "draft"}       # a PR's conditions said once per REPEAT, not once per fingerprint
 DIGEST = timedelta(hours=24)       # one line naming what still stands, no oftener than this
 DIGEST_NAMES = 40                  # PRs, and issues, the digest names before it counts the rest
 SWEEP = timedelta(hours=24)        # a merged branch's worktree lives this long
@@ -531,7 +534,7 @@ def decide_pr(pr, run, jobs, state, now, require_label=False, sessions=None, fil
                 and not review_capped(jobs)):
             report("verdict", f"{title}: the reviewer blocked {short}, and it is back to draft; the verdict is on the PR.")
         if ticked_device(pr.get("body")):
-            report("draft", f"{title} is a draft at {short}, so nothing merges it.")
+            out.append({"kind": "report", "key": f"draft:{n}", "text": f"{title} is a draft at {short}, so nothing merges it."})
             if pr.get("mergeStateStatus") == "DIRTY":
                 report("dirty", f"{title}: conflicts with main at {short}, so no workflow runs on it.")
         return out
@@ -914,6 +917,12 @@ def ticked_device(body):
 
 
 LEAD = "first, Sam's device test is ticked and it is not merging: "
+
+
+def condition(key):
+    """The condition a PR's report key names: `N:<condition>:<head>`, or `draft:N`."""
+    first, second = key.split(":")[:2]
+    return "draft" if first == "draft" else second
 
 
 def leads(pr, conds):
@@ -2924,10 +2933,10 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         else:
             first.add(item)
 
-    def say(key, text):
+    def say(key, text, leading=False):
         """A line that stands while its condition does: once per REPEAT."""
         if due(state, key, now):
-            lines.append(text)
+            lead([text]) if leading else lines.append(text)
             state["fired"][key] = now.isoformat()
         else:
             quiet.append(f"{key}: said within the last {minutes(REPEAT)}")
@@ -3116,11 +3125,26 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
             reports = [w for w in wants if w["kind"] == "report"]
             if reports:
                 item = f"pr:{n}"
-                conds = [w["key"].split(":")[1] for w in reports]
-                standing[item] = ", ".join(conds)
-                fp = pr_fingerprint(pr, run, jobs or [], conds, state["allowance"].get(f"{n}:{head}"))
-                texts = [w["text"] for w in reports]
-                tell(item, fp, texts, "prs", leading=leads(pr, conds))
+                leading = leads(pr, [condition(w["key"]) for w in reports])
+                # A blocking verdict and a draft are said once per REPEAT by a key
+                # of their own, whatever moves on the PR meanwhile, so the digest
+                # names them on a first run alone. The rest are said once per
+                # fingerprint, but for `idle` beside a verdict: that has only sat.
+                daily = [w for w in reports if condition(w["key"]) in DAILY]
+                rest = [w for w in reports if w not in daily and not (daily and condition(w["key"]) == "idle")]
+                for w in daily:
+                    if seeded.get("prs"):
+                        say(w["key"], w["text"], leading=leading)
+                    else:
+                        state["fired"][w["key"]] = now.isoformat()
+                        first.add(item)
+                named = rest if seeded.get("prs") else reports
+                if named:
+                    standing[item] = ", ".join(condition(w["key"]) for w in named)
+                if rest:
+                    fp = pr_fingerprint(pr, run, jobs or [], [condition(w["key"]) for w in rest],
+                                        state["allowance"].get(f"{n}:{head}"))
+                    tell(item, fp, [w["text"] for w in rest], "prs", leading=leading)
     except Exception:
         merge_one()
         raise
@@ -3825,6 +3849,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
         opened = {f"pr:{pr['number']}" for pr in prs}
         state["fired"] = {k: v for k, v in state["fired"].items()
                           if k.startswith(("issues:", "pool:", "compile-cache:", "simulator:", "checkout:", "hold:", "suite:", "devslot:", "lane:", "lent:"))
+                          or (k.startswith("draft:") and f"pr:{k[len('draft:'):]}" in opened)
                           or (k.startswith("sweep:") and os.path.exists(k[len("sweep:"):]))
                           or k.endswith(":read") or k.rsplit(":", 1)[-1] in live}
         state["rerun"] = {k: v for k, v in state["rerun"].items() if k.rsplit(":", 1)[-1] in live}

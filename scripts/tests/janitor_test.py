@@ -112,7 +112,8 @@ def boxed(need="", box=BOX, **kw):
 
 
 def kinds(wants):
-    return [w["kind"] + ":" + w["key"].split(":")[1] if w["kind"] == "report" else w["kind"] for w in wants]
+    return [w["kind"] + ":" + ("draft" if w["key"].startswith("draft:") else w["key"].split(":")[1])
+            if w["kind"] == "report" else w["kind"] for w in wants]
 
 
 def job_id(js, name):
@@ -3867,7 +3868,7 @@ class WholePass(unittest.TestCase):
         self.run_pass(red)
         n = len(Bridge.received)
         self.run_pass(self.scripted(runs={HEAD: [run(None, status="in_progress")]}, jobs=j, worktrees=self.QUIET))
-        self.assertIn("pr:7", self.said("pr:"), "a run in progress forgets nothing")
+        self.assertIn(f"7:verdict:{HEAD}", self.state_file()["fired"], "a run in progress forgets nothing")
         self.run_pass(red)
         self.assertEqual(Bridge.received[n:], [], "red, rerun by hand, red the same: said once")
 
@@ -3895,6 +3896,32 @@ class WholePass(unittest.TestCase):
         self.run_pass(s)
         texts = [r["body"]["text"] for r in Bridge.received]
         self.assertEqual(sum("and it is back to draft" in t for t in texts), 1, texts)
+
+    BLOCKED = dict(test="success", codex="success", post_feedback="success", reviewer_ran="success", review_gate="failure")
+
+    def test_a_blocking_verdict_is_said_once_a_day_whatever_else_moves_at_its_head(self):
+        blocked = lambda p, head=HEAD, **js: self.scripted(prs=[p], runs={head: [run("failure")]}, worktrees=self.QUIET,
+                                                          jobs=jobs(**dict(self.BLOCKED, **js)))
+        said = lambda since=0: sum("the reviewer blocked" in l for l in self.report_lines(since))
+        self.run_pass(blocked(pr()))
+        self.assertEqual(said(), 1)
+        # Back to draft, a label, a check flipped, a box ticked: the same verdict.
+        for p in (pr(isDraft=True), pr(isDraft=True, labels=[{"name": "second-chance"}]), pr(isDraft=True, body="- [x] suite")):
+            self.run_pass(blocked(p))
+        self.run_pass(blocked(pr(isDraft=True), test="failure"))
+        self.run_pass(blocked(pr(updatedAt=ago(timedelta(hours=2)))))
+        self.assertEqual(said(), 1, self.report_lines())
+        self.assertFalse(any("nothing has moved" in l for l in self.report_lines()), "nor is it said for having sat")
+        self.backdate(hours=23, digest=False)
+        self.run_pass(blocked(pr(isDraft=True)))
+        self.assertEqual(said(), 1, "inside the day")
+        self.backdate(hours=25)
+        self.run_pass(blocked(pr(isDraft=True)))
+        self.assertEqual(said(), 2, "once more a day on")
+        self.assertEqual(self.digests(), [], "a line said daily is not named by the digest too")
+        n = len(Bridge.received)
+        self.run_pass(blocked(pr(isDraft=True, headRefOid="feedface0"), head="feedface0"))
+        self.assertEqual(said(n), 1, "a verdict on a new head is another verdict")
 
     def test_one_digest_a_day_names_what_still_stands_and_none_when_nothing_does(self):
         s = self.scripted(prs=[pr(body="- [ ] device: phone")], worktrees=self.QUIET, issues=[issue(40, "Stands")])
@@ -5415,16 +5442,26 @@ class WholePass(unittest.TestCase):
         got = self.report_lines()
         self.assertTrue(got[0].startswith("- first, Sam's device test is ticked and it is not merging: #7: merge refused"), got)
 
-    def test_a_ticked_draft_is_said_once_per_head_and_does_not_lead(self):
-        s = self.scripted(prs=[pr(isDraft=True, body="- [x] device: the phone shows it")], runs={}, worktrees="")
-        self.run_pass(s)
-        self.run_pass(s)
-        self.assertEqual(sum("is a draft at" in l for l in self.report_lines()), 1)
+    def test_a_ticked_draft_is_said_once_a_day_whatever_moves_and_does_not_lead(self):
+        body = "- [x] device: the phone shows it"
+        draft = lambda head=HEAD, runs=None, **kw: self.scripted(prs=[pr(isDraft=True, headRefOid=head, **dict({"body": body}, **kw))],
+                                                                 runs=runs or {}, worktrees="")
+        said = lambda: sum("is a draft at" in l for l in self.report_lines())
+        self.run_pass(draft())
+        self.assertEqual(said(), 1)
         self.assertFalse(any(l.startswith("- first,") for l in self.report_lines()), self.report_lines())
-        s = self.scripted(prs=[pr(isDraft=True, headRefOid="fff0000", body="- [x] device: the phone shows it")],
-                          runs={}, worktrees="")
-        self.run_pass(s)
-        self.assertEqual(sum("is a draft at fff0000" in l for l in self.report_lines()), 1, "a new head is said again")
+        # The same pass again, a commit, a check, a label, a box: still that draft.
+        for s in (draft(), draft("fff0000"), draft("fff0000", runs={"fff0000": [run("failure")]}),
+                  draft("fff0000", labels=[{"name": "held"}]), draft("fff0000", body=body + "\n- [ ] suite")):
+            self.run_pass(s)
+        self.assertEqual(said(), 1, self.report_lines())
+        self.assertIn("draft:7", self.state_file()["fired"])
+        self.backdate(hours=25)
+        self.run_pass(draft("fff0000"))
+        self.assertEqual(sum("is a draft at fff0000" in l for l in self.report_lines()), 1, "once more a day on, at its head now")
+        self.assertEqual(self.digests(), [], "a line said daily is not named by the digest too")
+        self.run_pass(self.scripted(prs=[], worktrees=""))
+        self.assertNotIn("draft:7", self.state_file()["fired"], "a PR no longer open is forgotten")
 
     def test_a_ticked_draft_that_comes_to_conflict_is_said_again(self):
         body = "- [x] device: the phone shows it"
@@ -5443,6 +5480,9 @@ class WholePass(unittest.TestCase):
         got = self.report_lines()
         self.assertFalse(any(l.startswith("- first, Sam's") for l in got), got)
         self.assertEqual(sum("first pass with no record" in l for l in got), 1, got)
+        self.assertIn("#5 (draft), #6 (draft), #7 (draft), #8 (draft)", "\n".join(got))
+        self.run_pass(self.scripted(prs=drafts, runs={}, worktrees=""))
+        self.assertEqual(self.report_lines(), got, "and the pass after it is quiet")
 
     def test_a_leading_line_is_saved_when_the_pass_stops_before_it_ends(self):
         red = jobs(select="success", test="success", review_cap="success", codex="success", post_feedback="success",
