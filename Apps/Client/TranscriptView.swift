@@ -4,6 +4,7 @@ import TopoCore
 /// The transcript, read-only, on whatever screen it is given. The phone, the
 /// watch and the TV all show the same turns in the same order; what changes
 /// between them is the `Look` each platform defaults to.
+#if os(iOS)
 /// Scratch: what is on the reading line at each frame the screen shows.
 @MainActor final class PlaceLog: NSObject {
     static let shared = PlaceLog()
@@ -29,6 +30,8 @@ import TopoCore
         file?.write(Data((String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + now + "\n").utf8))
     }
 }
+
+#endif
 
 struct TranscriptView: View {
     let turns: [Turn]
@@ -168,7 +171,12 @@ struct TranscriptView: View {
                 DispatchQueue.main.async { scroll(proxy, animated: false) }
             }
             #endif
-            .onAppear { scroll(proxy, animated: false); PlaceLog.shared.start(made) }
+            .onAppear {
+                scroll(proxy, animated: false)
+                #if os(iOS)
+                PlaceLog.shared.start(made)
+                #endif
+            }
             .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
             .onChange(of: draft?.drawer) { _, _ in scroll(proxy, animated: true) }
