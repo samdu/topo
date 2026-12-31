@@ -56,8 +56,8 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// it, and what a command that answers a secret answered left out, with what was answered later
     /// by a call that names a file the answer was put in, by the command or by Claude Code. It works line by line on what the JSON holds
     /// and not on its text, so what is kept is JSON still; a line that is not, the last of an
-    /// agent cut off, is left out. A secret `hide` does not know that a command printed some
-    /// other way stays.
+    /// agent cut off, is left out. What the app answered itself
+    /// `hide` knows, wherever it went; the calls are followed as well for one it has let go.
     public static func withoutSecrets(_ transcript: Data, hide: @escaping (String) -> String) -> Data {
         var cleaning = Cleaning(hide: hide)
         var kept = Data()

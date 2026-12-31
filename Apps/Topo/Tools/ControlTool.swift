@@ -12,6 +12,8 @@ struct ControlTool: Tool {
     var store: @Sendable () -> SurfaceStore? = { SurfaceStore.shared() }
     var reloader: @MainActor @Sendable () -> SurfaceReloader = { .shared }
     var secrets = ControlSecrets()
+    /// Told each value set, which is in the transcript of whoever set it.
+    var remember: @Sendable (String) -> Void = { AnsweredSecrets.shared.remember($0) }
     /// A clear of the control secrets the keychain refused at a sign-out, which refuses a new one
     /// until the app has cleared them (it tries again at each launch).
     var leftBehind = ConnectionsLeftBehind()
@@ -277,13 +279,14 @@ struct ControlTool: Tool {
         // main-actor section, and a set either lands before the clear takes it or keeps nothing.
         // So this keychain call runs on the main actor, where the others take a queue of their
         // own: a read or a delete across the clear leaves nothing behind, a write would.
-        let secrets = secrets
+        let secrets = secrets, remember = remember
         let kept = await MainActor.run { () -> ToolReply in
             guard epoch.isCurrent else {
                 return .failed("topo: the login this call came from is not the one signed in now (a sign-out since the resident started); no secret is kept\n")
             }
             do {
                 try secrets.set(value, name: name)
+                remember(value)
             } catch {
                 return .failed("topo: the keychain did not keep it\n")
             }

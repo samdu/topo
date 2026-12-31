@@ -91,7 +91,7 @@ struct TopoApp: App {
         memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
             await GuestResident.shared.secrets(connections: store)
         })
-        let secrets = SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound),
+        let secrets = SecretTool(store: connections.store, onePassword: RememberingOnePassword(inner: GuestOnePassword(installBound: GuestOnePassword.toolBound)),
                                  leftBehind: connections.leftBehind, requests: connections.secrets)
         Task { [store = connections.store, leftBehind = connections.leftBehind, requests = connections.secrets] in
             await ThingSecrets.shared.use(connection: { leftBehind.words == nil ? (try? store.load(.onePassword)).map { "\(requests.clears) \($0.token)" } : nil },

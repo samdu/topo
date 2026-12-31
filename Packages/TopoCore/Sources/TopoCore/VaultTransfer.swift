@@ -77,8 +77,8 @@ public enum ConflictCopy {
 /// that is as that baseline has it is one the folder had and has since changed or deleted, and it
 /// is left behind (`known`). Where the source is `level` with the store, a file the folder still
 /// has as its baseline does is one only the source has changed, and the source's replaces it, and
-/// so does the baseline; otherwise the folder's own baseline stands. Nothing else in the destination
-/// is overwritten, and a file that is there and has not arrived on this device stops the transfer.
+/// so does the baseline; otherwise the folder's own baseline stands. A newer transcript of a Thing's
+/// agent takes the place of an older one. Nothing else in the destination is overwritten, and a file that is there and has not arrived on this device stops the transfer.
 ///
 /// Running again after one that stopped partway writes over what it wrote, file by file, and that
 /// holds for a conflict copy too: a copy of this very file already standing there with these very
@@ -96,7 +96,8 @@ public enum VaultTransfer {
         /// Files left behind because the destination, a memory already, had them as they are and has
         /// something newer, or has deleted them.
         public var known: [String] = []
-        /// Files the destination already held, byte for byte. Nothing was written for these.
+        /// Files the destination already held, byte for byte, or for an agent's transcript as new or
+        /// newer. Nothing was written for these.
         public var identical: [String] = []
         /// Names in the source this did not carry: a link, a folder that is not on the way to a
         /// file, anything hidden that is not the baseline, a path a vault cannot hold.
