@@ -52,7 +52,7 @@ final class PlaceAppTests: XCTestCase {
             file.write(Data("\(String(format: "%.3f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))) == \(what)\n".utf8))
         }
         func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
-        for round in 1...8 {
+        for round in 1...20 {
             XCUIDevice.shared.orientation = .landscapeLeft
             let app = ChatReading.launch(transcript: "place", tuning: "", softwareKeyboard: true, environment: ["PLACE_LOG": path])
             wait(3)

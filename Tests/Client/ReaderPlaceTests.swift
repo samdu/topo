@@ -47,6 +47,8 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    private var window: UIWindow?
+
     private func pause(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
     private func scrollView(in window: UIWindow) throws -> UIScrollView {
@@ -62,6 +64,7 @@ final class ReaderPlaceTests: XCTestCase {
         window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
         window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
         window.isHidden = false
+        self.window = window
         defer { window.isHidden = true }
         try await pause(600)
         if up > 0 {
@@ -218,6 +221,39 @@ final class ReaderPlaceTests: XCTestCase {
                 try await self.pause(1500)
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 600) }
             }
+        }
+    }
+
+    /// The lazy stack at times makes no row after its width changes, and the scroll view says it is at
+    /// its end: a new one takes its place, with the reader where they were.
+    func testAChatThatDrawsNothingIsDrawnAgain() async throws {
+        for up in places {
+            let pane = Pane()
+            try await check(up: up, "nothing drawn", on: pane) { pane in
+                let window = try XCTUnwrap(self.window), before = try self.scrollView(in: window)
+                pane.size.width = 420
+                try await self.pause(500)
+                pane.made.drawn = []
+                XCTAssertTrue(pane.made.isBlank)
+                try await self.pause(900)
+                XCTAssertFalse(try self.scrollView(in: window) === before, "up \(Int(up)): the scroll view is the same one")
+                XCTAssertFalse(pane.made.isBlank, "up \(Int(up)): nothing is drawn")
+            }
+        }
+    }
+
+    /// Turned and back at the end, where one time in fifty nothing was drawn.
+    func testAChatTurnedAndBackIsDrawn() async throws {
+        for _ in 1...3 {
+            let pane = Pane()
+            try await check(up: 0, "turned and back", on: pane) { pane in
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
+                try await self.pause(900)
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
+                try await self.pause(700)
+            }
+            XCTAssertFalse(pane.made.isBlank)
+            XCTAssertEqual(try XCTUnwrap(pane.made.frames[AnyHashable(turns[199].ref)]).maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near)
         }
     }
 

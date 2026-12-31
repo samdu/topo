@@ -16,6 +16,7 @@ import TopoCore
         file = FileHandle(fileDescriptor: open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644))
         link = CADisplayLink(target: self, selector: #selector(tick)); link?.add(to: .main, forMode: .common)
     }
+    func note(_ s: String) { file?.write(Data((String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + s + "\n").utf8)) }
     @objc private func tick() {
         guard let made else { return }
         func name(_ place: ReaderPlace?) -> String {
@@ -23,7 +24,7 @@ import TopoCore
         }
         var off = "-"
         if case .row(let id, let down) = made.place, let f = made.frames[id] { off = "\(Int(f.minY + down * f.height - made.seen.size.height / 3))" }
-        let now = "\(Int(made.seen.size.width))x\(Int(made.seen.size.height)) below \(Int(made.seen.below)) shows \(name(.of(made.frames, seen: made.seen))) kept \(name(made.place)) off \(off) \(made.phase)"
+        let now = "\(Int(made.seen.size.width))x\(Int(made.seen.size.height)) below \(Int(made.seen.below)) shows \(name(.of(made.frames, seen: made.seen))) kept \(name(made.place)) \(made.isBlank ? "BLANK" : "drawn") off \(off) \(made.phase)"
         guard now != last else { return }
         last = now
         file?.write(Data((String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + now + "\n").utf8))
@@ -100,6 +101,8 @@ struct TranscriptView: View {
     /// own place, and the block waiting on its row to be made; a reference, so a row coming and
     /// going redraws nothing.
     @State var made = MadeRows()
+    /// How many times the scroll view has been made again for drawing nothing (`drawAgain`).
+    @State private var rebuilt = 0
     /// How tall the scroll view is, which is how far past the last turn a tap still lowers the
     /// keyboard.
     @State private var height: CGFloat = 0
@@ -115,6 +118,9 @@ struct TranscriptView: View {
         var place = ReaderPlace.end
         /// Where each made row is on what is seen of the transcript, and how much of that there is.
         var frames: [AnyHashable: CGRect] = [:]
+        /// The rows made, and where the lazy stack ends on what is seen.
+        var drawn: Set<AnyHashable> = []
+        var stackBottom: CGFloat = 0
         var seen = ReaderPlace.Seen(size: .zero, below: 0)
         var phase = ScrollPhase.idle
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
@@ -135,9 +141,15 @@ struct TranscriptView: View {
             DispatchQueue.main.async { self.asked = false; self.settle?() }
         }
 
+        /// Whether the lazy stack is on the screen, or the screen is past the end, with no row made: at
+        /// times it stops making them as its width changes. The scroll view then says it is at its end,
+        /// and no scroll brings them back.
+        var isBlank: Bool { drawn.isEmpty && (stackBottom > 0 || seen.below < -ReaderPlace.near) }
+
         /// Whether what is seen is where the reader is.
         var isBack: Bool {
-            switch place {
+            guard !isBlank else { return false }
+            return switch place {
             case .end: abs(seen.below) < ReaderPlace.near
             case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, seen: seen.size.height) == nil } ?? false
             }
@@ -191,10 +203,12 @@ struct TranscriptView: View {
             }
             #endif
             .onAppear {
-                scroll(proxy, animated: false)
                 #if os(iOS)
+                // One drawn again under a reader further up (`drawAgain`).
                 PlaceLog.shared.start(made)
+                if made.place != .end { return put(proxy) }
                 #endif
+                scroll(proxy, animated: false)
             }
             .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
@@ -248,7 +262,7 @@ struct TranscriptView: View {
             // The chat is drawn before the log is read. The scroll view the log's turns arrive in is
             // a new one, which opens at their end: a scroll to the end of an old one is aimed by the
             // heights the lazy stack guesses for rows it has not made, and can stop short.
-            .id(newest == nil)
+            .id([newest == nil ? 0 : 1, rebuilt])
         }
     }
 
@@ -276,6 +290,7 @@ struct TranscriptView: View {
                 }
                 #if os(iOS)
                 .scrollTargetLayout(isEnabled: !PlaceLog.off)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { made.stackBottom = $0 }
                 #endif
                 ForEach(queued.before) { queued($0, drawing) }
                 if let draft, draft.drawer == .row {
@@ -404,10 +419,16 @@ struct TranscriptView: View {
                 try? await Task.sleep(for: .milliseconds(wait))
                 if Task.isCancelled || made.settle == nil { return }
                 if made.isBack { break }
-                made.settle?()
+                if made.isBlank, newest != nil { drawAgain() } else { made.settle?() }
             }
             made.settle = nil
         }
+    }
+
+    /// A new scroll view for one that draws nothing, which puts the reader back as it appears.
+    private func drawAgain() {
+        (made.frames, made.phase, made.askedToEnd) = ([:], .idle, .distantPast)
+        rebuilt += 1; PlaceLog.shared.note("DRAWN AGAIN")
     }
 
     /// A finger on the transcript has the say.
@@ -814,7 +835,8 @@ private extension View {
     func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows) -> some View {
         #if os(iOS)
         onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; made.measured() }
-            .onDisappear { made.frames[id] = nil }
+            .onAppear { made.drawn.insert(id) }
+            .onDisappear { (made.frames[id], _) = (nil, made.drawn.remove(id)) }
         #else
         self
         #endif
