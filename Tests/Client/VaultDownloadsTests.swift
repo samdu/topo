@@ -1,6 +1,5 @@
+import TopoCore
 import XCTest
-
-@testable import Topo
 
 /// Asking iCloud Drive for what it has taken off the device. A simulator has no iCloud Drive, so
 /// the downloading status and the ask are injected and the folder is a real temporary one: what is

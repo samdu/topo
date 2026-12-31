@@ -24,11 +24,7 @@ struct TopoHubApp: App {
         HubKeeping.answer(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         HubUpdates.handBack(environment: ProcessInfo.processInfo.environment)
         HubSingle.settle()
-        // A file iCloud Drive has taken off this Mac is brought back when it is read, here and in the
-        // mind's processes, which inherit this. An app's own default refuses the read (EDEADLK).
-        if setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_ON) != 0 {
-            Logger(subsystem: "zone.hexagon.topo.hub", category: "hub").error("iCloud Drive's absent files cannot be asked for: \(errno, privacy: .public)")
-        }
+        HubMemory.bringsWhatIsOpened()
         LoginMigration.run { item, error in
             Logger(subsystem: "zone.hexagon.topo.hub", category: "auth")
                 .error("login migration: the keychain kept \(item.account, privacy: .public) (\(String(describing: error), privacy: .public)); tried again next launch")
