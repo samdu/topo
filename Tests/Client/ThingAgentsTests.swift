@@ -137,7 +137,8 @@ final class ThingAgentsTests: XCTestCase {
         let hide = ThingAgents.hiding(["user: me\npassword: correct-horse-battery\n"])
         XCTAssertEqual(hide("  2\tpassword: correct-horse-battery"), "  2\t[redacted]")
         XCTAssertEqual(hide("user: me"), "user: me")
-        let odd = ThingAgents.hiding(["a note\n#9$!&*@^%(!)_+=?{x}2\n--------------------\n"])
+        let odd = ThingAgents.hiding(["a note\n#9$!&*@^%(!)_+=?{x}2\n5005 0550 1234 0000\n--------------------\n"])
+        XCTAssertEqual(odd("5005 0550 1234 0000"), "[redacted]")
         XCTAssertEqual(odd("#9$!&*@^%(!)_+=?{x}2"), "[redacted]")
         XCTAssertEqual(odd("--------------------"), "--------------------")
     }

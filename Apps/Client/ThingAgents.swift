@@ -84,7 +84,7 @@ struct ThingAgents: Sendable {
         let secrets = Set(secrets.flatMap { secret in
             let lines = secret.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             return [secret, secret.trimmingCharacters(in: .whitespacesAndNewlines)]
-                + (lines.count > 200 ? [] : lines.filter { $0.count >= 16 && Set($0).count >= 8 })
+                + (lines.count > 200 ? [] : lines.filter { $0.count >= 16 && Set($0).count >= 5 })
         }.filter { $0.count >= 6 })
         // The longest first, so none is left in part by one inside it.
         let written = Set(secrets.flatMap { secret -> [String] in
