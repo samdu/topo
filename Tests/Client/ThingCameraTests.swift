@@ -106,7 +106,7 @@ final class ThingCameraTests: XCTestCase {
     func testAPageScrolledThroughLosesNothing() async throws {
         let bars = "<div style='position:sticky;top:0;height:56px;background:#000'></div><div style='position:fixed;bottom:0;left:0;right:0;height:64px;background:#000'></div>"
         let map = "<div style='height:60vh;background:#000'></div>", first = "<div style='height:100vh;background:#000'></div>"
-        let fade = "<style>.row{opacity:0;transition:opacity .6s}.row.in{opacity:1}</style><script>addEventListener('load', () => { const o = new IntersectionObserver(all => all.forEach(e => e.isIntersecting && e.target.classList.add('in'))); document.querySelectorAll('.row').forEach(e => o.observe(e)) })</script>"
+        let fade = "<style>.row{opacity:0;transition:opacity 1.3s}.row.in{opacity:1}</style><script>addEventListener('load', () => { const o = new IntersectionObserver(all => all.forEach(e => e.isIntersecting && e.target.classList.add('in'))); document.querySelectorAll('.row').forEach(e => o.observe(e)) })</script>"
         for (name, page) in [("bars", bars + map + rows(0..<60) + "<div style='height:64px'></div>"),
                              ("the body scrolls", "<style>html,body{height:100%;overflow-x:hidden}</style>" + first + rows(0..<40)),
                              ("fades in", fade + first + rows(0..<40))] {
