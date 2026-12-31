@@ -736,7 +736,8 @@ import TopoCoreTesting
             // Somebody else has the name open, so the sync waits — and while it waits, they
             // save a draft into the folder it was about to take away.
             let holder = CoordinatedHolder(url: directory.appendingPathComponent("notes"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let sync = Task { try await mirror.sync(at: t0 + 4) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             try Data("half a thought".utf8).write(to: directory.appendingPathComponent("notes/draft.md"))
@@ -772,7 +773,8 @@ import TopoCoreTesting
                 // The sync waits for the file, which is past every look it took at the way
                 // down to it; the folder it looked at is a link by the time it is let through.
                 let holder = CoordinatedHolder(url: directory.appendingPathComponent("notes/today.md"))
-                holder.take()
+                try await holder.take()
+                defer { holder.release() }
                 let sync = Task { try await mirror.sync(at: t0 + 3) }
                 #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
                 try FileManager.default.removeItem(at: directory.appendingPathComponent("notes"))
@@ -815,7 +817,8 @@ import TopoCoreTesting
                 try await w.delete(inside, continuing: store.read(), at: t0 + 2)
 
                 let holder = CoordinatedHolder(url: directory.appendingPathComponent("sub/old.md"))
-                holder.take()
+                try await holder.take()
+                defer { holder.release() }
                 let sync = Task { try await mirror.sync(at: t0 + 3) }
                 #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
                 try FileManager.default.removeItem(at: directory.appendingPathComponent("sub"))
@@ -843,7 +846,8 @@ import TopoCoreTesting
                                                     withIntermediateDirectories: true)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent("notes"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let watch = CoordinationWatch()
             let mirror = VaultMirror(directory: directory, store: store, device: phone, asking: watch.asking)
             let sync = Task { try await mirror.sync(at: t0 + 1) }
@@ -871,7 +875,8 @@ import TopoCoreTesting
                                                         withIntermediateDirectories: true)
 
                 let holder = CoordinatedHolder(url: directory.appendingPathComponent("sub/notes"))
-                holder.take()
+                try await holder.take()
+                defer { holder.release() }
                 let watch = CoordinationWatch()
                 let mirror = VaultMirror(directory: directory, store: store, device: phone, asking: watch.asking)
                 let sync = Task { try await mirror.sync(at: t0 + 1) }
@@ -898,7 +903,8 @@ import TopoCoreTesting
             let mirror = VaultMirror(directory: directory, store: store, device: phone, asking: watch.asking)
 
             let holder = CoordinatedHolder(url: directory)
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let sync = Task { try await mirror.sync(at: t0 + 1) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             #expect(FileManager.default.fileExists(atPath: directory.path) == false,
@@ -925,7 +931,8 @@ import TopoCoreTesting
 
             // The sweep is the pass's first coordinated write, so this is what it waits behind.
             let holder = CoordinatedHolder(url: directory)
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let sync = Task { try await mirror.sync(at: t0 + 2) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             sync.cancel()
@@ -1000,12 +1007,13 @@ import TopoCoreTesting
 
             // The person's editor has the file, and saves into it while the sync waits.
             let holder = CoordinatedHolder(url: directory.appendingPathComponent("Meeting notes.md"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let sync = Task { try await mirror.sync(at: t0 + 3) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             // Their save is a coordinated write of their own, made while the mirror waits for
             // the same file: an editor's save, not bytes dropped in behind the coordinator.
-            holder.save("what I typed")
+            try await holder.save("what I typed")
             holder.release()
 
             let report = try await sync.value
@@ -1032,7 +1040,8 @@ import TopoCoreTesting
             try await w.write("# Helen", to: second, continuing: store.read(), at: t0 + 2)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let sync = Task { try await mirror.sync(at: t0 + 3) }
             // Waited for rather than slept on: the file lands whenever the pass gets there, and
             // the save behind it waits for the holder however long that takes.
@@ -1065,7 +1074,8 @@ import TopoCoreTesting
             try await w.write("# Helen", to: second, continuing: store.read(), at: t0 + 2)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent(".topo/mirror.json"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let sync = Task { try await mirror.sync(at: t0 + 3) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             sync.cancel()
@@ -1088,7 +1098,8 @@ import TopoCoreTesting
 
             // Somebody else has the file open for writing, so the mirror's write waits.
             let holder = CoordinatedHolder(url: directory.appendingPathComponent("Meeting notes.md"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             #expect(holder.isHolding)
 
             let watch = CoordinationWatch()
@@ -1119,7 +1130,8 @@ import TopoCoreTesting
             try await w.delete(note, continuing: store.read(), at: t0 + 2)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent("Meeting notes.md"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let sync = Task { try await mirror.sync(at: t0 + 3) }
             #expect(await watch.parked(behind: holder), "the sync never reached the wait for the holder")
             sync.cancel()
@@ -1298,53 +1310,125 @@ final class CoordinationWatch: @unchecked Sendable {
 
 /// Holds a coordinated write on one file until it is let go, which is what another app
 /// editing that file looks like from here.
+///
+/// The write is held on a thread of its own and a test awaits it: a test that blocked instead
+/// would keep one of the pool's threads, and enough of them at once keep every one.
 final class CoordinatedHolder: @unchecked Sendable {
+    /// What a wait ends with when it is not answered, which fails its test and not the run.
+    struct NotAnswered: Error { let waitingFor: String }
+
     let url: URL
     private let lock = NSLock()
     private var holding = false
     private var taken: ContinuousClock.Instant?
-    private var pending: [String] = []
+    private var pending: [(text: String, saved: Answer)] = []
     private var leaving = false
-    private let entered = DispatchSemaphore(value: 0)
     private let work = DispatchSemaphore(value: 0)
-    private let saved = DispatchSemaphore(value: 0)
 
-    init(url: URL) { self.url = url }
+    /// How long a hold or a save is waited for.
+    private let limit: TimeInterval
+
+    init(url: URL, limit: TimeInterval = 60) { (self.url, self.limit) = (url, limit) }
 
     var isHolding: Bool { lock.withLock { holding } }
     /// When the coordinated write was granted, which is from when another access waits for it.
     var takenAt: ContinuousClock.Instant? { lock.withLock { taken } }
 
-    func take() {
-        DispatchQueue.global().async { [self] in
+    func take() async throws {
+        let entered = Answer()
+        Thread.detachNewThread { [self] in
             var error: NSError?
             NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &error) { url in
                 lock.withLock { holding = true; taken = .now }
-                entered.signal()
+                entered.give(.success(()))
                 while true {
                     work.wait()
                     if lock.withLock({ leaving }) { return }
-                    guard let text = lock.withLock({ pending.isEmpty ? nil : pending.removeFirst() }) else { continue }
-                    try? Data(text.utf8).write(to: url)
-                    saved.signal()
+                    guard let next = lock.withLock({ pending.isEmpty ? nil : pending.removeFirst() }) else { continue }
+                    next.saved.give(Result { try Data(next.text.utf8).write(to: url) })
                 }
             }
             lock.withLock { holding = false }
+            if let error { entered.give(.failure(error)) }
         }
-        entered.wait()
+        do { try await entered.wait(for: "the coordinated write", limit: limit) } catch {
+            // Granted after all, it is let go at once.
+            release()
+            throw error
+        }
     }
 
     /// The save an editor makes, made where an editor makes it: inside this coordinated write,
     /// while whoever is waiting for the file is still waiting. Returns once the bytes are down.
-    func save(_ text: String) {
-        lock.withLock { pending.append(text) }
+    func save(_ text: String) async throws {
+        let saved = Answer()
+        lock.withLock { pending.append((text, saved)) }
         work.signal()
-        saved.wait()
+        try await saved.wait(for: "the save", limit: limit)
     }
 
+    /// Lets the file go. A second time does nothing, so a test lets go where it means to and again
+    /// as it ends, however it ends.
     func release() {
         lock.withLock { leaving = true }
         work.signal()
+    }
+
+    /// One answer, given once from any thread. The limit is kept by a queue and not by `Task.sleep`,
+    /// which needs a thread of the pool: a pool with none free is what it is there to end.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var given: Result<Void, any Error>?
+        private var waiter: CheckedContinuation<Void, any Error>?
+
+        func give(_ result: Result<Void, any Error>) {
+            let waiting: CheckedContinuation<Void, any Error>? = lock.withLock {
+                guard given == nil else { return nil }
+                given = result
+                defer { waiter = nil }
+                return waiter
+            }
+            waiting?.resume(with: result)
+        }
+
+        func wait(for what: String, limit: TimeInterval) async throws {
+            DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
+                self.give(.failure(NotAnswered(waitingFor: what)))
+            }
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let already: Result<Void, any Error>? = lock.withLock {
+                    if given == nil { waiter = continuation }
+                    return given
+                }
+                if let already { continuation.resume(with: already) }
+            }
+        }
+    }
+}
+
+@Suite struct CoordinatedHolderTests {
+    /// A path of this test's own. A hold does not need the file to be there.
+    private let file = FileManager.default.temporaryDirectory.appendingPathComponent("held-\(UUID().uuidString)")
+
+    /// A hold that is not granted in time fails, and when it is granted after all it is let go: the
+    /// next to ask for the file has it.
+    @Test func aHoldGrantedTooLateIsLetGo() async throws {
+        let first = CoordinatedHolder(url: file)
+        try await first.take()
+        defer { first.release() }
+        let late = CoordinatedHolder(url: file, limit: 0.1)
+        await #expect(throws: CoordinatedHolder.NotAnswered.self) { try await late.take() }
+        first.release()
+
+        let next = CoordinatedHolder(url: file)
+        try await next.take()
+        next.release()
+    }
+
+    /// A save nobody makes, for want of a hold to make it in, fails too.
+    @Test func aSaveThatIsNotAnsweredFails() async throws {
+        let holder = CoordinatedHolder(url: file, limit: 0.1)
+        await #expect(throws: CoordinatedHolder.NotAnswered.self) { try await holder.save("never down") }
     }
 }
 
@@ -1462,7 +1546,8 @@ actor Gate {
                                                     withIntermediateDirectories: true)
 
             let holder = CoordinatedHolder(url: directory.appendingPathComponent("notes"))
-            holder.take()
+            try await holder.take()
+            defer { holder.release() }
             let watch = CoordinationWatch()
             let mirror = VaultMirror(directory: directory, store: store, device: phone, asking: watch.asking)
             let sync = Task { try await mirror.sync(at: t0 + 1) }

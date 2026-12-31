@@ -20,6 +20,22 @@ final class ThingsScreenTests: XCTestCase {
         XCTAssertTrue(toThings.waitForExistence(timeout: 5))
     }
 
+    /// Nothing in the Things lowers the chat's keyboard, so going there does, and what was written stays.
+    @MainActor
+    func testGoingToTheThingsLowersTheKeyboardAndKeepsWhatWasWritten() throws {
+        let app = ChatReading.launch(transcript: "links", tuning: "", softwareKeyboard: true)
+        defer { app.terminate() }
+        ChatReading.raiseKeyboard(app)
+        ChatReading.field(app).typeText("bins")
+        app.buttons["chat-things"].tap()
+        XCTAssertTrue(app.buttons["things-chat"].waitForExistence(timeout: 5))
+        XCTAssertTrue(ChatReading.keyboardGone(app), "the keyboard is over the Things")
+        app.buttons["things-chat"].tap()
+        let left = app.descendants(matching: .any)[DraftRowTests.row]
+        XCTAssertTrue(left.waitForExistence(timeout: 5), "what was written went with the keyboard")
+        XCTAssertEqual(left.label, "bins")
+    }
+
     /// A failure stands until it is put right and has the button's room, so the way is in the
     /// composer's menu.
     @MainActor

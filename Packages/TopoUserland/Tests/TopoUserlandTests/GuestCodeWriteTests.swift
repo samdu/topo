@@ -70,7 +70,26 @@ final class GuestCodeWriteTests: XCTestCase {
         try await runCodeshare("codeshare-swp")
     }
 
-    private func runCodeshare(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+    /// A writer that follows its store with DC CVAU, DSB, IC IVAU, DSB and ISB, as ARM asks of code
+    /// that writes code, while another thread runs that code for the first time
+    /// (`Tests/Programs/codefirst.c`): the IC IVAU waits for the block being compiled and drops it
+    /// (`patches/ish/0013-ic-ivau-under-lock.patch`), so the writer runs what it wrote. The store
+    /// goes through a second mapping of the page, so nothing but the IC IVAU drops the block.
+    func testAStoreFollowedByICIVAUIsWhatTheWriterRunsNext() async throws {
+        let point = try mountProgram("codefirst")
+        // From its own directory, where it keeps its code in a file.
+        let exit = try await Guest.shared.run("/bin/sh", ["-c", "cd \(point) && exec ./codefirst"])
+        XCTAssertEqual(exit.output, "pages=8192 pairs=4 mismatches=0\n", exit.errors)
+        XCTAssertEqual(exit.status, 0)
+        // Rounds whose store came after the runner's compile had read the page: with none, the
+        // race never happened and no mismatches says nothing.
+        let old = exit.errors.split(separator: "\n").first { $0.hasPrefix("runs-of-old=") }
+            .flatMap { Int($0.dropFirst("runs-of-old=".count)) }
+        XCTAssertGreaterThan(old ?? 0, 0, "no runner compiled the old code: \(exit.errors)")
+    }
+
+    /// Mounts a directory holding `Tests/Programs/<name>` alone in the guest, and says where.
+    private func mountProgram(_ name: String) throws -> String {
         let program = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Programs/\(name)")
@@ -82,8 +101,11 @@ final class GuestCodeWriteTests: XCTestCase {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.path)
         let point = "/opt/\(name)-\(UUID().uuidString.prefix(8))"
         try Guest.shared.mount(dir, at: point)
+        return point
+    }
 
-        let exit = try await Guest.shared.run("\(point)/\(name)")
+    private func runCodeshare(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let exit = try await Guest.shared.run("\(try mountProgram(name))/\(name)")
         XCTAssertEqual(exit.output, "rounds=20000 writers=4 runners=4 lanes=0,0,0,0 mismatches=0\n", exit.errors,
                        file: file, line: line)
         XCTAssertEqual(exit.status, 0, file: file, line: line)
