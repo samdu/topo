@@ -77,6 +77,67 @@ final class ThingCameraTests: XCTestCase {
         XCTAssertEqual(try colour(seen, seen.pieces.count - 1, x: 100, y: 1850), [0, 0, 1])
     }
 
+    private func rows(_ range: Range<Int>, height: Int = 40) -> String {
+        range.map { "<div class=row style='height:\(height)px;background:rgb(\($0 % 16 * 16),\($0 / 16 * 32),255)'></div>" }.joined()
+    }
+
+    /// The rows that are in some picture from top to bottom.
+    private func whole(_ seen: ThingCamera.Seen, height: Int = 40) throws -> Set<Int> {
+        var found: Set<Int> = []
+        for piece in seen.pieces {
+            let image = try XCTUnwrap(UIImage(data: piece.png)?.cgImage)
+            var bytes = [UInt8](repeating: 0, count: image.height * 4)
+            let context = try XCTUnwrap(CGContext(data: &bytes, width: 1, height: image.height, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: -200, y: 0, width: image.width, height: image.height))
+            var row: Int?, run = 0
+            for y in 0..<image.height {
+                let (red, green, blue) = (Int(bytes[y * 4]), Int(bytes[y * 4 + 1]), Int(bytes[y * 4 + 2]))
+                let here = blue > 245 ? (red + 8) / 16 + (green + 16) / 32 * 16 : nil
+                run = here == row ? run + 1 : 1
+                row = here
+                if let here, run >= height * 2 - 2 { found.insert(here) }
+            }
+        }
+        return found
+    }
+
+    /// A page scrolled through is all there, whatever scrolls it, covers its edges or waits to be seen.
+    func testAPageScrolledThroughLosesNothing() async throws {
+        let bars = "<div style='position:sticky;top:0;height:56px;background:#000'></div><div style='position:fixed;bottom:0;left:0;right:0;height:64px;background:#000'></div>"
+        let map = "<div style='height:60vh;background:#000'></div>", first = "<div style='height:100vh;background:#000'></div>"
+        let fade = "<style>.row{opacity:0;transition:opacity .6s}.row.in{opacity:1}</style><script>addEventListener('load', () => { const o = new IntersectionObserver(all => all.forEach(e => e.isIntersecting && e.target.classList.add('in'))); document.querySelectorAll('.row').forEach(e => o.observe(e)) })</script>"
+        for (name, page) in [("bars", bars + map + rows(0..<60) + "<div style='height:64px'></div>"),
+                             ("the body scrolls", "<style>html,body{height:100%;overflow-x:hidden}</style>" + first + rows(0..<40)),
+                             ("fades in", fade + first + rows(0..<40))] {
+            let seen = try await draw(page), missing = Set(0..<(name == "bars" ? 60 : 40)).subtracting(try whole(seen))
+            XCTAssertEqual(missing, [], "\(name): \(seen.pieces.map { [$0.from, $0.to] }) \(seen.notes)")
+            XCTAssertFalse(seen.notes.contains { $0.contains("not pictured") }, "\(name): \(seen.notes)")
+        }
+    }
+
+    /// Rows that come as the end is reached are pictured, or said to be missing.
+    func testAPageThatGrowsAsItIsScrolledIsFollowed() async throws {
+        let more = "<div id=end style='height:1px'></div><script>let n = 20; const row = i => { const d = document.createElement('div'); d.style.cssText = `height:40px;background:rgb(${i % 16 * 16},${(i >> 4) * 32},255)`; end.before(d) }; new IntersectionObserver(all => { if (all[0].isIntersecting) for (let k = 0; k < 20 && n < 60; k++) row(n++) }).observe(end)</script>"
+        let seen = try await draw("<div style='height:100vh;background:#000'></div>" + rows(0..<20) + more)
+        XCTAssertEqual(Set(0..<60).subtracting(try whole(seen)), [], "\(seen.pieces.map { [$0.from, $0.to] }) \(seen.notes)")
+        XCTAssertEqual(seen.height, 3201)
+    }
+
+    /// Each time the view changes, none of the elements marked is there any more.
+    func testAPageThatMakesItselfAgainIsNotGrownFor() async throws {
+        let seen = try await draw("<div id=o></div><script>const make = () => { o.innerHTML = '<div style=\"max-height:300px;overflow:auto\"><div style=\"height:1800px\"></div></div>' }; make(); addEventListener('resize', make)</script>")
+        XCTAssertEqual(seen.height, 800)
+        XCTAssertEqual(seen.pieces.count, 1)
+    }
+
+    func testAListWithNoRoomAndAPageNobodyCanScrollAreSaid() async throws {
+        let none = try await draw("<div style='height:300px;display:flex;flex-direction:column'><div style='height:300px;flex:none'></div><div id=list style='flex:1;min-height:0;overflow:auto'><div style='height:500px'></div></div></div>")
+        XCTAssertTrue(none.notes.contains { $0.contains("div#list") && $0.contains("0 to 0 of its 500") }, "\(none.notes)")
+        let locked = try await draw("<style>html,body{height:100%;overflow:hidden}</style><div style='height:1500px'></div>")
+        XCTAssertTrue(locked.notes.contains { $0.contains("cannot scroll") }, "\(locked.notes)")
+    }
+
     /// WebKit never answers for such a page. The drawing ends all the same, and its view goes.
     func testAPageThatNeverRestsIsGivenUpOnAndLetGo() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

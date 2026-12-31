@@ -124,9 +124,17 @@ enum ThingCamera {
         var wide: [String]
         var cut: [String]
         var inside: [String]
+        /// More about the page as a whole, a sentence each.
+        var also: [String]
+        /// How many of its transitions and animations have yet to end.
+        var moving: Int
+        /// Where it is scrolled to, and what stays put over the view's top and bottom.
+        var at: Double
+        var above: Double
+        var below: Double
 
         var notes: [String] {
-            [("runs past the right edge", wide), ("cut short", cut), ("scrolls inside the page", inside)]
+            also + [("runs past the right edge", wide), ("cut short", cut), ("scrolls inside the page", inside)]
                 .filter { !$0.1.isEmpty }.map { $0.0 + ": " + $0.1.joined(separator: "; ") }
         }
     }
@@ -139,38 +147,57 @@ enum ThingCamera {
         // The page, and a list in it that has the height left over, is made room for. A box with a
         // height of its own, or a page as tall as its view and more, only grows with the view: that
         // is put back, and is not tried for again.
-        for _ in 0..<8 {
+        let last = ContinuousClock.now + .seconds(20)
+        for _ in 0..<8 where ContinuousClock.now < last {
             let before = web.bounds.height, wanted = min(tallest, before + measured.need).rounded(.up)
             guard wanted > before + 1 else { break }
             _ = try await measure(web, .mark)
             web.frame.size.height = wanted
             web.layoutIfNeeded()
-            var still = try await settle(web, host, within: .seconds(3), trouble: trouble)
+            var still = try await settle(web, host, within: .seconds(2), trouble: trouble)
             measured = try await measure(web, .judge)
             if measured.shut {
                 web.frame.size.height = before
                 web.layoutIfNeeded()
-                still = try await settle(web, host, within: .seconds(3), trouble: trouble)
+                still = try await settle(web, host, within: .seconds(2), trouble: trouble)
                 measured = try await measure(web)
             }
             settled = settled && still
         }
-        let view = web.bounds.size, height = max(view.height, measured.height.rounded(.up))
-        var seen = Seen(width: Int(view.width), height: Int(height))
-        // What the view does not have is scrolled to.
-        var top: CGFloat = 0, bottom: CGFloat = 0
-        repeat {
+        let view = web.bounds.size
+        var seen = Seen(width: Int(view.width), height: 0), done: CGFloat = 0, height: CGFloat = 0, scrolled = false
+        // What the view does not have is scrolled to, past what stays put over the page's edges.
+        var place = try await measure(web, .place)
+        while true {
             try Task.checkCancellation()
-            let scrolled = min(top, height - view.height)
-            web.scrollView.contentOffset.y = scrolled
-            let rect = CGRect(x: 0, y: top - scrolled, width: view.width, height: min(piece, view.height - (top - scrolled)))
-            bottom = top + rect.height
-            seen.pieces.append(.init(png: try await picture(web, rect), from: Int(top), to: Int(bottom)))
-            top = bottom - overlap
-        } while bottom < height && seen.pieces.count < most
+            height = max(view.height, place.height.rounded(.up))
+            let at = CGFloat(place.at), ends = at + view.height >= height - 1
+            let from = at < 1 ? 0 : at + place.above, to = ends ? height : at + view.height - place.below
+            if from > done + 1 { seen.notes.append("\(Int(done)) to \(Int(from)) points is not pictured: the page would not stay scrolled there") }
+            while done < to - 1, seen.pieces.count < most {
+                let start = max(from, done - overlap), rect = CGRect(x: 0, y: start - at, width: view.width, height: min(piece, to - start))
+                seen.pieces.append(.init(png: try await picture(web, rect), from: Int(start), to: Int(start + rect.height)))
+                done = start + rect.height
+            }
+            guard done < height - 1, seen.pieces.count < most else { break }
+            let was = done
+            scrolled = true
+            // What stays put may be there only once the page is scrolled.
+            for _ in 0..<2 {
+                _ = try await measure(web, .place, to: max(0, done - overlap - place.above))
+                let still = try await settle(web, host, within: .seconds(2), trouble: trouble)
+                settled = settled && still
+                place = try await measure(web, .place)
+                if place.at < 1 || place.at + place.above <= done { break }
+            }
+            guard place.at + view.height - (place.at + view.height >= place.height - 1 ? 0 : place.below) > was + 1 else { break }
+        }
+        measured = try await measure(web)
+        height = max(height, measured.height.rounded(.up))
+        seen.height = Int(height)
         if !settled { seen.notes.append("it was still loading, asking or moving when this was taken") }
-        if bottom < height { seen.notes.append("the rest, from \(Int(bottom)) to \(Int(height)) points, is not pictured") }
-        if height > view.height { seen.notes.append("it was scrolled for these, so what stays put as it scrolls is in more than one") }
+        if done < height - 1 { seen.notes.append("the rest, from \(Int(done)) to \(Int(height)) points, is not pictured") }
+        if scrolled { seen.notes.append("it was scrolled for these; what stays put as it scrolls is in the first and the last") }
         seen.notes += measured.notes
         return seen
     }
@@ -191,14 +218,14 @@ enum ThingCamera {
         }
     }
 
-    /// Waits until the page is loaded, nothing it asked for is out, and its layout has held still.
+    /// Waits until the page is loaded, nothing it asked for is out, and it has held still.
     private static func settle(_ web: WKWebView, _ host: ThingHost, within patience: Duration, trouble: () -> String?) async throws -> Bool {
         let end = ContinuousClock.now + patience
         var last: Measure?, still = 0
         while ContinuousClock.now < end {
             if trouble() != nil { return false }
             if host.isReady, !web.isLoading, let now = try? await measure(web) {
-                still = now == last ? still + 1 : 0
+                still = now == last && now.moving == 0 ? still + 1 : 0
                 last = now
                 if still >= 3 { return true }
             } else {
@@ -245,20 +272,21 @@ enum ThingCamera {
         }
     }
 
-    /// `mark` holds what there is to scroll, and `judge` finds which of it a taller view did not open.
-    private enum Asking: String { case plain, mark, judge }
+    /// `mark` holds what there is to scroll, and `judge` finds which of it a taller view did not
+    /// open. `place` scrolls the page, if it is told where, and says what covers its edges.
+    private enum Asking: String { case plain, mark, judge, place }
 
-    private static func measure(_ web: WKWebView, _ asking: Asking = .plain) async throws -> Measure {
+    private static func measure(_ web: WKWebView, _ asking: Asking = .plain, to: CGFloat? = nil) async throws -> Measure {
         let said: String = try await answer { said in
-            web.callAsyncJavaScript(script, arguments: ["asking": asking.rawValue], in: nil, in: .defaultClient) { result in said(result.map { $0 as? String ?? "" }) }
+            web.callAsyncJavaScript(script, arguments: ["asking": asking.rawValue, "to": to.map { Double($0) } ?? -1], in: nil, in: .defaultClient) { result in said(result.map { $0 as? String ?? "" }) }
         }
         guard let measure = try? JSONDecoder().decode(Measure.self, from: Data(said.utf8)) else { throw ThingRefusal(words: "the page could not be measured") }
         return measure
     }
 
     private static let script = """
-    const camera = globalThis.topoCamera ??= {shut: new Set(), was: new Map(), over: 0, high: 0, page: false};
-    const wide = [], cut = [], inside = [], told = new Set(), left = new Map();
+    const camera = globalThis.topoCamera ??= {shut: new Set(), was: new Map(), all: 0, over: 0, high: 0, page: false, stop: false, locked: false};
+    const wide = [], cut = [], inside = [], also = [], told = new Set(), left = new Map();
     const few = all => all.length > 6 ? [...all.slice(0, 6), 'and ' + (all.length - 6) + ' more'] : all;
     const name = e => {
       const text = (e.innerText || e.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ');
@@ -266,11 +294,20 @@ enum ThingCamera {
     };
     const sideways = e => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
     const words = e => [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim());
-    for (const e of [...document.querySelectorAll('body *')].slice(0, 4000)) {
+    const root = document.documentElement, body = document.body;
+    // The body scrolls by itself only where the page around it is told not to go by it.
+    const own = body && getComputedStyle(root).overflowY !== 'visible' && /auto|scroll|hidden/.test(getComputedStyle(body).overflowY) && body.scrollHeight > body.clientHeight + 1;
+    const all = [...document.querySelectorAll('body *')], bars = [];
+    if (all.length > 4000) also.push('only the first 4000 of its ' + all.length + ' elements were looked at for what does not fit');
+    if (own) left.set(body, body.scrollHeight - body.clientHeight);
+    for (const e of all.slice(0, 4000)) {
       const box = e.getBoundingClientRect();
-      if (!box.width || !box.height) continue;
+      if (!box.width) continue;
       const style = getComputedStyle(e);
       if (style.visibility === 'hidden') continue;
+      // A list left no height at all is the one most worth saying.
+      if (!box.height && !(/auto|scroll/.test(style.overflowY) && e.scrollHeight > 1)) continue;
+      if (/fixed|sticky/.test(style.position) && box.width > innerWidth / 2 && box.height < innerHeight / 3) bars.push(box);
       if (/auto|scroll/.test(style.overflowY)) {
         if (e.scrollHeight > e.clientHeight + 1) {
           left.set(e, e.scrollHeight - e.clientHeight);
@@ -282,16 +319,31 @@ enum ThingCamera {
         told.add(e);
       }
     }
-    const height = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0), over = Math.max(0, height - innerHeight);
+    const height = Math.max(root.scrollHeight, body ? body.scrollHeight : 0), over = Math.max(0, height - innerHeight);
+    const total = over + [...left].reduce((sum, [, hidden]) => sum + hidden, 0);
     let shut = false;
-    if (asking === 'mark') Object.assign(camera, {was: left, over, high: innerHeight});
+    if (asking === 'mark') Object.assign(camera, {was: left, all: total, over, high: innerHeight});
     if (asking === 'judge') {
       for (const [e, was] of camera.was) if (!camera.shut.has(e) && (left.get(e) ?? 0) > was - 1) { camera.shut.add(e); shut = true; }
       // A page whose own height does not go by the view's has all the view gained.
       if (!camera.page && camera.over > 1 && over > Math.max(0, camera.over - (innerHeight - camera.high)) + 1) camera.page = shut = true;
+      // One that makes its elements again has none of those marked: there is as much to scroll as before.
+      if (!shut && total > camera.all - 1) camera.stop = shut = true;
     }
-    const need = Math.max(camera.page || over <= 1 ? 0 : over, ...[...left].filter(([e]) => !camera.shut.has(e)).map(([, hidden]) => hidden));
-    return JSON.stringify({height, need, shut, wide: few(wide), cut: few(cut), inside: few(inside)});
+    const scrollers = [document.scrollingElement ?? root, body].filter(e => e);
+    if (asking === 'place' && to >= 0) for (const e of scrollers) { e.scrollTo({top: to, behavior: 'instant'}); if (Math.abs(e.scrollTop - to) < 2) break; }
+    const at = Math.max(...scrollers.map(e => e.scrollTop));
+    // Bars one under another at either edge, each beginning where the last ends.
+    let above = 0, below = 0;
+    for (const box of bars.sort((a, b) => a.top - b.top)) if (box.top <= above + 1 && box.bottom > above) above = box.bottom;
+    for (const box of bars.sort((a, b) => b.bottom - a.bottom)) if (box.bottom >= innerHeight - below - 1 && box.top < innerHeight - below) below = innerHeight - box.top;
+    if (above + below > innerHeight / 2) { also.push('what stays put covers over half of it'); above = below = 0; }
+    const [rootY, bodyY] = [root, body].map(e => e ? getComputedStyle(e).overflowY : 'visible');
+    if (over > 1 && /hidden|clip/.test(own ? bodyY : rootY !== 'visible' ? rootY : bodyY)) camera.locked = true;
+    if (camera.locked) also.push('the page is longer than its view and its overflow is hidden, so the person cannot scroll to what is past their screen');
+    const moving = document.getAnimations().filter(a => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime)).length;
+    const need = camera.stop ? 0 : Math.max(camera.page || over <= 1 ? 0 : over, ...[...left].filter(([e]) => !camera.shut.has(e)).map(([, hidden]) => hidden));
+    return JSON.stringify({height, need, shut, moving, at, above, below, wide: few(wide), cut: few(cut), inside: few(inside), also});
     """
 }
 #endif

@@ -28,7 +28,7 @@ struct ThingTool: Tool {
                                         this screen and 700 when none is named), in this phone's appearance
                                         when none is named: a PNG for each piece, to Read, and in words
                                         what does not fit and what scrolls inside a box of its own; not for a live page
-    topo thing look NAME                what the person has on the screen of it now, as PNGs, and in words what is
+    topo thing look NAME                the part of it the person has scrolled to, as it stands, as PNGs, and in words what is
                                         scrolled out of sight
     topo thing shelf                    show the shelf of all of them
     topo thing agents NAME              the agents that worked on it: each one's id, when, and what for
@@ -56,13 +56,19 @@ struct ThingTool: Tool {
             await desk.show(thing.slug)
             return .ok("open: \(thing.title)\n" + (thing.isBriefed ? "" : "It has no \(Thing.brief) yet, which every Thing has: write it.\n"))
         case ("look", 2):
-            return await picture(arguments[1], as: "open") { [try await ThingCamera.live($0.slug)] }
+            return await picture(arguments[1], as: "open") { thing in
+                var seen = try await ThingCamera.live(thing.slug)
+                if ThingsPlan.plan(for: Self.screen.size, inFront: desk.inFront, putAway: desk.putAway) == .chat {
+                    seen.notes.insert("the chat is in front of it now; this is the page behind, where they left it", at: 0)
+                }
+                return [seen]
+            }
         case ("draw", 2...):
             guard let asked = Self.asked(Array(arguments.dropFirst(2))) else { return .usage("topo: thing draw takes NAME, at most 4 widths from 240 to 950 and --appearance light or dark\n") }
             let file = file
             return await picture(arguments[1], as: "drawn") { thing in
-                let widths = asked.widths.isEmpty ? Self.usualWidths(for: thing.slug) : asked.widths
-                let dark = asked.dark ?? (UITraitCollection.current.userInterfaceStyle == .dark)
+                let widths = asked.widths.isEmpty ? usualWidths(for: thing.slug) : asked.widths
+                let dark = asked.dark ?? (PreviewSheet.Appearance.current == .dark)
                 let drawing = widths.map { width in Task { try await ThingCamera.draw(thing, width: width, dark: dark, other: file) } }
                 // One that fails ends the others.
                 defer { drawing.forEach { $0.cancel() } }
@@ -106,12 +112,17 @@ struct ThingTool: Tool {
         return (widths, dark)
     }
 
+    @MainActor private static var screen: CGRect {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }.first ?? CGRect(x: 0, y: 0, width: 402, height: 874)
+    }
+
     /// The narrowest phone, the width a Thing has here, and half a large iPad.
-    @MainActor static func usualWidths(for slug: String) -> [Int] {
-        let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }.first ?? CGRect(x: 0, y: 0, width: 402, height: 874)
-        // Open, it has what the divider and the fold leave it.
+    @MainActor func usualWidths(for slug: String) -> [Int] {
+        let screen = Self.screen
+        // Open, it has what the divider and the fold leave it; closed, what the divider will.
         let open = ThingHost.opened[slug]?.host?.web.flatMap { $0.window == nil ? nil : Int($0.bounds.width) }
-        let here = open ?? Int(ThingsPlan.plan(for: screen.size, inFront: true, putAway: false).frames(in: screen).things.width)
+        let plan = ThingsPlan.plan(for: screen.size, inFront: true, putAway: false)
+        let here = open ?? Int(plan.frames(in: screen, chatFirst: desk.chatFirst, share: desk.share(for: plan, folded: false)).things.width)
         return [320, min(max(here, ThingCamera.widths.lowerBound), ThingCamera.widths.upperBound), 700].reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
