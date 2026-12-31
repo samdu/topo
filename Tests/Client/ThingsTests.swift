@@ -234,8 +234,8 @@ final class ThingsTests: XCTestCase {
         let load = "const a = document.createElement('video'); a.preload = 'auto'; document.body.append(a); const said = new Promise(done => { a.onloadedmetadata = () => done('loaded ' + a.duration); a.onerror = () => done('refused ' + a.error.code); setTimeout(() => done('nothing'), 10000); }); a.src = name; a.load(); return await said;"
         let sound = try await run("const name = 'one.wav'; " + load, in: web)
         XCTAssertEqual(sound, "loaded 1")
-        let list = try await run("const name = 'list.m3u8'; " + load, in: web)
-        XCTAssertFalse(list?.hasPrefix("loaded") ?? true, list ?? "nil")
+        // The list is the page's own and is read. What it names is not, even as it is played.
+        _ = try await run("const name = 'list.m3u8'; " + load.replacingOccurrences(of: "return await said;", with: "await said; a.muted = true; a.play().catch(() => 0); await new Promise(done => setTimeout(done, 3000)); return '';"), in: web)
         XCTAssertFalse(heard.isOn, "a playlist reached the network")
     }
 
