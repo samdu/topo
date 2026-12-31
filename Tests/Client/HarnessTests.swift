@@ -2735,6 +2735,28 @@ final class HarnessIntegrationTests: XCTestCase {
         await other.abandon()
     }
 
+    /// "Run Topo here" with the lease already asked for when its login ends. Mutant: the ended
+    /// login's take told as another device's, or as a failure, over what comes next.
+    func testATakeAtTheLeaseWhenItsLoginEndsSaysNothing() async throws {
+        let db = InMemoryRecordDatabase(), held = HeldReads(db), life = LoginLife()
+        let pad = harness(held, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport(), life: life)
+        life.onEnd(awaiting: { await pad.letLeaseGo() })
+        for error in [nil, Unexpected()] as [(any Error)?] {
+            // The runner is made by this one, so the next press's first read is the lease's.
+            let first = await pad.runHere()
+            XCTAssertTrue(first)
+            await held.holdNext()
+            let press = Task { await pad.runHere() }
+            try await eventually("the press at the lease") { await held.holding }
+            await SigningOut.now(life)
+            await held.release(throwing: error)
+            let took = await press.value
+            XCTAssertFalse(took)
+            XCTAssertNil(pad.failure)
+            life.began()
+        }
+    }
+
     // MARK: The answering loop
 
     /// A login begins over the chat: the next chat's loop starts while the last one's is still in

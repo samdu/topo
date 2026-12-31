@@ -2383,7 +2383,7 @@ final class Harness {
             let mark = await runner.leaseMark
             guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }
             let outcome = try await runner.takeHere(since: mark)
-            guard self.login == login, leaving == 0 else { return false }
+            guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }
             guard case .primary = outcome else {
                 failure = Failure(words: "Another device took Topo just now. Try again in a moment.")
                 return false
@@ -2392,7 +2392,7 @@ final class Harness {
             handedBack = false
             adopt(leaseOfThisDevice())
         } catch {
-            guard self.login == login else { return false }
+            guard self.login == login, epoch.isCurrent else { return false }
             failure = Failure(words: Self.describe(error))
             return false
         }
