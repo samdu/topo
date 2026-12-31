@@ -45,6 +45,24 @@ final class PlaceAppTests: XCTestCase {
             mark("end \(up)")
         }
     }
+    @MainActor func testKeyboardAtTheEnd() throws {
+        let path = ProcessInfo.processInfo.environment["PLACE_LOG"] ?? "/tmp/th-place-app.log"
+        func mark(_ what: String) {
+            let file = FileHandle(fileDescriptor: open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644), closeOnDealloc: true)
+            file.write(Data("\(String(format: "%.3f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))) == \(what)\n".utf8))
+        }
+        func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+        for round in 1...8 {
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let app = ChatReading.launch(transcript: "place", tuning: "", softwareKeyboard: true, environment: ["PLACE_LOG": path])
+            wait(3)
+            mark("round \(round) keyboard up"); app.buttons["Type instead"].tap(); wait(2)
+            mark("keyboard \(app.keyboards.element.exists ? "is up" : "never came")")
+            mark("turn with it up"); XCUIDevice.shared.orientation = .portrait; wait(2.5)
+            mark("turn back"); XCUIDevice.shared.orientation = .landscapeLeft; wait(2.5)
+            mark("done"); app.terminate()
+        }
+    }
     @MainActor func testFix() throws { try run(off: false) }
     @MainActor func testMain() throws { try run(off: true) }
 }
