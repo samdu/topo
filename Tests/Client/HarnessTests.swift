@@ -2689,6 +2689,33 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(padTransport.sent.count, 0)
     }
 
+    /// Signed out, the device is a client: its chat reads the log and sends to it. Mutant: the
+    /// ended login's epoch, never current again, ending the loop at once and holding every send.
+    func testADeviceSignedOutGoesOnReadingAndSendingAndClaimsNothing() async throws {
+        let db = InMemoryRecordDatabase(), beats = Beats(), life = LoginLife()
+        let transport = ScriptedTransport((200, reply("never")))
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: transport, pause: { try await beats.pause($0) }, life: life)
+        life.onEnd(awaiting: { await pad.letLeaseGo() })
+        await SigningOut.now(life)
+        pad.runsMind = { false }
+        let loop = Task { await pad.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        try await eventually("the first pass") { await beats.passes == 1 }
+        await pad.send("bins?")
+        XCTAssertTrue(pad.waiting.isEmpty)
+        XCTAssertNil(pad.error)
+        let log = TurnLog(database: db)
+        _ = try await log.writer(for: DeviceID("ios-phone")).append(.assistant, "tomorrow", continuing: try await log.read())
+        await beats.tick()
+        try await eventually("the loop to read the reply") { pad.turns.map(\.text) == ["bins?", "tomorrow"] }
+        try await limb(db, "and the recycling?")
+        await beats.tick()
+        try await eventually("the pass after it") { pad.turns.count == 3 }
+        let lease = await db.current(Lease.recordID)
+        XCTAssertNil(lease)
+        XCTAssertTrue(transport.sent.isEmpty)
+    }
+
     /// "Run Topo here" pressed while a sign-out is putting what was said in the log. Mutant: the
     /// lease taken by a device about to have no login, and renewed for as long as the app is open.
     func testRunningTopoHereDuringASignOutTakesNothing() async throws {

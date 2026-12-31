@@ -1153,11 +1153,15 @@ final class Harness {
         }
     }
 
+    /// Whether work begun under `epoch` goes on: that login stands, or this device has none, when
+    /// what is said on it goes in the log for another device and the runner claims nothing.
+    private func goesOn(_ epoch: LoginLife.Epoch) -> Bool { epoch.isCurrent || !runsMind() }
+
     /// What a claim of the lease is made since (`TurnRunner.leaseMark`), for work begun under
     /// `epoch`; throws `CancellationError` once that login has ended.
     private func mark(of runner: TurnRunner, under epoch: LoginLife.Epoch) async throws -> Int {
         let mark = await runner.leaseMark
-        guard epoch.isCurrent else { throw CancellationError() }
+        guard goesOn(epoch) else { throw CancellationError() }
         return mark
     }
 
@@ -2099,7 +2103,7 @@ final class Harness {
             left.forEach { $0.resume() }
         }
         // The login's end ends the loop: whatever answers next is the next login's.
-        while !Task.isCancelled, self.login == login, epoch.isCurrent {
+        while !Task.isCancelled, self.login == login, goesOn(epoch) {
             // A wake asked for before this pass began is served by it; one asked for during it
             // may have missed what this pass read, so it gets the next.
             woken = false
@@ -2181,7 +2185,7 @@ final class Harness {
         let waiting = Task { [weak self] in
             let place = await runner?.placeAfterMacs ?? ClaimOrder.step
             guard (try? await pause(.seconds(place + 0.1))) != nil else { return }
-            guard let self, epoch.isCurrent, !Task.isCancelled else { return }
+            guard let self, self.goesOn(epoch), !Task.isCancelled else { return }
             self.handOff = nil
             if self.answeringLoop { await self.wake() } else { await self.answerPending() }
         }
@@ -2203,7 +2207,7 @@ final class Harness {
         return Task {
             // The zone's feed can be a moment behind the save, and a pass then finds nothing.
             for _ in 0..<Self.leavingPasses {
-                guard epoch.isCurrent else { return }
+                guard goesOn(epoch) else { return }
                 await runner.hurry()
                 await answerPending()
                 guard turns.last?.role == .person, (try? await pause(.seconds(1))) != nil else { return }
