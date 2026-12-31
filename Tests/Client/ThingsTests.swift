@@ -881,34 +881,28 @@ final class ThingsTests: XCTestCase {
         func bar(_ view: UIView) -> UINavigationBar? {
             (view as? UINavigationBar) ?? view.subviews.lazy.compactMap(bar).first
         }
-        /// The titles in the only bar there is, the Things', once they are `wanted` or time is up.
-        func titles(until wanted: Set<String>) async throws -> Set<String> {
-            var read: Set<String> = []
-            for _ in 0..<100 {
-                window.layoutIfNeeded()
-                read = Set(bar(host.view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems).compactMap(\.title) ?? [])
-                if read == wanted { break }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            return read
+        /// The titles in the only bar there is, the Things'.
+        func titles() -> Set<String> {
+            window.layoutIfNeeded()
+            return Set(bar(host.view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems).compactMap(\.title) ?? [])
         }
-        let own: Set = ["Show chat"], held = own.union(["Mute replies", "Model", "Settings"])
-        var read = try await titles(until: held)
-        XCTAssertEqual(read, held)
+        let own: Set = ["Show chat"], all = own.union(["Mute replies", "Model", "Settings"])
+        await settle("the chat's buttons in the bar") { titles() == all }
+        XCTAssertEqual(titles(), all)
         XCTAssertEqual(told, true)
 
         desk.chatFirst = false
-        read = try await titles(until: own)
-        XCTAssertEqual(read, own, "the chat's own bar touches the strip")
+        await settle("the chat's buttons gone from the bar") { titles() == own }
+        XCTAssertEqual(titles(), own, "the chat's own bar touches the strip")
         XCTAssertEqual(told, false)
 
         desk.chatFirst = true
-        read = try await titles(until: held)
-        XCTAssertEqual(read, held)
+        await settle("the chat's buttons back in the bar") { titles() == all }
+        XCTAssertEqual(titles(), all)
         login.runTeardowns()
         XCTAssertNil(strip.controls)
-        read = try await titles(until: own)
-        XCTAssertEqual(read, own)
+        await settle("the chat's buttons gone with the login") { titles() == own }
+        XCTAssertEqual(titles(), own)
     }
 
     func testTheBoundaryGoesWhereItIsPutAndLeavesEachItsLeast() throws {
