@@ -643,7 +643,7 @@ public actor VaultMirror {
         try await coordinatedRead(url(of: path)) { _ in
             try self.opened(path.string) { descriptor, status in
                 guard status.st_size <= most else { return nil }
-                return try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).readToEnd() ?? Data()
+                return try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false).read(upToCount: most) ?? Data()
             }
         }
     }

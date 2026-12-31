@@ -7,6 +7,8 @@ struct ThingsView: View {
     @Bindable var desk: ThingsDesk
     var keep: (_ text: String, _ read: String?, _ slug: String, _ answer: @escaping (Memory.Kept) -> Void) -> Void
     var toChat: () -> Void
+    /// The chat's buttons, where this bar holds them (`ChatControls`).
+    var chat: ChatControls?
 
     @State private var showsArchived = false
     /// The one the person is asked about before it is deleted.
@@ -15,18 +17,18 @@ struct ThingsView: View {
     @Environment(\.thingRecords) private var records
 
     static let shelf = "things-shelf"
-    static let chat = "things-chat"
+    static let toChat = "things-chat"
 
     var body: some View {
         NavigationStack(path: path) {
             shelf
                 .navigationTitle("Things")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { toChatItem }
+                .toolbar { bar }
                 .navigationDestination(for: String.self) { slug in
                     page(slug)
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { toChatItem }
+                        .toolbar { bar }
                 }
         }
         .tint(Theme.primary)
@@ -36,9 +38,14 @@ struct ThingsView: View {
         Binding { desk.open.map { [$0] } ?? [] } set: { desk.open = $0.last }
     }
 
+    @ToolbarContentBuilder private var bar: some ToolbarContent {
+        toChatItem
+        if let chat { chat.items }
+    }
+
     private var toChatItem: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Button("Show chat", systemImage: "bubble.left", action: toChat).accessibilityIdentifier(Self.chat)
+            Button("Show chat", systemImage: "bubble.left", action: toChat).accessibilityIdentifier(Self.toChat)
         }
     }
 

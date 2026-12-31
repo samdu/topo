@@ -551,8 +551,13 @@ final class Memory {
         } while before != landed
         for thing in things {
             for (name, text) in thing.files {
-                guard let path = VaultPath("\(Thing.folder)/\(thing.slug)/\(name)"), unreadable.contains(path) else { continue }
+                // One that is no text now is not read as the text it was.
+                guard let path = VaultPath("\(Thing.folder)/\(thing.slug)/\(name)"), unreadable.contains(path), others[path] == nil else { continue }
                 texts[path] = text
+            }
+            for (name, stamp) in thing.others {
+                guard let path = VaultPath("\(Thing.folder)/\(thing.slug)/\(name)"), unreadable.contains(path), others[path] == nil else { continue }
+                others[path] = stamp
             }
         }
         // And one still on its way is newer than both.

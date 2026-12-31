@@ -26,14 +26,20 @@ struct TopoBadge: View {
             // the hold is what the action asks about rather than something beside it.
             if heldOpen { heldOpen = false } else { openSettings() }
         } label: {
-            StainedGlass(glass: look.badge.jewel, diameter: look.badge.size)
-                .overlay {
-                    // The mark is a mask and nothing else here: what is drawn is the stone
-                    // under it and the two walls of the cut, from `Look.press`.
-                    OctopusMark()
-                        .frame(width: look.badge.markSize, height: look.badge.markSize)
-                        .pressed(look.press, into: look.badge.jewel, diameter: look.badge.size)
-                }
+            // The title is for the menu the bar puts it in where it has no room.
+            Label {
+                Text("Settings")
+            } icon: {
+                StainedGlass(glass: look.badge.jewel, diameter: look.badge.size)
+                    .overlay {
+                        // The mark is a mask and nothing else here: what is drawn is the stone
+                        // under it and the two walls of the cut, from `Look.press`.
+                        OctopusMark()
+                            .frame(width: look.badge.markSize, height: look.badge.markSize)
+                            .pressed(look.press, into: look.badge.jewel, diameter: look.badge.size)
+                    }
+            }
+            .labelStyle(.iconOnly)
         }
         .buttonStyle(.plain)
         .simultaneousGesture(

@@ -3,7 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-/// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds,
+/// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds, and
+/// what is not in it, a picture or a font, from its folder,
 /// under an address that is that Thing's alone, loads nothing from elsewhere, and asks through `topo.fetch`, which
 /// goes to the addresses the Thing names; a live page is loaded from its address and stays on its host.
 struct ThingPage: View {
@@ -124,8 +125,8 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     typealias Keep = (_ text: String, _ read: String?, _ answer: @escaping (Memory.Kept) -> Void) -> Void
 
-    /// Nothing off the Thing's own address: no request, frame, form or socket. A page
-    /// makes its sound with Web Audio, and a playlist would name others elsewhere.
+    /// Nothing off the Thing's own address: no request, frame, form or socket, nor what a playlist
+    /// of its own names elsewhere.
     static let policy = "default-src 'none'; script-src \(scheme): 'unsafe-inline' 'unsafe-eval'; style-src \(scheme): 'unsafe-inline'; "
         + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src \(scheme): data: blob:; connect-src \(scheme):; "
         + "frame-src 'none'; form-action 'none'; base-uri 'none'"
@@ -158,7 +159,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// overtook is made again.
     static let bridge = """
     (() => {
-      let read = null, turn = 0, loads = 0, leaving = false;
+      let read = null, turn = 0, loads = 0, asks = 0, leaving = false;
       const key = 'topo:again';
       const parsed = (text) => text === null ? null : JSON.parse(text.replace(/^\\uFEFF/, ''));
       const settled = () => { if (!leaving) { try { sessionStorage.removeItem(key); } catch {} } };
@@ -210,10 +211,20 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
           }
         },
         fetch: async (input, init) => {
-          const asked = new Request(input, init);
+          const asked = new Request(input, init), signal = asked.signal;
+          signal.throwIfAborted();
           const body = ['GET', 'HEAD'].includes(asked.method) ? '' : new Uint8Array(await asked.arrayBuffer()).toBase64();
-          const got = await window.webkit.messageHandlers.\(fetcher).postMessage(
-            {url: asked.url, method: asked.method, headers: Object.fromEntries(asked.headers), body});
+          signal.throwIfAborted();
+          const app = window.webkit.messageHandlers.\(fetcher), id = performance.timeOrigin + ' ' + (asks += 1);
+          let stop;
+          const stopped = new Promise((_, refuse) => {
+            stop = () => { app.postMessage({cancel: id}).catch(() => {}); refuse(signal.reason); };
+            signal.addEventListener('abort', stop, {once: true});
+          });
+          let got;
+          try {
+            got = await Promise.race([stopped, app.postMessage({id, url: asked.url, method: asked.method, headers: Object.fromEntries(asked.headers), body})]);
+          } finally { signal.removeEventListener('abort', stop); }
           return new Response([204, 205, 304].includes(got.status) ? null : Uint8Array.fromBase64(got.body), {status: got.status, headers: got.headers});
         }
       });
@@ -223,7 +234,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     struct Opened { weak var host: ThingHost? }
     /// The pages in the person's view of the Things, for a picture of one (`ThingCamera`).
     static var opened: [String: Opened] = [:]
-    var isPictured = false
     /// Drawn for the mind and not opened by the person, who is asked nothing.
     var isDrawing = false
     /// Loaded, with nothing it asked for still out.
@@ -236,14 +246,21 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     var failed: (String?) -> Void = { _ in }
     /// Reads one of the Thing's files that is not text.
     var other: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
-    /// The page's requests waiting on such a read.
+    /// The page's requests waiting on such a read, those behind the ones being read, and how many are:
+    /// each can be `Thing.otherBytes` in this process, and a page can ask for one again and again.
     private var reading: Set<ObjectIdentifier> = []
+    private var behind: [(id: ObjectIdentifier, name: String, task: any WKURLSchemeTask, url: URL)] = []
+    private var reads = 0
+    static let readsTogether = 2
     /// Puts a question to the person, or takes away the one there.
     var ask: (ThingQuestion?) -> Void = { _ in }
     private let fetch: ThingFetch
-    private var fetches: [UUID: Task<Void, Never>] = [:]
+    private var fetches: [String: Task<Void, Never>] = [:]
+    /// Which load of the page the next request is of: a load's requests end with it.
+    private var load = 0
     /// The question put, those behind it, and the addresses the person gave no key for since the
-    /// page was loaded, which it does not ask about again.
+    /// Thing was opened, which it does not ask about again: a page that loads itself again, every
+    /// minute it may be, does not bring a question back.
     private var questions: [ThingQuestion] = []
     private var declined: Set<ThingAddress> = []
     private var attempt: Int?
@@ -375,18 +392,29 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             return serve(Data(file.text.utf8), as: Self.type(of: file.name) + "; charset=utf-8", to: task, at: url)
         }
         guard let name = Self.name(for: url, of: thing), thing.others[name] != nil else { return serve(nil, as: "text/plain", to: task, at: url) }
-        let id = ObjectIdentifier(task), slug = thing.slug, other = other
-        reading.insert(id)
-        Task { [weak self] in
-            let data = await other(name, slug)
-            // One the page has let go of may not be answered.
-            guard let self, reading.remove(id) != nil else { return }
-            serve(data, as: Self.type(of: name), to: task, at: url)
+        reading.insert(ObjectIdentifier(task))
+        behind.append((ObjectIdentifier(task), name, task, url))
+        readNext()
+    }
+
+    private func readNext() {
+        while reads < Self.readsTogether, !behind.isEmpty {
+            let next = behind.removeFirst(), slug = thing.slug, other = other
+            reads += 1
+            Task { [weak self] in
+                let data = await other(next.name, slug)
+                guard let self else { return }
+                reads -= 1
+                // One the page has let go of may not be answered.
+                if reading.remove(next.id) != nil { serve(data, as: Self.type(of: next.name), to: next.task, at: next.url) }
+                readNext()
+            }
         }
     }
 
     private func serve(_ data: Data?, as type: String, to task: any WKURLSchemeTask, at url: URL) {
-        let headers = ["Content-Type": type, "Content-Security-Policy": Self.policy, "X-DNS-Prefetch-Control": "off", "Cache-Control": "no-store"]
+        // A player asks how long a sound is before it plays it.
+        let headers = ["Content-Type": type, "Content-Length": "\(data?.count ?? 0)", "Content-Security-Policy": Self.policy, "X-DNS-Prefetch-Control": "off", "Cache-Control": "no-store"]
         guard let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: headers)
         else { return task.didFailWithError(URLError(.badServerResponse)) }
         task.didReceive(response)
@@ -394,7 +422,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) { reading.remove(ObjectIdentifier(task)) }
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        reading.remove(ObjectIdentifier(task))
+        behind.removeAll { $0.id == ObjectIdentifier(task) }
+    }
 
     // MARK: Where it may go
 
@@ -495,9 +526,15 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     // MARK: What it may ask
 
     private func send(_ body: [String: Any], answer: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        if let gone = body["cancel"] as? String {
+            fetches["\(load) \(gone)"]?.cancel()
+            return answer(true, nil)
+        }
         guard fetches.count < Self.together else { return answer(nil, "too many requests at once; wait for some to answer") }
         guard let asked = ThingAsk(body) else { return answer(nil, "that is no request topo.fetch can send") }
-        let id = UUID()
+        // The page's own name for it, by which it calls it off.
+        let id = "\(load) \(body["id"] as? String ?? UUID().uuidString)"
+        guard fetches[id] == nil else { return answer(nil, "that is no request topo.fetch can send") }
         fetches[id] = Task { [weak self, fetch] in
             defer { self?.fetches[id] = nil }
             do {
@@ -519,32 +556,41 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
         guard !isDrawing else { throw ThingRefusal(words: "the person has not given or allowed the key for \(reach.address.host) yet; they are asked when they open this Thing") }
         var names: ThingSecrets.Named?
-        if let item = reach.key?.item {
+        if let item = reach.key?.item, !questions.contains(where: { $0.reach == reach }) {
             names = try await fetch.secrets.names(of: item)
             // Another request may have been answered in the meantime.
             if let kept = try? fetch.keys.kept(for: reach, of: thing.slug) { return kept }
             guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
         }
-        return await withCheckedContinuation { waiting in
-            if let standing = questions.first(where: { $0.reach == reach }) { return standing.wait(waiting) }
-            let question = ThingQuestion(slug: thing.slug, title: thing.title, reach: reach, names: names, keys: fetch.keys)
-            question.wait(waiting)
-            question.ended = { [weak self, weak question] given in
-                guard let self, let question else { return }
-                if given == nil { declined.insert(reach.address) }
-                questions.removeAll { $0 === question }
-                ask(questions.first)
-            }
-            questions.append(question)
-            if questions.count == 1 { ask(question) }
+        let question = question(for: reach, of: thing, names: names), id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { question.wait($0, as: id) }
+        } onCancel: {
+            Task { @MainActor in question.leave(id) }
         }
+    }
+
+    /// The one standing for `reach`, or a new one behind those there.
+    private func question(for reach: ThingReach, of thing: Thing, names: ThingSecrets.Named?) -> ThingQuestion {
+        if let standing = questions.first(where: { $0.reach == reach }) { return standing }
+        let question = ThingQuestion(slug: thing.slug, title: thing.title, reach: reach, names: names, keys: fetch.keys)
+        question.ended = { [weak self, weak question] given in
+            guard let self, let question else { return }
+            if given == nil { declined.insert(reach.address) }
+            questions.removeAll { $0 === question }
+            ask(questions.first)
+        }
+        questions.append(question)
+        if questions.count == 1 { ask(question) }
+        return question
     }
 
     /// Ends what the page as it was had asked for.
     func end() {
         fetches.values.forEach { $0.cancel() }
-        // One waiting on 1Password ends when that does, and holds no place meanwhile.
+        // The next load's have places of their own, and may have the same names.
         fetches = [:]
+        load += 1
         let kept = declined
         questions.forEach { $0.answer(nil) }
         // Ended is not declined.
