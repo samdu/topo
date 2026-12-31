@@ -126,6 +126,25 @@ import TopoCoreTesting
         }
     }
 
+    /// A text no record holds stays where it is, and stops nothing else.
+    @Test func aTextTooLongToSyncIsLeftAndTheRestGoesOn() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            let path = VaultPath("things/a/big.json")!, long = String(repeating: "a", count: VaultMirror.textBytes + 1)
+            try write(String(long.dropLast()), to: path.string, in: directory)
+            try write("n", to: "z.md", in: directory)
+            #expect(try await mirror.sync().pushed == [path, VaultPath("z.md")!])
+            try write(long, to: path.string, in: directory)
+            try write("m", to: "z.md", in: directory)
+            let report = try await mirror.sync()
+            #expect(report.pushed == [VaultPath("z.md")!] && report.deleted.isEmpty)
+            #expect(report.reasons[path.string]?.contains("too long to sync") == true)
+            let read = try await mirror.texts(under: VaultPath("things")!)
+            #expect(read.files.isEmpty && read.others[path] != nil)
+            #expect(try await mirror.data(at: path, most: 1 << 20) == Data(long.utf8))
+        }
+    }
+
     /// A long text is read whole wherever its first piece is cut, and a file that is text only at
     /// first is not taken for it.
     @Test func aLongFileIsTextOnlyWhenAllOfItIs() async throws {

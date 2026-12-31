@@ -3,7 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-/// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds,
+/// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds, and
+/// what is not in it, a picture or a font, from its folder,
 /// under an address that is that Thing's alone, loads nothing from elsewhere, and asks through `topo.fetch`, which
 /// goes to the addresses the Thing names; a live page is loaded from its address and stays on its host.
 struct ThingPage: View {
@@ -122,8 +123,8 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     typealias Keep = (_ text: String, _ read: String?, _ answer: @escaping (Memory.Kept) -> Void) -> Void
 
-    /// Nothing off the Thing's own address: no request, frame, form or socket. A page
-    /// makes its sound with Web Audio, and a playlist would name others elsewhere.
+    /// Nothing off the Thing's own address: no request, frame, form or socket, nor what a playlist
+    /// of its own names elsewhere.
     static let policy = "default-src 'none'; script-src \(scheme): 'unsafe-inline' 'unsafe-eval'; style-src \(scheme): 'unsafe-inline'; "
         + "img-src \(scheme): data: blob:; font-src \(scheme): data:; media-src \(scheme): data: blob:; connect-src \(scheme):; "
         + "frame-src 'none'; form-action 'none'; base-uri 'none'"
@@ -235,8 +236,12 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     var failed: (String?) -> Void = { _ in }
     /// Reads one of the Thing's files that is not text.
     var other: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
-    /// The page's requests waiting on such a read.
+    /// The page's requests waiting on such a read, those behind the ones being read, and how many are:
+    /// each can be `Thing.otherBytes` in this process, and a page can ask for one again and again.
     private var reading: Set<ObjectIdentifier> = []
+    private var behind: [(id: ObjectIdentifier, name: String, task: any WKURLSchemeTask, url: URL)] = []
+    private var reads = 0
+    static let readsTogether = 2
     /// Puts a question to the person, or takes away the one there.
     var ask: (ThingQuestion?) -> Void = { _ in }
     private let fetch: ThingFetch
@@ -377,18 +382,29 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             return serve(Data(file.text.utf8), as: Self.type(of: file.name) + "; charset=utf-8", to: task, at: url)
         }
         guard let name = Self.name(for: url, of: thing), thing.others[name] != nil else { return serve(nil, as: "text/plain", to: task, at: url) }
-        let id = ObjectIdentifier(task), slug = thing.slug, other = other
-        reading.insert(id)
-        Task { [weak self] in
-            let data = await other(name, slug)
-            // One the page has let go of may not be answered.
-            guard let self, reading.remove(id) != nil else { return }
-            serve(data, as: Self.type(of: name), to: task, at: url)
+        reading.insert(ObjectIdentifier(task))
+        behind.append((ObjectIdentifier(task), name, task, url))
+        readNext()
+    }
+
+    private func readNext() {
+        while reads < Self.readsTogether, !behind.isEmpty {
+            let next = behind.removeFirst(), slug = thing.slug, other = other
+            reads += 1
+            Task { [weak self] in
+                let data = await other(next.name, slug)
+                guard let self else { return }
+                reads -= 1
+                // One the page has let go of may not be answered.
+                if reading.remove(next.id) != nil { serve(data, as: Self.type(of: next.name), to: next.task, at: next.url) }
+                readNext()
+            }
         }
     }
 
     private func serve(_ data: Data?, as type: String, to task: any WKURLSchemeTask, at url: URL) {
-        let headers = ["Content-Type": type, "Content-Security-Policy": Self.policy, "X-DNS-Prefetch-Control": "off", "Cache-Control": "no-store"]
+        // A player asks how long a sound is before it plays it.
+        let headers = ["Content-Type": type, "Content-Length": "\(data?.count ?? 0)", "Content-Security-Policy": Self.policy, "X-DNS-Prefetch-Control": "off", "Cache-Control": "no-store"]
         guard let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: headers)
         else { return task.didFailWithError(URLError(.badServerResponse)) }
         task.didReceive(response)
@@ -396,7 +412,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) { reading.remove(ObjectIdentifier(task)) }
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        reading.remove(ObjectIdentifier(task))
+        behind.removeAll { $0.id == ObjectIdentifier(task) }
+    }
 
     // MARK: Where it may go
 

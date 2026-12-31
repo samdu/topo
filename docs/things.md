@@ -9,13 +9,13 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 - A page writes one file, its own `data.json`, and never over text it had not read.
 - An agent's transcript is kept without the keys the app holds and the credentials it can tell (`ThingAgent.withoutSecrets`), and not at all while those keys cannot be read; it is never sent to the store, and a page is not handed one.
 - The guest's home is reached for transcripts, both ways, with no link followed (`HomeFile`).
-- The folder is read and written only by `Memory`, through `VaultMirror`; a page is served from the snapshot it holds.
+- The folder is read and written only by `Memory`, through `VaultMirror`; a page is served its text from the snapshot it holds, and its other files from the folder through the same.
 - `topo.save` is done only when the save is in the file.
 - `thing` is not on `RemoteCallRunner.allowed`.
 
 ## What one is
 
-A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any files it uses beside it and in folders of its own. Text goes wherever the memory syncs. A picture, a font or any other file that is not text (`Thing.others`) is read from the folder as the page asks for it, at most 50 MB each, and stays on the device that has it: the mirror carries text only, and a page elsewhere finds it missing. `ThingsSkill` in TopoTools tells the mind how to make one.
+A folder in the memory, `things/<slug>/`, so it syncs as the memory does and is there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any files it uses beside it and in folders of its own. Text goes wherever the memory syncs. A picture, a font or any other file that is not text, or is text over 900 KB (`Thing.others`), is read from the folder as the page asks for it, at most 50 MB each and two at once, and stays on the device that has it: the mirror carries text that fits a record (`VaultMirror.textBytes`), and a page elsewhere finds the rest missing. A sign-out or a takeover takes the folder and those files with it unless the memory is in iCloud Drive, and nothing brings them back. `ThingsSkill` in TopoTools tells the mind how to make one.
 
 `AGENTS.md` is its brief: what it is for, what was decided and how its data is laid out. Every Thing is to have one, and one without is shown all the same; `topo thing` says it is missing. Changing it does not load the page again.
 

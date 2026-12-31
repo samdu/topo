@@ -171,6 +171,69 @@ final class ThingsTests: XCTestCase {
         XCTAssertNotEqual(memory.things.first?.source, thing.source, "a page is loaded again when its picture changes")
     }
 
+    /// A picture written over an empty file of its name is the picture. Mutant: the text carried over.
+    func testAFileThatStopsBeingTextIsNotServedAsItWas() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/one.png": ""]), memory = memory(vault)
+        await memory.sync()
+        XCTAssertEqual(memory.things.first?.files["one.png"], "")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0xFF]).write(to: vault.appending(path: "things/a/one.png"))
+        await memory.sync()
+        XCTAssertNil(memory.things.first?.files["one.png"])
+        XCTAssertNotNil(memory.things.first?.others["one.png"])
+    }
+
+    /// Mutant: no limit on the reads.
+    func testAPageHasFewFilesReadAtOnce() async throws {
+        var thing = try thing(["index.html": "<p>"])
+        thing.others = ["big.bin": "1"]
+        let host = ThingHost(thing)
+        var out = 0, most = 0, all = 0
+        host.other = { @MainActor _, _ in
+            (out, all) = (out + 1, all + 1)
+            most = max(most, out)
+            try? await Task.sleep(for: .milliseconds(20))
+            out -= 1
+            return Data([0xFF])
+        }
+        let web = try await opened(host)
+        let read = try await run("return (await Promise.all(Array.from({length: 40}, (_, i) => fetch('big.bin?' + i).then(one => one.arrayBuffer())))).map(one => one.byteLength).join('')", in: web)
+        XCTAssertEqual(read, String(repeating: "1", count: 40))
+        XCTAssertEqual(most, ThingHost.readsTogether)
+        // One the page has let go of is not read at all, but for those begun.
+        let before = all
+        _ = try await run("const stop = new AbortController(); const gone = Array.from({length: 40}, (_, i) => fetch('big.bin?' + i, {signal: stop.signal}).catch(() => 0)); await new Promise(done => setTimeout(done, 30)); stop.abort(); await Promise.all(gone); return ''", in: web)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertLessThan(all - before, 20)
+    }
+
+    /// A sound in the folder plays, and a playlist there reaches nothing elsewhere.
+    func testAPagePlaysItsOwnSoundsAndNoPlaylistsOfOthers() async throws {
+        let listener = try NWListener(using: .tcp, on: .any), heard = Flag()
+        listener.newConnectionHandler = { heard.isOn = true; $0.cancel() }
+        let ready = expectation(description: "listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        await fulfillment(of: [ready], timeout: 10)
+        let port = try XCTUnwrap(listener.port).rawValue
+        func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        let samples = 8000
+        var wav = Data("RIFF".utf8) + little(UInt32(36 + samples * 2)) + Data("WAVEfmt ".utf8) + little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1))
+        wav += little(UInt32(8000)) + little(UInt32(16000)) + little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples * 2))
+        wav += Data(repeating: 0xFF, count: samples * 2)
+        var thing = try thing(["index.html": "<p>", "list.m3u8": "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhttp://127.0.0.1:\(port)/a.ts\n#EXT-X-ENDLIST\n"])
+        thing.others = ["one.wav": "1"]
+        let host = ThingHost(thing)
+        host.other = { _, _ in wav }
+        let web = try await opened(host)
+        let load = "const a = document.createElement('video'); a.preload = 'auto'; document.body.append(a); const said = new Promise(done => { a.onloadedmetadata = () => done('loaded ' + a.duration); a.onerror = () => done('refused ' + a.error.code); setTimeout(() => done('nothing'), 10000); }); a.src = name; a.load(); return await said;"
+        let sound = try await run("const name = 'one.wav'; " + load, in: web)
+        XCTAssertEqual(sound, "loaded 1")
+        let list = try await run("const name = 'list.m3u8'; " + load, in: web)
+        XCTAssertFalse(list?.hasPrefix("loaded") ?? true, list ?? "nil")
+        XCTAssertFalse(heard.isOn, "a playlist reached the network")
+    }
+
     /// A pass can wait on iCloud for as long as iCloud likes, and a save does not wait with it.
     func testASaveIsInTheFileWhileAPassWaitsOnICloud() async throws {
         let vault = try folder(["things/a/index.html": "<p>", "things/a/data.json": "[0]"])
@@ -390,6 +453,7 @@ final class ThingsTests: XCTestCase {
         let read = try XCTUnwrap(Thing.read([:], unreadable: [page]).first)
         XCTAssertEqual(read.trouble, "some of its files are not on this device yet")
         XCTAssertNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/mark.png")!]).first?.trouble)
+        XCTAssertTrue(try XCTUnwrap(Thing.read([VaultPath("things/a/app.js")!: "1"], unreadable: [page], others: [page: "9"]).first?.trouble).contains("900 KB"))
         XCTAssertNotNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/data.json")!]).first?.trouble, "an empty page would be taken for one that has kept nothing")
     }
 
