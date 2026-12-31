@@ -102,7 +102,7 @@ struct TranscriptView: View {
     /// The replies' layouts as last worked out; a reference, so keeping one redraws nothing.
     @State private var layouts = KeptLayouts()
 
-    final class MadeRows {
+    @MainActor final class MadeRows {
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
         #if os(iOS)
