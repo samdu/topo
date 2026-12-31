@@ -736,6 +736,7 @@
 		CC1BB7C2FF4CA8DFAD2E8157 /* Acknowledgements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08530B711B0437DD2DF5B7A2 /* Acknowledgements.swift */; };
 		CC49A0C7A2E6F3B755DD2ABB /* GuestResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 460C5C5620D24E4F80E9E415 /* GuestResolver.swift */; };
 		CC57D44CB7EB39BF75BEF57D /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46425616D224D5EDABBDE93E /* DeviceIdentity.swift */; };
+		CC5C7E866647B780BBF59F27 /* AnsweredSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = F82FE9D78E45BF9E3EB36475 /* AnsweredSecrets.swift */; };
 		CCA10189C6489733ABFE5D89 /* EarHeadRepairTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7DDFECD3E2A79A80B7873FD /* EarHeadRepairTests.swift */; };
 		CD76275343AF00BA07281C3E /* ScreenWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 996EA9E8F3A45CAAB86EE482 /* ScreenWatch.swift */; };
 		CE0A07CD7C05E76F7D573789 /* GuestSessionStartHookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF01DB91544662EAEF900F1B /* GuestSessionStartHookTests.swift */; };
@@ -1599,6 +1600,7 @@
 		F76B5FB637F7AF97C95DC1CE /* RemoteCallRunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteCallRunnerTests.swift; sourceTree = "<group>"; };
 		F79E4CA919927FD2A82A9A71 /* ThingPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThingPage.swift; sourceTree = "<group>"; };
 		F7F3C57DD9D5B11B0AF660D3 /* PhoneTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTool.swift; sourceTree = "<group>"; };
+		F82FE9D78E45BF9E3EB36475 /* AnsweredSecrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnsweredSecrets.swift; sourceTree = "<group>"; };
 		F83A4766F8CD0B0FC6D69D32 /* HubReplyImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubReplyImages.swift; sourceTree = "<group>"; };
 		F851574F758F8B7992DD7729 /* bloop_delegate.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = bloop_delegate.wav; sourceTree = "<group>"; };
 		F8B64307DD629602E6D2C9D6 /* ThingsBeside.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThingsBeside.swift; sourceTree = "<group>"; };
@@ -1788,6 +1790,7 @@
 				569875E90E934408CBCACA87 /* ActivityWakes.swift */,
 				5F7F6EFD3F5D61DDFA72E878 /* ActivityWatchRequests.swift */,
 				FE3F8893AE0658B5AFD3928C /* AlarmKitScheduler.swift */,
+				F82FE9D78E45BF9E3EB36475 /* AnsweredSecrets.swift */,
 				B47094841EAC83FE03AD69D6 /* AppRecords.swift */,
 				E5386B9F1DB4B3204F476074 /* Assets.xcassets */,
 				EADCB3AFEFCD27C555352C53 /* ComposerAttachments.swift */,
@@ -4010,6 +4013,7 @@
 				14A4F2FA4FA9AC017D719382 /* ActivityWatchRequests.swift in Sources */,
 				C2210DF2369A0F77895BE067 /* ActivityWatcher.swift in Sources */,
 				331768992D55D95FADCE2B3B /* AlarmKitScheduler.swift in Sources */,
+				CC5C7E866647B780BBF59F27 /* AnsweredSecrets.swift in Sources */,
 				C17B5E21DA727774B32167C1 /* AppRecords.swift in Sources */,
 				99B40888DAC3C3C3D6159522 /* AudioLog.swift in Sources */,
 				BDAC31A885ADB3E134011054 /* AudioSession.swift in Sources */,
