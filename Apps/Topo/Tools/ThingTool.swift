@@ -39,14 +39,17 @@ struct ThingTool: Tool {
             if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(thing.slug)
-            guard await onScreen() else { return .ok("\(thing.title) \(Self.later)\n" + (thing.isBriefed ? "" : Self.unbriefed)) }
-            return .ok("open: \(thing.title)\n" + (thing.isBriefed ? "" : Self.unbriefed))
+            guard await onScreen() else { return .ok("\(thing.title) \(Self.later)\n" + Self.onBrief(thing)) }
+            return .ok("open: \(thing.title)\n" + Self.onBrief(thing))
         default:
             return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
         }
     }
 
-    private static let unbriefed = "It has no \(Thing.brief) yet, which every Thing has: write it.\n"
+    private static func onBrief(_ thing: Thing) -> String {
+        if thing.briefIsAway { return "Its \(Thing.brief) is not on this device yet: do not write one over it.\n" }
+        return thing.isBriefed ? "" : "It has no \(Thing.brief) yet, which every Thing has: write it.\n"
+    }
 
     /// Topo is behind another app, the lock or a panel of the system's, or on its way there, so what was asked for is there and nobody sees it yet.
     static let later = "is not on the screen, since Topo is not in front on this device: it is what they see when they are next in Topo and go to the Things"
