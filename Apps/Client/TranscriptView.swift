@@ -18,8 +18,6 @@ import TopoCore
     nonisolated(unsafe) static var off = ProcessInfo.processInfo.environment["PLACE_OFF"] == "1"
     /// Scratch: nobody is put back while the width is changing.
     nonisolated(unsafe) static var held = false
-    /// Scratch: a chat with no row drawn is not taken for one at its place, and is woken.
-    nonisolated(unsafe) static var wakes = false
     private var link: CADisplayLink?, made: TranscriptView.MadeRows?, last = "", file: FileHandle?
     func start(_ made: TranscriptView.MadeRows) {
         self.made = made
@@ -123,9 +121,6 @@ struct TranscriptView: View {
         #if os(iOS)
         let tag = { Trace.next += 1; return Trace.next }()
         var widthAt = Date.distantPast
-        /// Scratch: ways to bring the rows back to a chat that draws none.
-        var tryout: ((Int) -> Void)?
-        var woken = 0
         #endif
         var pending: CodeBlockCue.Place?
         #if os(iOS)
@@ -157,7 +152,7 @@ struct TranscriptView: View {
         /// Whether what is seen is where the reader is.
         var isBack: Bool {
             switch place {
-            case .end: abs(seen.below) < ReaderPlace.near && !(PlaceLog.wakes && turns.isEmpty)
+            case .end: abs(seen.below) < ReaderPlace.near
             case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, seen: seen.size.height) == nil } ?? false
             }
         }
@@ -214,7 +209,6 @@ struct TranscriptView: View {
                 scroll(proxy, animated: false)
                 #if os(iOS)
                 PlaceLog.shared.start(made)
-                made.tryout = { wake(proxy, $0) }
                 #endif
             }
             .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
@@ -425,23 +419,9 @@ struct TranscriptView: View {
                 try? await Task.sleep(for: .milliseconds(wait))
                 if Task.isCancelled || made.settle == nil { return }
                 if made.isBack { break }
-                if PlaceLog.wakes, made.turns.isEmpty, made.phase == .idle { made.woken += 1; wake(proxy, 1) } else { made.settle?() }
+                made.settle?()
             }
             made.settle = nil
-        }
-    }
-
-    /// Scratch.
-    private func wake(_ proxy: ScrollViewProxy, _ way: Int) {
-        Trace.add("#\(made.tag) wake \(way)")
-        switch way {
-        case 0: scroll(proxy, animated: false)
-        case 1:
-            made.top.id = nil
-            if turns.count > 1 { proxy.scrollTo(turns[turns.count - 2].ref, anchor: .top) }
-            DispatchQueue.main.async { put(proxy) }
-        case 2: withAnimation(.linear(duration: 0.01)) { scroll(proxy, animated: false) }
-        default: scroll(proxy, animated: true)
         }
     }
 

@@ -251,14 +251,14 @@ final class ReaderPlaceTests: XCTestCase {
     /// Scratch: turned and back with the fix off, as it is, and with nobody put back while the width
     /// changes. What is drawn is judged by the made rows and by the pixels, never by the content's size.
     func testScratchTurnedAndBack() async throws {
-        struct Count { var runs = 0, bad = 0, blank = 0, phantom = 0, wrong = 0, worst = 0, slow = 0, traced = 0, woken = 0, stillBlank = 0 }
+        struct Count { var runs = 0, bad = 0, blank = 0, phantom = 0, wrong = 0, worst = 0, slow = 0, traced = 0 }
         var counts: [String: Count] = [:]
-        defer { (PlaceLog.off, PlaceLog.held, PlaceLog.wakes) = (false, false, false) }
+        defer { (PlaceLog.off, PlaceLog.held) = (false, false) }
         let last = AnyHashable(TurnRef(device: DeviceID("phone"), sequence: 200))
-        for round in 1...180 {
-            for up in [0.0] {
-                for arm in round <= 60 ? ["held", "heldwake", "nowwake"] : ["nowwake"] {
-                    (PlaceLog.off, PlaceLog.held, PlaceLog.wakes) = (false, arm.hasPrefix("held"), arm.hasSuffix("wake"))
+        for round in 1...100 {
+            for up in round <= 40 ? [0.0, 800] : [0.0] {
+                for arm in ["off", "now", "held"] {
+                    (PlaceLog.off, PlaceLog.held) = (arm == "off", arm == "held")
                     let key = "\(arm)/\(Int(up))"
                     var count = counts[key] ?? Count()
                     let pane = Pane(), made = pane.made
@@ -317,7 +317,6 @@ final class ReaderPlaceTests: XCTestCase {
                     Trace.add("== back"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
                     try await watch(1300)
                     let blank = isBlank()
-                    count.woken += made.woken
                     count.runs += 1; count.wrong += wrong; count.worst = max(count.worst, wrong)
                     if wrong > 200 { count.slow += 1 }
                     if blank { count.blank += 1 }
@@ -331,14 +330,10 @@ final class ReaderPlaceTests: XCTestCase {
                             }
                             let trace = Trace.lines
                             try await pause(1000); print("[bad]   1 s later: \(state())")
-                            // The picture can miss what is drawn; the rows made say it.
-                            if made.turns.isEmpty { count.stillBlank += 1 }
-                            for step in 0..<4 where made.turns.isEmpty {
-                                let way = (round + step) % 4
-                                made.tryout?(way)
-                                try await pause(700)
-                                print("[wake] way \(way) \(made.turns.isEmpty ? "no" : "yes") right \(right()) \(key) \(round)")
-                            }
+                            pane.jumps += 1
+                            try await pause(1200); print("[bad]   after the way back: \(state())")
+                            pane.size.width = 501
+                            try await pause(1200); print("[bad]   after a point wider: \(state())")
                             if count.traced < 3 { count.traced += 1; for line in trace { print("[trace \(key) \(round)] \(line)") } }
                         }
                     }
