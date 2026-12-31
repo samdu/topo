@@ -146,7 +146,7 @@ public enum LeaseOutcome: Hashable, Sendable {
 ///
 /// One operation at a time. Every call that reads or writes the record for
 /// this device (`acquire()`, `takeOver()`, both claims, both
-/// heartbeats, and the read-only `look()`) waits its turn at one gate and
+/// heartbeats, and the read-only `look()` and `isFree()`) waits its turn at one gate and
 /// runs alone from its first read to its last answer, in the order called,
 /// so no answer comes back to a
 /// lease another call of this device has moved since it was sent. The one
@@ -304,6 +304,17 @@ public actor PrimaryLease {
         return try answer.get()
     }
 
+    /// Whether this device could take the lease without moving the mind: it holds it, or the
+    /// record is missing or this device's own. Another device's is not free, lapsed or not: only a
+    /// person's turn moves the mind from the device that ran it last. Asked without claiming.
+    public func isFree() async throws -> Bool {
+        await enter()
+        defer { leave() }
+        if isPrimary() { return true }
+        guard let lease = try await database.fetch(Lease.recordID).flatMap(Lease.init(record:)) else { return true }
+        return lease.holder == device
+    }
+
     /// Whether the next `look()` gives again what an earlier one found, and asks nothing.
     public var hasKeptLook: Bool { keptLook() != nil }
 
@@ -372,7 +383,12 @@ public actor PrimaryLease {
     ///
     /// With `since`, a mark of `abandons`: `.contended`, with nothing read or written, when the
     /// lease has been abandoned since the mark was taken.
-    public func acquire(since mark: Int? = nil) async throws -> LeaseOutcome {
+    ///
+    /// With `ifFree`, a lease that is not this device's to take without moving the mind
+    /// (`isFree()`) is left as it is: `.vacant` when it has lapsed, `.held` when it has not, with
+    /// nothing written and nobody probed. It is judged on the record the claim goes over, so a
+    /// claim another device makes after an `isFree()` that said yes is not claimed over.
+    public func acquire(since mark: Int? = nil, ifFree: Bool = false) async throws -> LeaseOutcome {
         let began = mark ?? generation
         // Called: an `abandon()` from here on is one this call finds.
         Perf.mark("lease.acquire.called")
@@ -422,6 +438,8 @@ public actor PrimaryLease {
                     yield(to: lease)
                 }
             }
+
+            if ifFree, lease.holder != device { return lease.isExpired(at: now()) ? .vacant(lease) : .held(by: lease) }
 
             if lease.isExpired(at: now()) {
                 if let mine = try await write(holder(epoch: lease.epoch + 1), over: record.changeTag, began: began) { return .primary(mine) }
