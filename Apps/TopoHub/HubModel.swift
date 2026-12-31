@@ -493,7 +493,7 @@ final class HubModel {
             let memory = HubMemory(folder: folder, config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
                                    store: MemoryStore(database: database.answering(within: 20)), device: device)
             let things = previews.map { [weak self] in
-                HubThings(previews: $0, things: { try await memory.things() }, spoke: { await self?.hubMind?.spokeLast() })
+                HubThings(previews: $0, things: { try await memory.things() }, spoke: { [weak self] in await self?.hubMind?.spokeLast() })
             }
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
