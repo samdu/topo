@@ -93,8 +93,9 @@ struct TranscriptView: View {
         var settle: (() -> Void)?
         var settling: Task<Void, Never>?
         private var asked = false
-        /// The animated scroll under way is one of the transcript's own, to its end.
-        var toEnd = false
+        /// Until when an animated scroll is taken for the transcript's own, to its end. One that moves
+        /// nothing never says it stopped.
+        var toEnd = Date.distantPast
 
         /// After the pass that is measuring them, which one of the calls in it stands for.
         func measured() {
@@ -122,7 +123,7 @@ struct TranscriptView: View {
                         DispatchQueue.main.async { if made.settle == nil { made.look() } }
                     }
                 } else if [.tracking, .interacting, .decelerating].contains(made.phase) {
-                    made.settle = nil
+                    (made.settle, made.toEnd) = (nil, .distantPast)
                     made.look()
                 }
                 made.measured()
@@ -130,10 +131,11 @@ struct TranscriptView: View {
             .onScrollPhaseChange { was, now in
                 made.phase = now
                 guard now == .idle else { return }
-                // One to the end can stop short of it, by the heights guessed for rows not made; one
-                // that stops a screen away was somebody else's, as a tap on the clock is.
-                if was == .animating, made.toEnd, made.seen.below < made.seen.size.height { made.place = .end } else { made.look() }
-                made.toEnd = false
+                // One to the end can stop short of it, by the heights guessed for rows not made.
+                let toEnd = was == .animating && made.toEnd > .now
+                made.toEnd = .distantPast
+                guard toEnd else { return made.look() }
+                if made.seen.below >= ReaderPlace.near { DispatchQueue.main.async { put(proxy) } }
             }
             // The control takes its room from the inset, which moves no turn, so the last would be
             // behind it. After the pass that lays it out; a reader further up is left there.
@@ -172,7 +174,7 @@ struct TranscriptView: View {
                 }
                 made.pending = nil
                 #if os(iOS)
-                made.toEnd = false
+                made.toEnd = .distantPast
                 #endif
                 withAnimation { proxy.scrollTo(cue.place, anchor: nil) }
             }
@@ -346,6 +348,8 @@ struct TranscriptView: View {
         guard made.phase != .tracking, made.phase != .interacting else { return }
         switch made.place {
         case .end:
+            // One of its own on the way there is left to finish.
+            guard made.phase != .animating || made.toEnd < .now else { return }
             scroll(proxy, animated: false)
         case .row(let id, let down):
             guard let frame = made.frames[id] else {
@@ -369,7 +373,7 @@ struct TranscriptView: View {
         guard let end else { return }
         #if os(iOS)
         made.place = .end
-        made.toEnd = animated
+        made.toEnd = animated ? .now + 1 : .distantPast
         #endif
         if animated {
             withAnimation { proxy.scrollTo(end, anchor: .bottom) }
