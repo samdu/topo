@@ -172,6 +172,7 @@ struct TimedBrain: Brain {
     func prepare(_ answering: [Turn], context: [Turn]) async { await inner.prepare(answering, context: context) }
     func unresolved() async -> Set<TurnRef> { await inner.unresolved() }
     func owed() async -> OwedReply? { await inner.owed() }
+    func unasked() async -> UnaskedWords? { await inner.unasked() }
     func use(model: ClaudeModel) async { await inner.use(model: model) }
     func use(compaction: Compaction.Setting) async { await inner.use(compaction: compaction) }
     func use(threads: MessageThreads.Setting) async { await inner.use(threads: threads) }

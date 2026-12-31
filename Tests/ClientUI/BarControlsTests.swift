@@ -54,7 +54,7 @@ final class BarControlsTests: XCTestCase {
         XCTAssertFalse(app.buttons["chat-model-opus"].exists, "the slider is open before it is asked for")
         let (_, home) = try ChatReading.wait(app, "standing before the slider opens") { _, topo in topo.standing }
         model.tap()
-        XCTAssertTrue(becomes(model, "label == 'Close the model slider'"), "the control does not say the slider is open")
+        XCTAssertTrue(becomes(model, "label BEGINSWITH 'Close the model slider'"), "the control does not say the slider is open")
         for (alias, name) in [("opus", "Opus"), ("fable", "Fable"), ("sonnet", "Sonnet")] {
             let stop = app.buttons["chat-model-\(alias)"]
             XCTAssertTrue(stop.waitForExistence(timeout: 10), "the slider has no stop for \(alias)")
@@ -63,7 +63,7 @@ final class BarControlsTests: XCTestCase {
             XCTAssertLessThan(stop.frame.minY, bar.maxY + bar.height, "\(alias)'s stop at \(stop.frame) is not under the bar at \(bar)")
             XCTAssertLessThan(stop.frame.maxY, mic.frame.minY, "\(alias)'s stop at \(stop.frame) is on the composer")
             stop.tap()
-            XCTAssertTrue(becomes(model, "value == '\(name)'"), "\(alias) pressed, and the control says \(String(describing: model.value))")
+            XCTAssertTrue(becomes(model, "label ENDSWITH ', \(name)'"), "\(alias) pressed, and the control says \(model.label)")
             XCTAssertTrue(becomes(stop, "isSelected == true"), "\(alias) pressed, and its stop is not the one chosen")
             let deadline = Date().addingTimeInterval(10)
             while ChatReading.chat(app)?.model != alias, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
@@ -86,12 +86,12 @@ final class BarControlsTests: XCTestCase {
         }
         model.tap()
         XCTAssertTrue(becomes(app.buttons["chat-model-opus"], "exists == false"), "the slider did not shut")
-        XCTAssertTrue(becomes(model, "label == 'Choose the model'"), "the control still says the slider is open")
+        XCTAssertTrue(becomes(model, "label BEGINSWITH 'Choose the model'"), "the control still says the slider is open")
         let (_, away) = try ChatReading.wait(app, "back where he stood with the slider shut") { _, topo in
             topo.standing && ChatReading.near(topo.frame, home.frame)
         }
         XCTAssertEqual(away.placement, "roam", "the slider left him another placement")
-        XCTAssertTrue(becomes(model, "value == 'Sonnet'"), "the model chosen did not outlive the slider")
+        XCTAssertTrue(becomes(model, "label ENDSWITH ', Sonnet'"), "the model chosen did not outlive the slider")
     }
 
     /// The slider opens with the keyboard up and the row being typed in, the stop pressed is the
@@ -108,23 +108,23 @@ final class BarControlsTests: XCTestCase {
         let sonnet = app.buttons["chat-model-sonnet"], opus = app.buttons["chat-model-opus"], fable = app.buttons["chat-model-fable"]
         XCTAssertTrue(opus.waitForExistence(timeout: 10), "the slider did not open over the keyboard")
         opus.tap()
-        XCTAssertTrue(becomes(model, "value == 'Opus'"), "a stop pressed over the keyboard chose nothing")
+        XCTAssertTrue(becomes(model, "label ENDSWITH ', Opus'"), "a stop pressed over the keyboard chose nothing")
         XCTAssertEqual(ChatReading.chat(app)?.model, "opus")
         ChatReading.attach(app, "slider-over-keyboard", to: self)
         // The knob is at the top of the stop's column, on the line.
         let knob = { (stop: XCUIElement) in stop.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)) }
         knob(opus).press(forDuration: 0.05, thenDragTo: knob(fable))
-        XCTAssertTrue(becomes(model, "value == 'Fable'"), "a finger drawn to Fable chose \(String(describing: model.value))")
+        XCTAssertTrue(becomes(model, "label ENDSWITH ', Fable'"), "a finger drawn to Fable chose \(model.label)")
         XCTAssertEqual(field.value as? String, "Hi", "choosing a model took what was written")
         XCTAssertTrue(app.keyboards.firstMatch.exists, "choosing a model took the keyboard away")
         sonnet.tap()
-        XCTAssertTrue(becomes(model, "value == 'Sonnet'"))
+        XCTAssertTrue(becomes(model, "label ENDSWITH ', Sonnet'"))
         model.tap()
         XCTAssertTrue(becomes(opus, "exists == false"), "the slider did not shut")
     }
 
     /// What the look calls a model is what the bar calls it: the stop's name and the control's
-    /// value, for the one the look renames and no other, and the debug pin is no stop.
+    /// label, for the one the look renames and no other, and the debug pin is no stop.
     func testTheBarCallsAModelWhatTheLookCallsIt() throws {
         let app = ChatReading.launch(transcript: "empty", tuning: "", look: #"{"mind": {"opus": "Opus 5.5"}}"#)
         let model = app.buttons["chat-model"]
@@ -136,10 +136,10 @@ final class BarControlsTests: XCTestCase {
         XCTAssertEqual(app.buttons["chat-model-sonnet"].label, "Sonnet")
         XCTAssertFalse(app.buttons["chat-model-haiku"].exists, "the slider offers the debug pin as a choice")
         opus.tap()
-        XCTAssertTrue(becomes(model, "value == 'Opus 5.5'"), "the control says \(String(describing: model.value))")
+        XCTAssertTrue(becomes(model, "label ENDSWITH ', Opus 5.5'"), "the control says \(model.label)")
         XCTAssertEqual(ChatReading.chat(app)?.model, "opus")
         app.buttons["chat-model-sonnet"].tap()
-        XCTAssertTrue(becomes(model, "value == 'Sonnet'"))
+        XCTAssertTrue(becomes(model, "label ENDSWITH ', Sonnet'"))
     }
 
     /// A press on the microphone shuts the slider, and the press still reaches the microphone.
@@ -155,7 +155,7 @@ final class BarControlsTests: XCTestCase {
         ChatReading.answerPrompt()
         XCTAssertTrue(becomes(opus, "exists == false"), "a press on the microphone left the slider open")
         XCTAssertEqual(ChatReading.mic(mic)?.presses, before.presses + 1, "the press did not reach the microphone")
-        XCTAssertTrue(becomes(model, "label == 'Choose the model'"), "the control still says the slider is open")
+        XCTAssertTrue(becomes(model, "label BEGINSWITH 'Choose the model'"), "the control still says the slider is open")
     }
 
     /// At each end of what a document may ask of the bar — the largest font a document's size is
@@ -192,7 +192,7 @@ final class BarControlsTests: XCTestCase {
                 let stop = app.buttons["chat-model-\(alias)"]
                 XCTAssertTrue(stop.exists, "\(what): no stop for \(alias)")
                 stop.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                XCTAssertTrue(becomes(model, "value == '\(name)'"), "\(what): a press on \(alias)'s stop chose \(String(describing: model.value))")
+                XCTAssertTrue(becomes(model, "label ENDSWITH ', \(name)'"), "\(what): a press on \(alias)'s stop chose \(model.label)")
             }
             app.terminate()
         }
