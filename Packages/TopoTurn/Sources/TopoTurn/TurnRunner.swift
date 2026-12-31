@@ -690,7 +690,8 @@ public actor TurnRunner {
 
     /// Answers the log as it stands, if its newest turns include a person's turn with no reply:
     /// one reply continuing every head, so a fork is joined rather than answered twice. Nothing
-    /// waiting, or a read with turns still missing, returns nil without touching the lease; the
+    /// waiting, or a read with turns still missing, returns nil without taking the lease, which it
+    /// asks after only for unasked words (`maySayUnasked`); the
     /// caller reads again later. Otherwise this device takes the lease, and runs only as primary.
     ///
     /// A head the brain holds as unresolved is not answered: it was asked once and cut off, and
@@ -823,7 +824,8 @@ public actor TurnRunner {
         // The feed alone says whether anything waits: what the fetch by ID adds is only turns the
         // feed is behind on, which leave the read incomplete and the pass with nothing to do, so a
         // pass that finds nothing waiting in the feed asks CloudKit nothing more, unless it was
-        // told a turn is on its way, when it waits for word of the save.
+        // told a turn is on its way, when it waits for word of the save, or the brain has unasked
+        // words, when it may ask after the lease.
         claimsIn = nil
         var seen = try await log.feed()
         // An owed reply that is in the log already, which the device that answered instead wrote,

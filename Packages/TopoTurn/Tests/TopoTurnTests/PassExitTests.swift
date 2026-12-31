@@ -225,6 +225,21 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         await lease.abandon()
     }
 
+    /// Nor over a question that was cut off, which no pass answers: they would read as its reply.
+    @Test func wordsSaidUnaskedAreNotWrittenOverAQuestionThatWasCutOff() async throws {
+        let store = InMemoryRecordDatabase()
+        let log = TurnLog(database: store)
+        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        let brain = ScriptedBrain(.success("never"))
+        brain.cutOff = [p1.ref]
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(try await log.read().ordered.map(\.text) == ["q1"])
+        #expect(brain.says != nil)
+        await lease.abandon()
+    }
+
     /// A lease that could not be asked after is no other device's: the next pass asks again.
     @Test func aFailedLookAfterTheLeaseHoldsUnaskedWordsForOnePassOnly() async throws {
         let inner = InMemoryRecordDatabase(), store = FailingOneLook(base: inner)

@@ -2093,7 +2093,7 @@ final class Harness {
             let read = await refresh()
             // The log as this pass read it, which is what the runner is asked by; a stopped line
             // sent below moves the log past it, so a pass with one waiting goes by nothing, and
-            // a pass with a turn in flight goes by nothing either, so the brain is left alone.
+            // a pass with a turn in flight goes by nothing either.
             let justRead = read && !busy && !hasWaiting ? lastRead : nil
             // A line that stopped on a failure goes again from here, on the loop's own time, once
             // the log can be read at all.
@@ -2103,7 +2103,10 @@ final class Harness {
             // waits for nothing.
             if let guest, runsMind() { Task { await guest.warm() } }
             var next = interval
-            if await passHasWork(by: justRead) {
+            let hasWork = await passHasWork(by: justRead)
+            // Asked again after that wait: a pass begun now would be the next login's.
+            guard self.login == login else { return }
+            if hasWork {
                 await answerPending()
                 // A turn waiting on this device's place in the order is answered then, not at the
                 // interval.
@@ -2111,7 +2114,6 @@ final class Harness {
             } else {
                 // The log read whole with nothing to answer, which is all a pass that ran would
                 // have found: a pass's failure is no longer true.
-                guard self.login == login else { return }
                 clearPassFailure()
                 // A hub's claim a heartbeat found while nothing was said is kept for the next
                 // launch, which would otherwise give the guest its first words ahead of the hub.
