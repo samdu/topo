@@ -295,7 +295,7 @@ final class Harness {
     private(set) var info: String?
     private var inFlight: Task<Bool, Never>?
     /// The person's choice of model being said for the turn in flight, begun with it when this
-    /// device last found another answering (`sayChoice`).
+    /// device last found another answering (`sayModel`).
     private var choiceSaid: Task<Void, Never>?
     /// The files limbs' turns name being sent for them (`sendAttachment`), each cancelled as its
     /// attempt ends and all of them by a sign-out or a demotion.
@@ -553,7 +553,7 @@ final class Harness {
         set {
             shared.choose(newValue)
             useModel()
-            Task { [shared, device] in await shared.say(by: device) }
+            sayModel()
         }
     }
 
@@ -573,7 +573,7 @@ final class Harness {
     /// one made here is still to be said, which is then said again.
     private func takeModel(_ record: Record?, since: Int) {
         if shared.take(record, since: since) { useModel() }
-        if shared.needsSaying { Task { [shared, device] in await shared.say(by: device) } }
+        if shared.needsSaying { sayModel() }
     }
 
     /// The model a pass answers with: what the zone says as the pass read it, or the choice made
@@ -1288,8 +1288,8 @@ final class Harness {
             #endif
             // A device that last found another answering most likely writes this turn as a limb's
             // for it: the person's choice of model is said beside the lease and the read rather
-            // than after them (`sayChoice`).
-            choiceSaid = standing == .elsewhere ? sayChoice() : nil
+            // than after them (`sayModel`).
+            choiceSaid = standing == .elsewhere ? sayModel() : nil
             let result = try await runner.run(text, model: model, nonce: attempt.nonce, known: known) { [weak self] step in
                 await self?.show(step, generation: generation)
             }
@@ -1422,9 +1422,9 @@ final class Harness {
                 // said before the turn is saved, while the log is read, so it is there to be read
                 // when that device answers. A choice that cannot be said leaves the turn to the one
                 // the zone holds; the turn goes either way.
-                // Bounded per request, so a stalled save holds the turn no longer than the lease's
-                // patience; a choice that ran out is a choice unsaid.
-                let saying = choiceSaid ?? sayChoice()
+                // Its fetch and its save are each bounded by the lease's patience, so a stall holds
+                // the turn for no more than the two; a choice that ran out is a choice unsaid.
+                let saying = choiceSaid ?? sayModel()
                 choiceSaid = nil
                 // The file the words name goes before them, so the device that answers finds it
                 // when it reads the turn (`sendAttachment`); the turn goes either way.
@@ -1482,10 +1482,15 @@ final class Harness {
         return false
     }
 
-    /// A choice of model made here that the zone has not been given (`SharedModel.say`), given it
-    /// before another device answers this turn: one fetch by ID and a save, bounded per request by
-    /// the lease's patience, and nothing at all when there is none.
-    private func sayChoice() -> Task<Void, Never> { Task { [shared, device] in await shared.say(by: device) } }
+    /// A choice of model made here that the zone has not been given (`SharedModel.say`), given it,
+    /// or a later one found there taken: one fetch by ID and a save, each bounded by the lease's
+    /// patience, and nothing at all when there is none. A turn another device answers waits for it.
+    @discardableResult
+    private func sayModel() -> Task<Void, Never> {
+        Task { [weak self, shared, device] in
+            if await shared.say(by: device) { self?.useModel() }
+        }
+    }
 
     /// The file `text` names (`AttachmentLine`) saved in the zone for the device that answers the
     /// turn (`TurnAttachment`, `attachment/<nonce>`, create-only), or nil when the words name none

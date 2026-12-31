@@ -1435,6 +1435,20 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(phone.model, .fable)
     }
 
+    /// A choice the zone could not be given is given it by a later read of the log.
+    func testAModelThatCouldNotBeSaidIsSaidByALaterRead() async throws {
+        let db = InMemoryRecordDatabase()
+        let defaults = makeDefaults()
+        let offline = SharedModel(defaults: defaults, database: AttachmentSaves(db, refusing: true, refusesChoice: true))
+        offline.choose(.fable)
+        await offline.say(by: self.phone)
+        XCTAssertTrue(offline.isUnsaid)
+        let phone = harness(db, defaults: defaults, transport: ScriptedTransport())
+        await phone.refresh()
+        try await eventually("the choice said") { try await ModelChoice.read(from: db) == .fable }
+        XCTAssertEqual(phone.model, .fable)
+    }
+
     /// A phone or a pad running the mind answers another device's turn with the choice in the
     /// zone. Mutant: the pass given this device's own copy, which has not been read since.
     func testAPassAnswersWithTheModelChosenOnAnotherDevice() async throws {
@@ -4323,12 +4337,14 @@ private actor AttachmentSaves: ForwardingDatabase {
     private var holding: Bool
     private let refusing: Bool
     private let choiceDelay: Duration?
+    private let refusesChoice: Bool
     private var failing = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     /// The saves of `Attachment` records that have arrived.
     private(set) var arrived = 0
 
-    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false, choiceDelay: Duration? = nil) {
+    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false, choiceDelay: Duration? = nil, refusesChoice: Bool = false) {
+        self.refusesChoice = refusesChoice
         self.inner = inner
         self.holding = holding
         self.refusing = refusing
@@ -4357,6 +4373,9 @@ private actor AttachmentSaves: ForwardingDatabase {
     func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
         if let choiceDelay, records.contains(where: { $0.id == ModelChoice.recordID }) {
             try? await Task.sleep(for: choiceDelay)
+        }
+        if refusesChoice, records.contains(where: { $0.id == ModelChoice.recordID }) {
+            throw RecordDatabaseError.unavailable(underlying: Refused())
         }
         if records.contains(where: { $0.type == TurnAttachment.recordType }) {
             arrived += 1

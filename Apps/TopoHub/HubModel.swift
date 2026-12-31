@@ -137,7 +137,7 @@ final class HubModel {
         database = store == .cloudKit ? CloudKitRecordDatabase() : InMemoryRecordDatabase()
         // The first line the hub writes: which records it is about to touch.
         Self.log.notice("hub store \(self.store.rawValue, privacy: .public)")
-        shared = SharedModel(defaults: .standard, database: database)
+        shared = SharedModel(defaults: .standard, database: database.answering(within: LeaseTiming.standard.patience))
         model = shared.model
         streams = Self.streamsNow
         mindOn = MindSwitch.persisted(key: launch.switchKey)
@@ -672,13 +672,12 @@ final class HubModel {
         }
     }
 
-    /// Reads the lease for the menu, and what the mind says of itself. Reads only.
     /// The menu's picker: this Mac's choice of model, said to the other devices at once.
     func choose(_ model: ClaudeModel) {
         shared.choose(model)
         self.model = model
         // Before this Mac knows its own id, the run loop's first round says it (`followModel`).
-        if !device.rawValue.isEmpty { Task { [shared, device] in await shared.say(by: device) } }
+        if !device.rawValue.isEmpty { Task { await sayModel() } }
     }
 
     /// The model as the zone says it, for the menu; a choice made here that could not be said is
@@ -689,9 +688,15 @@ final class HubModel {
             shared.take(read[ModelChoice.recordID], since: changes)
             if model != shared.model { model = shared.model }
         }
-        if shared.needsSaying { await shared.say(by: device) }
+        if shared.needsSaying { await sayModel() }
     }
 
+    private func sayModel() async {
+        await shared.say(by: device)
+        if model != shared.model { model = shared.model }
+    }
+
+    /// Reads the lease for the menu, and what the mind says of itself. Reads only.
     private func refreshLease() async {
         if let record = try? await database.fetch(Lease.recordID) { lease = Lease(record: record) }
         if let hubMind { mind = await hubMind.snapshot() }

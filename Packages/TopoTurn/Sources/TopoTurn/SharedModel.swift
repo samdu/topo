@@ -4,88 +4,123 @@ import TopoCore
 /// The conversation's model as this device holds it: a copy of the choice in the zone
 /// (`ModelChoice`), kept in the defaults so it is drawn and asked before any read.
 ///
-/// The record says what the model is. The copy wins over it only while it holds a choice the
-/// person made here that the record has not been given yet (`isUnsaid`, kept between launches), so
-/// a device whose copy is behind takes the record's and never writes its own over it.
+/// The last choice the person made wins, on whichever device. The record says it, and the copy
+/// stands over the record only while it holds a choice made here, later than the record's, that
+/// the record has not been given yet (`isUnsaid`, kept between launches with when it was made).
+/// So a device whose copy is behind takes the record's and never writes its own over it.
 @MainActor
 public final class SharedModel {
     /// Where the copy is kept, as the family's alias (`ClaudeModel.rawValue`).
     public nonisolated static let key = "model"
+    /// When the choice the record has not been given was made; absent when there is none.
     nonisolated static let unsaidKey = "model.unsaid"
+    /// The longest a choice that cannot be saved waits between tries.
+    static let longestWait: TimeInterval = 300
 
     private let defaults: UserDefaults
     private let database: any RecordDatabase
+    private let now: () -> Date
+    private let uptime: () -> TimeInterval
     /// Counts what makes a read of the record begun earlier older than the copy: a choice made
-    /// here, and one that has landed in the record.
+    /// here, one that has landed in the record, and one taken from it.
     public private(set) var changes = 0
-    /// The last save asked for; each waits for the one before it.
+    /// The save under way, which goes on to say whatever is chosen while it is out.
     private var saying: Task<Void, Never>?
-    /// The saves asked for and not yet over.
-    private var out = 0
-    /// Whether a choice waits to be said with nothing saying it, for a caller that asks again on
-    /// its own time.
-    public var needsSaying: Bool { isUnsaid && out == 0 }
+    private var failures = 0
+    private var notBefore: TimeInterval = -.infinity
 
-    public init(defaults: UserDefaults, database: any RecordDatabase) {
+    /// `now` is when a choice is made, set against other devices' choices; `uptime` is what the
+    /// wait between tries is measured on. Tests move both.
+    public init(defaults: UserDefaults, database: any RecordDatabase, now: @escaping () -> Date = { Date() },
+                uptime: @escaping () -> TimeInterval = PrimaryLease.continuousUptime) {
         self.defaults = defaults
         self.database = database
+        self.now = now
+        self.uptime = uptime
     }
 
     public var model: ClaudeModel { kept ?? .default }
 
     private var kept: ClaudeModel? { defaults.string(forKey: Self.key).flatMap(ClaudeModel.init(setting:)) }
 
-    /// Whether the person chose here and the record has not been given it.
-    public private(set) var isUnsaid: Bool {
-        get { defaults.bool(forKey: Self.unsaidKey) }
-        set { if newValue { defaults.set(true, forKey: Self.unsaidKey) } else { defaults.removeObject(forKey: Self.unsaidKey) } }
+    private var unsaidSince: Date? {
+        get { defaults.object(forKey: Self.unsaidKey) as? Date }
+        set { if let newValue { defaults.set(newValue, forKey: Self.unsaidKey) } else { defaults.removeObject(forKey: Self.unsaidKey) } }
     }
+
+    /// Whether the person chose here and the record has not been given it.
+    public var isUnsaid: Bool { unsaidSince != nil }
+
+    /// Whether a choice waits to be said and it is time to try again, for a caller that asks on
+    /// every read: not while a save is out, and less often the more of them have failed.
+    public var needsSaying: Bool { isUnsaid && saying == nil && uptime() >= notBefore }
 
     /// The person chose `model` on this device; `say(by:)` gives it to the others.
     public func choose(_ model: ClaudeModel) {
         changes += 1
-        isUnsaid = true
+        unsaidSince = now()
         defaults.set(model.rawValue, forKey: Self.key)
+        (failures, notBefore) = (0, -.infinity)
     }
 
     /// Takes the choice `record` holds (nil: there is none), from a read begun when `changes` was
-    /// `since`. True when the model changed. With no record at all, a setting kept here is the
-    /// first choice there is, and is left to be said.
+    /// `since`, unless a later one was made here. True when the model changed. With no record at
+    /// all, a setting kept here is left to be said, as older than any choice another device makes.
     @discardableResult
     public func take(_ record: Record?, since: Int) -> Bool {
-        guard since == changes, !isUnsaid else { return false }
+        guard since == changes else { return false }
         guard let record else {
-            if kept != nil { isUnsaid = true }
+            if kept != nil, !isUnsaid { unsaidSince = Date(timeIntervalSince1970: 0) }
             return false
         }
+        if let mine = unsaidSince, mine >= ModelChoice.made(record) { return false }
+        return hold(record)
+    }
+
+    /// The copy made what `record` says, with nothing of its own left to say. A record that names
+    /// no choice this build knows leaves the copy as it is.
+    private func hold(_ record: Record) -> Bool {
+        unsaidSince = nil
         guard let said = ModelChoice.said(by: record), said != kept else { return false }
         let was = model
+        changes += 1
         defaults.set(said.rawValue, forKey: Self.key)
         return said != was
     }
 
-    /// Makes the record say, by `device`, a choice made here, if there is one it has not been given. One that
-    /// cannot be saved is marked and stays unsaid, for the next call.
-    public func say(by device: DeviceID) async {
-        let before = saying
+    /// Makes the record say, by `device`, a choice made here, if there is one it has not been
+    /// given; a later choice found there is taken instead. A call while a save is out waits for
+    /// that one, which says the newest choice before it ends. One that cannot be saved is marked
+    /// and stays unsaid. True when the model changed.
+    @discardableResult
+    public func say(by device: DeviceID) async -> Bool {
+        let was = model
+        if let saying {
+            await saying.value
+            return model != was
+        }
         let task = Task {
-            await before?.value
-            guard isUnsaid else { return }
-            let model = self.model, began = changes
-            do {
-                try await ModelChoice.say(model, by: device, to: database)
-            } catch {
-                Perf.mark("turn.model.unsaid")
-                return
+            defer { saying = nil }
+            while let at = unsaidSince {
+                let began = changes
+                do {
+                    let later = try await ModelChoice.say(model, at: at, by: device, to: database)
+                    (failures, notBefore) = (0, -.infinity)
+                    // Chosen again while the save was out: that choice is still to be said.
+                    guard began == changes else { continue }
+                    changes += 1
+                    if let later { _ = hold(later) } else { unsaidSince = nil }
+                } catch {
+                    Perf.mark("turn.model.unsaid")
+                    guard began == changes else { continue }
+                    failures += 1
+                    notBefore = uptime() + min(5 * pow(2, Double(min(failures, 10))), Self.longestWait)
+                    return
+                }
             }
-            // Chosen again while the save was out: that choice is still to be said.
-            guard began == changes else { return }
-            changes += 1
-            isUnsaid = false
         }
         saying = task
-        out += 1
         await task.value
-        out -= 1
+        return model != was
     }
 }

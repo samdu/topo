@@ -78,17 +78,93 @@ import TopoCoreTesting
         #expect(model.model == .opus)
     }
 
+    /// A choice made while the last one's save is out is said by the same call. Mutant: the choice
+    /// made meanwhile counted as said with the one before it.
     @Test func aSecondChoiceDuringTheFirstsSaveIsSaidToo() async throws {
-        let db = InMemoryRecordDatabase()
+        let db = HoldingDatabase(InMemoryRecordDatabase())
         let model = SharedModel(defaults: defaults(), database: db)
+        db.holdNextSave()
         model.choose(.opus)
-        async let first: Void = model.say(by: phone)
-        await Task.yield()
+        let first = Task { await model.say(by: phone) }
+        while !db.holding { await Task.yield() }
         model.choose(.fable)
-        await model.say(by: phone)
-        await first
+        #expect(!model.needsSaying, "a second save beside the first")
+        db.release()
+        _ = await first.value
         #expect(try await ModelChoice.read(from: db) == .fable)
         #expect(!model.isUnsaid)
+    }
+
+    /// The last choice wins whenever each reaches the zone. Mutant: a choice made out of reach
+    /// written over one made elsewhere since.
+    @Test func theLaterChoiceWinsHoweverLateTheOtherLands() async throws {
+        let db = InMemoryRecordDatabase(), kept = defaults(), noon = Date(timeIntervalSince1970: 1_800_000_000)
+        let offline = SharedModel(defaults: kept, database: Unreachable(db), now: { noon })
+        offline.choose(.opus)
+        await offline.say(by: phone)
+        let reader = SharedModel(defaults: defaults(), database: db, now: { noon })
+        reader.choose(.opus)
+        let other = SharedModel(defaults: defaults(), database: db, now: { noon + 60 })
+        other.choose(.fable)
+        await other.say(by: pad)
+        // Said again before any read: the later choice is found there and taken.
+        let back = SharedModel(defaults: kept, database: db)
+        #expect(await back.say(by: phone))
+        #expect(back.model == .fable)
+        #expect(!back.isUnsaid)
+        #expect(try await ModelChoice.read(from: db) == .fable)
+        // And by a read alone.
+        #expect(reader.isUnsaid)
+        #expect(try await follow(reader, db))
+        #expect(reader.model == .fable)
+        #expect(!reader.isUnsaid)
+    }
+
+    /// A save that landed and whose answer was lost does not come back over a later choice.
+    @Test func aChoiceThatLandedUnansweredIsNotWrittenAgainOverALaterOne() async throws {
+        let inner = InMemoryRecordDatabase(), kept = defaults(), noon = Date(timeIntervalSince1970: 1_800_000_000)
+        let lost = SharedModel(defaults: kept, database: Unanswered(inner), now: { noon })
+        lost.choose(.opus)
+        await lost.say(by: phone)
+        #expect(try await ModelChoice.read(from: inner) == .opus)
+        #expect(lost.isUnsaid)
+        let other = SharedModel(defaults: defaults(), database: inner, now: { noon + 60 })
+        try await follow(other, inner)
+        other.choose(.fable)
+        await other.say(by: pad)
+        let relaunched = SharedModel(defaults: kept, database: inner)
+        #expect(try await follow(relaunched, inner))
+        await relaunched.say(by: phone)
+        #expect(relaunched.model == .fable)
+        #expect(try await ModelChoice.read(from: inner) == .fable)
+    }
+
+    /// A choice iCloud refuses is tried less and less often, and a new one at once.
+    @Test func aRefusedChoiceIsTriedLessOften() async throws {
+        let clock = Ticks()
+        let model = SharedModel(defaults: defaults(), database: Unreachable(InMemoryRecordDatabase()), uptime: { clock.at })
+        model.choose(.opus)
+        var tries = 0
+        // An hour of an open chat's reads, five seconds apart.
+        for _ in 0..<720 {
+            if model.needsSaying { tries += 1; await model.say(by: phone) }
+            clock.at += 5
+        }
+        #expect((10...20).contains(tries), "\(tries)")
+        model.choose(.fable)
+        #expect(model.needsSaying)
+    }
+
+    /// Two reads that overlap: the older, landing last, does not undo what the newer brought.
+    @Test func anOlderReadLandingLastTakesNothing() async throws {
+        let db = InMemoryRecordDatabase()
+        try await ModelChoice.say(.opus, by: pad, to: db)
+        let model = SharedModel(defaults: defaults(), database: db)
+        let since = model.changes, old = try await db.fetch(ModelChoice.recordID)
+        try await ModelChoice.say(.fable, by: pad, to: db)
+        #expect(try await follow(model, db))
+        #expect(!model.take(old, since: since))
+        #expect(model.model == .fable)
     }
 
     /// With no record yet, a setting kept here is the first choice; a device that never chose
@@ -104,6 +180,17 @@ import TopoCoreTesting
         #expect(chose.needsSaying)
         await chose.say(by: phone)
         #expect(try await ModelChoice.read(from: db) == .opus)
+
+        // A setting found with no record is older than any choice made: one made meanwhile stands.
+        let raced = InMemoryRecordDatabase(), old = defaults()
+        old.set("opus", forKey: SharedModel.key)
+        let behind = SharedModel(defaults: old, database: raced)
+        try await follow(behind, raced)
+        #expect(behind.needsSaying)
+        try await ModelChoice.say(.fable, by: pad, to: raced)
+        await behind.say(by: phone)
+        #expect(behind.model == .fable)
+        #expect(try await ModelChoice.read(from: raced) == .fable)
 
         let odd = InMemoryRecordDatabase()
         _ = try await odd.save([Record(type: ModelChoice.recordType, id: ModelChoice.recordID, fields: ["model": .string("newer")], changeTag: nil)])
@@ -121,3 +208,15 @@ private struct Unreachable: ForwardingDatabase {
         throw RecordDatabaseError.unavailable(underlying: Gone())
     }
 }
+
+/// Applies a save and loses its answer, as a request that ran out on a slow link may.
+private struct Unanswered: ForwardingDatabase {
+    let base: any RecordDatabase
+    init(_ base: any RecordDatabase) { self.base = base }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        _ = try await base.save(records)
+        throw RecordDatabaseError.unavailable(underlying: Unreachable.Gone())
+    }
+}
+
+@MainActor private final class Ticks { var at: TimeInterval = 0 }
