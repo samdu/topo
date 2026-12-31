@@ -16,6 +16,8 @@ final class ReaderPlaceTests: XCTestCase {
         var writing: Turn?
         var jumps = 0
         var draft: Draft?
+        var answer: Turn?
+        var work: [String: [WorkStep]] = [:]
         @ObservationIgnored let made = TranscriptView.MadeRows()
     }
 
@@ -24,7 +26,7 @@ final class ReaderPlaceTests: XCTestCase {
         let turns: [Turn]
 
         var body: some View {
-            TranscriptView(turns: turns + pane.landed, writing: pane.writing, draft: pane.draft, jumps: pane.jumps, made: pane.made)
+            TranscriptView(turns: turns + pane.landed, writing: pane.writing, draft: pane.draft, answer: pane.answer, work: pane.work, jumps: pane.jumps, made: pane.made)
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: pane.inset) }
                 .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 60) }
                 .frame(width: pane.size.width, height: pane.size.height)
@@ -58,7 +60,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// Opens at the end, scrolls `up` from it as a finger does, changes the pane, and says where the
     /// words that were on the line are from it: nothing for a reader who was at the end and is.
-    private func check(up: CGFloat, _ name: String, on pane: Pane = Pane(), endsAtTheEnd: Bool = false, _ change: (Pane) async throws -> Void) async throws {
+    private func check(up: CGFloat, _ name: String, on pane: Pane = Pane(), endsAtTheEnd: Bool = false, redraws: ClosedRange<Int> = 0...0, _ change: (Pane) async throws -> Void) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
@@ -82,6 +84,7 @@ final class ReaderPlaceTests: XCTestCase {
         try await change(pane)
         try await pause(1200)
         let at = "up \(Int(up)), \(name)"
+        XCTAssertTrue(redraws.contains(made.redraws), "\(at): drawn again \(made.redraws) times")
         if endsAtTheEnd { return XCTAssertLessThan(abs(made.seen.below), ReaderPlace.near, "\(at): the end is not on the screen") }
         switch try XCTUnwrap(was, at) {
         case .end:
@@ -229,7 +232,7 @@ final class ReaderPlaceTests: XCTestCase {
     func testAChatThatDrawsNothingIsDrawnAgain() async throws {
         for up in places {
             let pane = Pane()
-            try await check(up: up, "nothing drawn", on: pane) { pane in
+            try await check(up: up, "nothing drawn", on: pane, redraws: 1...1) { pane in
                 let window = try XCTUnwrap(self.window), before = try self.scrollView(in: window)
                 pane.size.width = 420
                 try await self.pause(500)
@@ -242,16 +245,52 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// A scroll view that never gets there is not drawn again for ever.
+    func testAChatIsDrawnAgainTwiceAtMost() async throws {
+        let pane = Pane()
+        try await check(up: 0, "never drawn", on: pane, redraws: 2...2) { pane in
+            pane.size.width = 420
+            for _ in 0..<60 { pane.made.drawn = [:]; try await self.pause(20) }
+        }
+    }
+
+    /// What is under or after the log's last turn while a turn runs is the end, and not a miss of it.
+    func testALiveTurnTurnedAndBackIsNotDrawnAgain() async throws {
+        let step = WorkStep(id: "a", kind: .thought(text: nil), at: 0)
+        func live(_ name: String, endsAtTheEnd: Bool = true, _ set: (Pane) -> Void, grow: @escaping (Pane, Int) -> Void = { _, _ in }) async throws {
+            let pane = Pane()
+            set(pane)
+            try await check(up: 0, name, on: pane, endsAtTheEnd: endsAtTheEnd, redraws: 0...0) { pane in
+                for width in [420.0, 340, 420, 500] {
+                    pane.size.width = width
+                    for tick in 0..<10 { grow(pane, tick); try await self.pause(30) }
+                }
+                pane.size.width = 501
+            }
+            XCTAssertTrue(pane.made.isBack, name)
+        }
+        let asked = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 201), parents: [], role: .person, text: "And the bins?",
+                         at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "asked")
+        try await live("work under the last turn", { ($0.landed, $0.work) = ([asked], ["asked": [step]]) })
+        try await live("an answer under the row", { $0.answer = self.reply(202, String(repeating: "An answer. ", count: 60)) })
+        var words = 10
+        try await live("a reply growing", { $0.writing = self.reply(202, "A new") }, grow: { pane, _ in
+            words += 6
+            pane.writing = self.reply(202, String(repeating: "A new reply. ", count: words))
+        })
+    }
+
     /// Turned and back at the end, where one time in fifty nothing was drawn.
     func testAChatTurnedAndBackIsDrawn() async throws {
         for _ in 1...3 {
             let pane = Pane()
-            try await check(up: 0, "turned and back", on: pane) { pane in
+            try await check(up: 0, "turned and back", on: pane, redraws: 0...2) { pane in
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
                 try await self.pause(900)
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
                 try await self.pause(700)
             }
+            print("[redraws] \(pane.made.redraws)")
             XCTAssertFalse(pane.made.isBlank)
             XCTAssertEqual(try XCTUnwrap(pane.made.frames[AnyHashable(turns[199].ref)]).maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near)
         }
