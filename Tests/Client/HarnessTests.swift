@@ -2551,9 +2551,7 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("the pause between two passes") { await beats.passes == 2 }
         XCTAssertEqual(transport.sent.count, 1, "control: the first pass asked and failed")
         let held = await db.current(Lease.recordID)
-        life.end()
-        await life.tornDown()
-        await beats.tick()
+        await SigningOut.midFlight(life, reached: { transport.sent.count == 1 }) { Task { await beats.tick() } }
         await leaving.value
         XCTAssertEqual(transport.sent.count, 1)
         let after = await db.current(Lease.recordID)
@@ -2568,8 +2566,7 @@ final class HarnessIntegrationTests: XCTestCase {
         life.onEnd(awaiting: { await harness.letLeaseGo() })
         let loop = Task { await harness.answering(every: .seconds(5)) }
         try await eventually("the first pass") { await beats.passes == 1 }
-        life.end()
-        await life.tornDown()
+        await SigningOut.now(life)
         try await limb(db, "bins?")
         await beats.tick()
         let over = Answers()

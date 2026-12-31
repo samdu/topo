@@ -42,6 +42,14 @@ import TopoCoreTesting
         #expect(waits == waits.sorted() && Set(waits).count == waits.count, "\(waits)")
     }
 
+    /// A Mac that has never run it is in nobody's log, so the sender cannot leave it a place: past
+    /// one Mac that has, the two claim together and the lease settles it.
+    @Test func aMacThatNeverRanTakesThePlaceAfterTheOnesThatDid() {
+        #expect(Self.ran(Self.macA).wait(for: Self.macB, sentBy: Self.phone) == ClaimOrder.macStep)
+        let two = Self.ran(Self.macA, Self.macB), new = DeviceID("mac-" + UUID().uuidString.lowercased())
+        #expect(two.wait(for: new, sentBy: Self.phone) == two.wait(for: Self.phone, sentBy: Self.phone))
+    }
+
     @Test func aSenderThatRunsNoMindKeepsNoPlace() {
         let order = Self.ran(Self.phone, Self.pad)
         #expect(order.wait(for: Self.phone, sentBy: Self.watch) == 0)

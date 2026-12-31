@@ -4,7 +4,7 @@ import TopoCore
 /// Whose turn it is to start the mind when nobody runs it and a person's message waits: how long
 /// each device leaves the others before it claims the lease itself.
 ///
-/// Macs come first, the one that ran the mind most recently ahead of the rest; then the device the
+/// The Macs that have run the mind come first, the most recent to ahead of the rest; then the device the
 /// message was sent from; then every other iPhone and iPad, the most recent again first. Which
 /// devices there are and who ran the mind last is read from the log, by who wrote each reply, so
 /// nothing is asked of anyone and every device works out the same order. The lease's
@@ -37,7 +37,7 @@ public struct ClaimOrder: Sendable, Equatable {
     /// How long `device` waits before it claims for a message `sender` sent. With `skippingMacs`,
     /// no place is left for them: one was waited for a moment ago and did not come. Every Mac that
     /// ran the mind has a place ahead of the sender's; one that never has is in nobody's log, so
-    /// it takes the place after theirs and the sender leaves it none.
+    /// it takes the place after theirs and the sender leaves it none: the two can claim at once.
     public func wait(for device: DeviceID, sentBy sender: DeviceID, skippingMacs: Bool = false) -> TimeInterval {
         if HolderProbe.isHub(device) {
             return Self.macStep * TimeInterval(macs.firstIndex(of: device) ?? macs.count)
