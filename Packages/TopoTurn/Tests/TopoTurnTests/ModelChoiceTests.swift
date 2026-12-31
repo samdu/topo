@@ -22,7 +22,7 @@ import TopoCoreTesting
         #expect(ModelChoice.said(by: later) == .opus)
         #expect(try await ModelChoice.read(from: db) == .opus)
         // Another device's choice replaces it.
-        try await ModelChoice.say(.fable, by: DeviceID("ios-99999999"), to: db)
+        try await ModelChoice.say(.fable, at: noon + 120, by: DeviceID("ios-99999999"), to: db)
         #expect(try await ModelChoice.read(from: db) == .fable)
         #expect(await db.current(ModelChoice.recordID)?.string("device") == "ios-99999999")
     }
