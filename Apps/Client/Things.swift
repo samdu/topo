@@ -46,7 +46,7 @@ struct Thing: Identifiable, Equatable, Sendable {
 
     /// What it is drawn from, without what it has saved and its brief: a page is loaded again when
     /// this changes.
-    var source: [String: String] { files.filter { ![Self.data, Self.brief, Self.shelf].contains($0.key) }.merging(others) { $1 } }
+    var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief && !Self.isShelf($0.key, $0.value) }.merging(others) { $1 } }
 
     /// Its brief says something. One without is shown all the same.
     var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }
@@ -59,6 +59,18 @@ struct Thing: Identifiable, Equatable, Sendable {
     /// What its place is written as.
     static func placed(pinned: Bool, archived: Bool) -> String {
         String(decoding: (try? JSONSerialization.data(withJSONObject: ["pinned": pinned, "archived": archived], options: [.sortedKeys])) ?? Data("{}".utf8), as: UTF8.self) + "\n"
+    }
+
+    /// The place such a file gives, nil when it is not one: a page can have a `shelf.json` of its own.
+    static func place(from text: String?) -> (pinned: Bool, archived: Bool)? {
+        guard let text, let kept = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], Set(kept.keys) == ["pinned", "archived"],
+              let pinned = kept["pinned"] as? Bool, let archived = kept["archived"] as? Bool else { return nil }
+        return (pinned, archived)
+    }
+
+    /// Its place, or a copy of it the sync kept where two devices placed it at once.
+    private static func isShelf(_ name: String, _ text: String?) -> Bool {
+        place(from: text) != nil && (name == shelf || name.hasPrefix("shelf (Conflicted copy ") && name.hasSuffix(".json"))
     }
 
     /// The pinned ones, then the rest, each the last changed first.
@@ -89,11 +101,11 @@ struct Thing: Identifiable, Equatable, Sendable {
         return folders.map { slug, files in
             var thing = make(slug, files)
             thing.others = rest[slug] ?? [:]
-            thing.changed = dates[slug]?.filter { $0.key != shelf }.values.max()
-            if let text = files[shelf], let kept = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
-                (thing.pinned, thing.archived) = (kept["pinned"] as? Bool ?? false, kept["archived"] as? Bool ?? false)
-            }
-            if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
+            thing.changed = dates[slug]?.filter { !isShelf($0.key, files[$0.key]) }.values.max()
+            if let place = place(from: files[shelf]) { (thing.pinned, thing.archived) = place }
+            if let one = [page, about, data].first(where: { thing.others[$0] != nil }), isSlug(slug) {
+                thing.trouble = "its \(one) is not text"
+            } else if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
             return thing
         }
             .sorted(by: isBefore)
@@ -212,11 +224,31 @@ struct ThingReach: Equatable, Sendable {
 final class ThingsDesk {
     static let shared = ThingsDesk()
     private static let key = "things.open"
+    private static let sideKey = "things.chatFirst"
+    private static let sharesKey = "things.chatShares"
 
     /// The slug of the one open, kept across launches; nil is the shelf.
     var open: String? {
         didSet { defaults.set(open, forKey: Self.key) }
     }
+    /// Side by side, the chat is on the left. Kept on this device, whoever is signed in.
+    var chatFirst: Bool {
+        didSet { defaults.set(chatFirst, forKey: Self.sideKey) }
+    }
+    /// The chat's part of the screen beside the Things and under them, by `ThingsPlan.key`; one not
+    /// there is the crease, or the middle. Kept on this device, whoever is signed in.
+    var shares: [String: Double] {
+        didSet { defaults.set(shares, forKey: Self.sharesKey) }
+    }
+    /// The shares the two are drawn at while a finger has the line, which are `shares` when it came
+    /// down or last stood still; nil with no finger on it. Fitting a chat to a new width takes longer
+    /// than a frame, so the line goes ahead and they follow.
+    private(set) var drawn: [String: Double]?
+    /// How long the line stands still under a finger before the two are fitted to it.
+    static let still: Duration = .milliseconds(120)
+    @ObservationIgnored private var fitting: Task<Void, Never>?
+    /// The chat's field has the keyboard, as its composer says.
+    var chatIsWritten = false
     /// Where only one fits, a closed phone: the Things rather than the chat. A launch is the chat.
     var inFront = false
     /// Where both fit: the chat has the whole screen. A launch has both.
@@ -227,7 +259,26 @@ final class ThingsDesk {
     init(defaults: UserDefaults = .standard, login: LoginLife = .shared) {
         self.defaults = defaults
         open = defaults.string(forKey: Self.key)
+        chatFirst = defaults.object(forKey: Self.sideKey) as? Bool ?? true
+        shares = defaults.dictionary(forKey: Self.sharesKey) as? [String: Double] ?? [:]
         login.onEnd { [weak self] in self?.clear() }
+    }
+
+    /// The line is taken to `share` by a finger.
+    func drag(_ key: String, to share: Double?) {
+        if drawn == nil { drawn = shares }
+        shares[key] = share
+        fitting?.cancel()
+        fitting = Task { [weak self] in
+            try? await Task.sleep(for: Self.still)
+            guard !Task.isCancelled, let self else { return }
+            drawn = shares
+        }
+    }
+
+    func endDrag() {
+        fitting?.cancel()
+        (fitting, drawn) = (nil, nil)
     }
 
     func show(_ slug: String?) {

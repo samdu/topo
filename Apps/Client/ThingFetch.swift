@@ -6,9 +6,9 @@ import TopoIdentity
 
 /// The keys the person has given their Things, each for one Thing at one address and an item of its
 /// own in iCloud Keychain, in the group the connections' tokens sync in, so two devices that write at
-/// once write different items. None is ever in the memory, handed to a page or answered by a tool.
+/// once write different items. None is ever in the memory or handed to a page, and no tool answers one.
 /// For a key in the person's 1Password what is kept is its reference, which says they allowed that
-/// one there, and `ThingSecrets` reads the key.
+/// one there, and `ThingSecrets` reads the key; that one `topo secret get` can answer, as it can any there.
 struct ThingKeys: Sendable {
     var read: @Sendable (_ account: String) throws -> Data?
     var write: @Sendable (_ account: String, Data) throws -> Void

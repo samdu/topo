@@ -28,6 +28,11 @@ final class SpokenTurnFixtureTests: XCTestCase {
         XCTAssertEqual(try turn(role: "person", text: text).words, words)
         XCTAssertEqual(try turn(role: "person", text: XCTUnwrap(json["openSpokenText"])).words, words)
         XCTAssertEqual(try turn(role: "person", text: "\\" + text).words, text, "typed in the form")
+        XCTAssertEqual(try turn(role: "person", text: XCTUnwrap(json["openMarkText"])).words, json["openMarkWords"])
+        for name in ["notOpenLine", "notOpenTab", "notOpenControl", "notOpenBracket"] {
+            let typed = try XCTUnwrap(json[name])
+            XCTAssertEqual(try turn(role: "person", text: typed).words, typed, name)
+        }
     }
 
     /// As TopoCore reads it: text that is backslashes then the mark's form

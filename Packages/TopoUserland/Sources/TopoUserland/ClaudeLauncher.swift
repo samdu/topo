@@ -31,7 +31,10 @@ public struct ClaudeLauncher: ResidentLauncher {
         + "or two, sometimes none, and it can take it back at any moment. When that runs out, or when your reply "
         + "is done and Topo is not on the screen, you are ended, and every process you started, background "
         + "commands included, is ended with you. Don't start work that has to outlive your reply or run for "
-        + "minutes behind another app; when a job needs longer, tell the person to keep Topo open while it runs."
+        + "minutes behind another app; when a job needs longer, tell the person to keep Topo open while it runs. "
+        + "When work you left in the background reports back between the person's messages, what you say then is "
+        + "put in the chat as a message from you. Say only what they would want to know, briefly, or answer with "
+        + "exactly \(Inbox.nothing) and they see nothing."
 
     /// What the conversation is told of its memory: where the vault is and how to write in it when
     /// it is mounted, and that nothing written there is kept when it is not. Told by the launch's
