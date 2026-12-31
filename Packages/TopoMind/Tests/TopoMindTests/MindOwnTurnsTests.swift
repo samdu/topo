@@ -202,7 +202,7 @@ import TopoTurn
         #expect(await eventually { await hub.rests })
         try await h.phoneSays("AGENT LONG")
         await hub.trigger(.push)
-        #expect(await eventually { try await h.replies().count == 1 })
+        #expect(try await eventually { try await h.replies().count == 1 })
         #expect(await eventually { await hub.snapshot().lastPass?.trigger == .push })
         #expect(!(await hub.rests), "an agent is at work")
         await hub.willSleep()
