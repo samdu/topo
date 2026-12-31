@@ -5492,6 +5492,15 @@ class WholePass(unittest.TestCase):
         self.run_pass(s)
         self.assertFalse(self.state_file()["seeded"].get("prs"))
         self.assertEqual(sum("first pass with no record" in l for l in self.report_lines()), 1, self.report_lines())
+        # The list is read whole: #8, first read now, is in a digest, and the draft is not named again.
+        n = len(Bridge.received)
+        del s["runs_error"]
+        self.run_pass(s)
+        self.assertTrue(self.state_file()["seeded"].get("prs"))
+        said = [l for l in self.report_lines(n) if "first pass with no record" in l]
+        self.assertEqual(len(said), 1, self.report_lines(n))
+        self.assertIn("#8 (norun)", said[0])
+        self.assertNotIn("#7", said[0])
 
     def test_a_box_ticked_after_the_verdict_was_said_leads_at_once_and_once(self):
         blocked = lambda **kw: self.scripted(prs=[pr(updatedAt=ago(timedelta(minutes=1)), **kw)], runs={HEAD: [run("failure")]},

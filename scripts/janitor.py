@@ -3134,6 +3134,7 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                 # fingerprint, but for `idle` beside a verdict: that has only sat.
                 daily = [w for w in reports if condition(w["key"]) in DAILY]
                 rest = [w for w in reports if w not in daily and not (daily and condition(w["key"]) == "idle")]
+                named = []   # what a digest of this pass names: a daily one only as a first run records it
                 for w in daily:
                     # A leading line has a key of its own, so a device box ticked
                     # after the verdict was said leads at once; it answers for
@@ -3144,8 +3145,9 @@ def run_pass(sh, state, now, checkout, persist=lambda: None, verbose=False, tria
                     elif due(state, key, now):
                         state["fired"][key] = now.isoformat()
                         first.add(item)
+                        named.append(w)
                     state["fired"][w["key"]] = state["fired"][key]
-                named = rest if seeded.get("prs") else reports
+                named += rest
                 if named:
                     standing[item] = ", ".join(condition(w["key"]) for w in named)
                 if rest:
