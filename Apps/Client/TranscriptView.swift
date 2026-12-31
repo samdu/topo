@@ -5,12 +5,6 @@ import TopoCore
 /// watch and the TV all show the same turns in the same order; what changes
 /// between them is the `Look` each platform defaults to.
 #if os(iOS)
-@MainActor enum Trace {
-    static var lines: [String] = []
-    static var start = Date()
-    static func add(_ s: String) { lines.append("\(Int(Date().timeIntervalSince(start) * 1000)) \(s)"); if lines.count > 400 { lines.removeFirst(100) } }
-}
-
 /// Scratch: what is on the reading line at each frame the screen shows.
 @MainActor final class PlaceLog: NSObject {
     static let shared = PlaceLog()
@@ -118,16 +112,16 @@ struct TranscriptView: View {
         var pending: CodeBlockCue.Place?
         #if os(iOS)
         /// Where the reader is, which only a scroll changes: a layout moves the rows under them.
-        var place = ReaderPlace.end { didSet { if place != oldValue { Trace.add("place \(place) from \(Thread.callStackSymbols.dropFirst(1).prefix(4).map { $0.split(separator: " ").dropFirst(3).first.map { String($0.suffix(60)) } ?? "" })") } } }
+        var place = ReaderPlace.end
         /// Where each made row is on what is seen of the transcript, and how much of that there is.
         var frames: [AnyHashable: CGRect] = [:]
-        var seen = ReaderPlace.Seen(size: .zero, below: 0) { didSet { Trace.add("seen \(seen.size) below \(Int(seen.below)) frames \(frames.count) turns \(turns.count)") } }
-        var phase = ScrollPhase.idle { didSet { Trace.add("phase \(phase)") } }
+        var seen = ReaderPlace.Seen(size: .zero, below: 0)
+        var phase = ScrollPhase.idle
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
         /// finger's, which it would undo at the next layout.
         let top = TopRow()
         /// Puts the reader back, for as long after a layout at another size as rows are being measured.
-        var settle: (() -> Void)? { didSet { if (settle == nil) != (oldValue == nil) { Trace.add("settle \(settle == nil ? "off" : "on")") } } }
+        var settle: (() -> Void)?
         var settling: Task<Void, Never>?
         private var asked = false
         /// When the transcript last asked for an animated scroll to its end, which one that stops within a
@@ -418,7 +412,6 @@ struct TranscriptView: View {
 
     /// A finger on the transcript has the say.
     private func put(_ proxy: ScrollViewProxy) {
-        Trace.add("put \(made.place) phase \(made.phase) frame \(made.place.id.flatMap { made.frames[$0] }.map { "\($0)" } ?? "none")")
         guard made.phase != .tracking, made.phase != .interacting else { return }
         switch made.place {
         case .end:
@@ -438,7 +431,6 @@ struct TranscriptView: View {
                 return
             }
             guard let anchor = ReaderPlace.anchor(down: down, frame: frame, seen: made.seen.size.height) else { return }
-            Trace.add("scrollTo anchor \(anchor)")
             proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: anchor))
         }
     }
@@ -464,9 +456,6 @@ struct TranscriptView: View {
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
-        #if os(iOS)
-        Trace.add("scroll to end animated \(animated)")
-        #endif
         #if os(iOS)
         if made.top.id != nil { made.top.id = nil }
         made.place = .end
@@ -508,8 +497,6 @@ enum ReaderPlace: Equatable {
     case end
     /// This share of the way down the row is on the line they read at.
     case row(AnyHashable, down: CGFloat)
-
-    var id: AnyHashable? { if case .row(let id, _) = self { id } else { nil } }
 
     /// How far the end can be under the edge of what is seen, which the pane and the keyboard are
     /// not, in points, with the reader still at it.
@@ -827,8 +814,7 @@ private extension View {
     func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows) -> some View {
         #if os(iOS)
         onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; made.measured() }
-            .onDisappear { made.frames[id] = nil; Trace.add("gone \((id.base as? TurnRef)?.sequence ?? -1)") }
-            .onAppear { Trace.add("came \((id.base as? TurnRef)?.sequence ?? -1)") }
+            .onDisappear { made.frames[id] = nil }
         #else
         self
         #endif
