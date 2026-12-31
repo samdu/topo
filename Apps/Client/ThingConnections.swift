@@ -76,7 +76,7 @@ struct ThingKeySheet: View {
                          : "Use this from 1Password for \(question.title)?").textCase(nil)
                 } footer: {
                     Text(trouble ?? (item == nil ? "It is kept in your iCloud Keychain, and Topo can't read it."
-                                     : "It is read from 1Password when \(question.title) needs it, and not kept. You are asked this once."))
+                                     : "It is read from 1Password when \(question.title) needs it, and held only while Topo is open. You are asked this once."))
                 }
             }
             .navigationTitle("Key needed")

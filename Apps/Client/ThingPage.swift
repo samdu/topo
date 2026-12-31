@@ -235,6 +235,8 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     var ask: (ThingQuestion?) -> Void = { _ in }
     private let fetch: ThingFetch
     private var fetches: [String: Task<Void, Never>] = [:]
+    /// Which load of the page the next request is of: a load's requests end with it.
+    private var load = 0
     /// The question put, those behind it, and the addresses the person gave no key for since the
     /// Thing was opened, which it does not ask about again: a page that loads itself again, every
     /// minute it may be, does not bring a question back.
@@ -472,13 +474,13 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     private func send(_ body: [String: Any], answer: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         if let gone = body["cancel"] as? String {
-            fetches[gone]?.cancel()
+            fetches["\(load) \(gone)"]?.cancel()
             return answer(true, nil)
         }
         guard fetches.count < Self.together else { return answer(nil, "too many requests at once; wait for some to answer") }
         guard let asked = ThingAsk(body) else { return answer(nil, "that is no request topo.fetch can send") }
         // The page's own name for it, by which it calls it off.
-        let id = body["id"] as? String ?? UUID().uuidString
+        let id = "\(load) \(body["id"] as? String ?? UUID().uuidString)"
         guard fetches[id] == nil else { return answer(nil, "that is no request topo.fetch can send") }
         fetches[id] = Task { [weak self, fetch] in
             defer { self?.fetches[id] = nil }
@@ -500,7 +502,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     private func key(for reach: ThingReach, of thing: Thing) async throws -> String? {
         guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
         var names: ThingSecrets.Named?
-        if let item = reach.key?.item {
+        if let item = reach.key?.item, !questions.contains(where: { $0.reach == reach }) {
             names = try await fetch.secrets.names(of: item)
             // Another request may have been answered in the meantime.
             if let kept = try? fetch.keys.kept(for: reach, of: thing.slug) { return kept }
@@ -532,8 +534,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Ends what the page as it was had asked for.
     func end() {
         fetches.values.forEach { $0.cancel() }
-        // One waiting on 1Password ends when that does, and holds no place meanwhile.
+        // The next load's have places of their own, and may have the same names.
         fetches = [:]
+        load += 1
         let kept = declined
         questions.forEach { $0.answer(nil) }
         // Ended is not declined.

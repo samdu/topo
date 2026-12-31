@@ -451,6 +451,74 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertEqual(vault.reads.count, 2)
     }
 
+    /// `op` for `ThingSecrets` alone: it counts, and holds its answer back while it is shut.
+    private actor Slow {
+        private(set) var runs = 0
+        private var shut: Bool, reply: ToolReply, waiting: [CheckedContinuation<Void, Never>] = []
+        init(shut: Bool = false, _ reply: ToolReply) { (self.shut, self.reply) = (shut, reply) }
+        func open() { shut = false; waiting.forEach { $0.resume() }; waiting = [] }
+        func run() async -> ToolReply {
+            runs += 1
+            if shut { await withCheckedContinuation { waiting.append($0) } }
+            return reply
+        }
+    }
+    private final class Clock: @unchecked Sendable { nonisolated(unsafe) var now = Date(timeIntervalSince1970: 0) }
+    private static let shown = "item | \(itemID) | One | LOGIN | Home\n"
+
+    /// A page that gives up before `op` answers is let go at once, and the next is answered by what
+    /// that run found. Mutants: a wait that ends only with the run; a name looked up each time.
+    func testARequestCalledOffLeavesAndTheRunGoesOn() async throws {
+        let op = Slow(shut: true, .ok(Self.shown))
+        let secrets = ThingSecrets(connection: { "one" }, secret: { _ in await op.run() })
+        let first = Task { [item] in try await secrets.names(of: item) }
+        while await op.runs == 0 { await Task.yield() }
+        first.cancel()
+        do {
+            _ = try await first.value
+            XCTFail("answered though it was called off")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        await op.open()
+        for _ in 0..<5 {
+            let names = try await secrets.names(of: item)
+            XCTAssertEqual(names, .init(vault: "Home", item: "One", field: "credential"))
+        }
+        let runs = await op.runs
+        XCTAssertEqual(runs, 1)
+    }
+
+    /// What is no key is a refusal like another, and each one stands twice as long, to ten minutes:
+    /// asked every second for an hour. Mutants: only what `op` refuses kept; a wait that does not grow.
+    func testARefusalStandsLongerEachTime() async throws {
+        for reply in [ToolReply.ok("two\nlines"), .failed("no such field")] {
+            let op = Slow(reply), clock = Clock()
+            let secrets = ThingSecrets(now: { clock.now }, connection: { "one" }, secret: { _ in await op.run() })
+            for _ in 0..<3600 {
+                do {
+                    _ = try await secrets.value(of: item)
+                    XCTFail("answered")
+                } catch { XCTAssertTrue(error is ThingRefusal) }
+                clock.now += 1
+            }
+            // At 0, 30, 90, 210, 450 and 930 seconds, and every ten minutes from there.
+            let runs = await op.runs
+            XCTAssertEqual(runs, 10)
+        }
+    }
+
+    /// The same for a key its address goes on refusing.
+    func testAKeyItsAddressRefusesIsReadLessOften() async throws {
+        let op = Slow(.ok("s3cret")), clock = Clock()
+        let secrets = ThingSecrets(now: { clock.now }, connection: { "one" }, secret: { _ in await op.run() })
+        for _ in 0..<3600 {
+            _ = try await secrets.value(of: item)
+            await secrets.forget(item)
+            clock.now += 1
+        }
+        let runs = await op.runs
+        XCTAssertEqual(runs, 10)
+    }
+
     func testAPastedReferenceIsNoKeyAndAllowsNothing() throws {
         let pasted = ThingQuestion(slug: "a", title: "Mine", reach: try thing(keyed).reaches[0], keys: kept.keys)
         XCTAssertThrowsError(try pasted.give(item))
