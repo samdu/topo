@@ -105,14 +105,19 @@ public struct HubPreviews: Sendable {
         guard let phone = target else {
             return .failed("topo: no phone has Topo on this Apple ID, and the preview is drawn on the phone; nothing was drawn\n")
         }
-        let answer: RemoteCall
         do {
-            answer = try await call([tool, "preview"] + arguments, phone.id)
+            let answer = try await call([tool, "preview"] + arguments, phone.id)
+            return await placed(answer, from: phone, by: tool, closing: Self.showThem)
         } catch {
             return DeviceCalls.failed(error, on: phone.name,
                                       unclaimed: ", so nothing was drawn. It runs at once while Topo is open on the phone.",
                                       unanswered: "; any picture it drew is let go within the hour")
         }
+    }
+
+    /// The device's words with each picture it saved for the call fetched, placed and named by its
+    /// path, and `closing` last when there is one.
+    func placed(_ answer: RemoteCall, from phone: Device, by tool: String, closing: String? = nil) async -> ToolReply {
         let status = Int32(answer.status ?? Int64(ToolReply.failed))
         var lines = (answer.text ?? "").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.last == "" { lines.removeLast() }
@@ -141,7 +146,7 @@ public struct HubPreviews: Sendable {
             lines[index] = shown + lines[index].dropFirst(name.count)
             placed += 1
         }
-        if placed > 0 { lines.append(Self.showThem) }
+        if placed > 0, let closing { lines.append(closing) }
         Perf.mark("hub.preview \(tool) status=\(status) placed=\(placed) \(answer.evidence ?? "")")
         return ToolReply(status: status, text: lines.joined(separator: "\n") + "\n")
     }

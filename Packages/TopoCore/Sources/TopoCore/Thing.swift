@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A Thing: something Topo made for the person that stays open beside the chat (`docs/things.md`).
@@ -56,6 +57,42 @@ public struct Thing: Identifiable, Equatable, Sendable {
     /// What it is drawn from, without what it has saved, its brief and a conflict copy of any file: a
     /// page is loaded again when this changes.
     public var source: [String: String] { files.filter { ![Self.data, Self.brief, Self.shelf].contains($0.key) }.merging(others) { $1 }.filter { !ConflictCopy.isCopy($0.key) } }
+
+    /// The text a page is drawn from, so two devices can tell whether they hold the same one. A file that
+    /// is not text is left out: its stamp is each device's own.
+    public var version: Version {
+        func digest(_ files: [String: String]) -> String {
+            var hash = SHA256()
+            for (path, text) in files.sorted(by: { $0.key < $1.key }) {
+                for part in [path, text] {
+                    let bytes = Data(part.utf8)
+                    withUnsafeBytes(of: UInt64(bytes.count).littleEndian) { hash.update(bufferPointer: $0) }
+                    hash.update(data: bytes)
+                }
+            }
+            return hash.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+        }
+        return Version(page: digest(source.filter { files[$0.key] != nil }), data: digest(files.filter { $0.key == Self.data }))
+    }
+
+    /// A digest of the page's own files and one of what it keeps, which the page itself changes.
+    public struct Version: Equatable, Sendable, CustomStringConvertible {
+        public var page: String
+        public var data: String
+        public init(page: String, data: String) { (self.page, self.data) = (page, data) }
+        public init?(_ text: String) {
+            let parts = text.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 2, parts.allSatisfy({ $0.count == 16 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
+            self.init(page: parts[0], data: parts[1])
+        }
+        public var description: String { "\(page).\(data)" }
+    }
+
+    /// What a hub may ask of a Thing on another device, in `topo thing`'s words: to see one and to put
+    /// one in front of the person. Nothing that changes one or reads a transcript.
+    public static let fromAHub: Set<String> = ["show", "shelf", "draw", "look"]
+    /// Goes before the version of the Thing the hub has, last in such a call.
+    public static let versionFlag = "--version"
 
     /// Its brief says something. One without is shown all the same.
     public var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }

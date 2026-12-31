@@ -514,6 +514,11 @@ public actor HubMind {
         return true
     }
 
+    /// The device the person's newest turn was written on. An inbox batch's is this Mac's own.
+    public func spokeLast() async -> DeviceID? {
+        (try? await log.feed())?.ordered.last { $0.role == .person && $0.ref.device != device }?.ref.device
+    }
+
     /// Whether a turn a nudge named is not in the log as read now: a pass that found nothing may
     /// have read the zone's change feed before it had the phone's save. A mark is the first eight
     /// letters or digits of the turn's nonce (`Harness.turnMark`). A read that fails is unseen.

@@ -5,6 +5,7 @@ import TopoCoreTesting
 import TopoTools
 import WebKit
 import XCTest
+import os
 
 @testable import Topo
 
@@ -808,9 +809,72 @@ final class ThingsTests: XCTestCase {
         XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
     }
 
-    /// The hub may not open one on the phone: `thing` is no tool of a remote call's.
-    func testAHubCannotCallIt() {
-        XCTAssertFalse(RemoteCallRunner.allowed.contains("thing"))
+    // MARK: A hub's call
+
+    /// `call` as `RemoteCallRunner` runs a hub's.
+    private func fromAHub(_ tool: ThingTool, _ call: [String]) async -> ToolReply {
+        await RemotePreview.$current.withValue(RemotePreview(call: "c", save: { _, _ in })) { await tool.run(call) }
+    }
+
+    /// Mutant: the guard in `ThingTool.run` gone, so a hub's call deletes a Thing or reads its agents.
+    func testAHubMayShowAndPictureAThingAndNoMore() async throws {
+        XCTAssertTrue(RemoteCallRunner.allowed.contains("thing"))
+        XCTAssertEqual(Thing.fromAHub, ["show", "shelf", "draw", "look"])
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife()), one = try thing(["index.html": ""])
+        let touched = OSAllocatedUnfairLock(initialState: 0)
+        let touch: @Sendable () -> Void = { touched.withLock { $0 += 1 } }
+        var tool = ThingTool(things: { [one] }, desk: desk, agents: { _ in touch(); return [] }, putBack: { _ in touch(); return nil }, state: { .active })
+        tool.place = { _, _, _ in touch(); return true }
+        tool.delete = { _ in touch(); return true }
+        for call in [["list"], ["pin", "a"], ["unpin", "a"], ["archive", "a"], ["unarchive", "a"], ["delete", "a"], ["agents", "a"], ["resume", "a", "x"], []] {
+            let reply = await fromAHub(tool, call)
+            XCTAssertEqual(reply.status, ToolReply.refused, "\(call): \(reply.text)")
+        }
+        XCTAssertEqual(touched.withLock { $0 }, 0)
+        let shown = await fromAHub(tool, ["show", "a", "--version", one.version.description])
+        XCTAssertTrue(shown.text.hasPrefix("open: "), shown.text)
+        XCTAssertEqual(desk.open, "a")
+        let shelf = await fromAHub(tool, ["shelf"])
+        XCTAssertEqual(shelf.status, ToolReply.ok, shelf.text)
+        XCTAssertNil(desk.open)
+    }
+
+    /// Mutants: the page as it was opened or drawn; the wait gone; one that has not come called missing.
+    func testAHubsCallWaitsForWhatItHasJustWritten() async throws {
+        let old = try thing(["index.html": "1"]), new = try thing(["index.html": "2"])
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        var here: [[Thing]] = [[], [old], [new]]
+        var tool = ThingTool(things: { here.count > 1 ? here.removeFirst() : here[0] }, desk: desk, agents: { _ in [] }, putBack: { _ in nil }, state: { .active })
+        tool.between = .milliseconds(1)
+        let call = ["show", "a", "--version", new.version.description]
+        let came = await fromAHub(tool, call)
+        XCTAssertEqual(came.status, ToolReply.ok, came.text)
+        XCTAssertEqual(desk.open, "a")
+        desk.show(nil)
+        tool.arrival = .milliseconds(20)
+        for (left, words) in [([old], "as it was before your last change"), ([], "has not reached this device yet")] {
+            here = [left]
+            for what in ["show", "draw"] {
+                let reply = await fromAHub(tool, [what] + call.dropFirst())
+                XCTAssertEqual(reply.status, ToolReply.failed)
+                XCTAssertTrue(reply.text.contains(words), reply.text)
+            }
+            XCTAssertNil(desk.open)
+        }
+        // What the page has kept since is no reason to wait.
+        here = [[try thing(["index.html": "2", "data.json": "[1]"])]]
+        let kept = await fromAHub(tool, call)
+        XCTAssertEqual(kept.status, ToolReply.ok, kept.text)
+        XCTAssertTrue(kept.text.contains("data.json is not the same here"), kept.text)
+    }
+
+    /// Mutant: the page they may be signed in to pictured for the Mac.
+    func testAHubMayNotLookAtALivePage() async throws {
+        let live = try thing(["thing.json": #"{"url": "https://example.com"}"#])
+        let tool = ThingTool(things: { [live] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()), agents: { _ in [] }, putBack: { _ in nil })
+        let reply = await fromAHub(tool, ["look", "a"])
+        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+        XCTAssertTrue(reply.text.contains("live page"), reply.text)
     }
 
     // MARK: The halves

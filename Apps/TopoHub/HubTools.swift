@@ -96,14 +96,28 @@ enum HubTools {
     }
 }
 
-/// `topo thing` on the hub: the Things in the person's memory, and what is wrong with one. It opens
-/// nothing on their devices: what is on the person's screen is theirs to choose (`docs/things.md`).
+/// `topo thing` on the hub: the Things in the person's memory, what is wrong with one, and, on one of
+/// their devices, how it looks and putting it in front of them (`HubThings`).
 struct HubThingTool: Tool {
     let memory: HubMemory
+    /// What is done on one of the person's devices; nil where the store keeps no pictures.
+    let onDevice: HubThings?
     let name = "thing"
     let summary = "the Things you made for the person"
     let usage = """
     topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
+    topo thing show NAME                open that Thing in front of the person, on the iPhone or iPad they last wrote from
+    topo thing shelf                    show them the shelf of all of them there
+    topo thing draw NAME [WIDTH...] [--appearance light|dark]
+                                        have that device draw it without the person seeing it, the whole page with nothing left
+                                        to scroll, at each width in points, 240 to 1000, at most 4 (320, the width it has on
+                                        that screen and 700 when none is named): pictures in previews/ here, to Read, and
+                                        what does not fit. A call brings at most 12, so ask for one width of a long page
+    topo thing look NAME                the page as the person has it open now, the whole of it, in the same way; not a live page
+    topo --device ipad thing ...        any of these four on the device you name
+
+    They need Topo on that device's screen. It waits for what you have just written to reach it, and says when it has not.
+
     topo thing pin NAME                 keep it above the rest of the shelf, which has the last changed first; unpin NAME takes that back
     topo thing archive NAME             put it out of the way with its folder kept; unarchive NAME brings it back
     topo thing delete NAME              delete its folder and all it has kept, on every device, for good
@@ -113,6 +127,10 @@ struct HubThingTool: Tool {
 
     func run(_ arguments: [String]) async -> ToolReply {
         do {
+            if let what = arguments.first, Thing.fromAHub.contains(what) {
+                guard let onDevice else { return .failed("topo: this Mac cannot reach their devices now\n") }
+                return await onDevice.run(arguments)
+            }
             switch (arguments.first, arguments.count) {
             case ("list", 1):
                 let all = try await memory.things()
@@ -120,7 +138,7 @@ struct HubThingTool: Tool {
             case ("pin", 2), ("unpin", 2): try await memory.place(arguments[1], pinned: arguments[0] == "pin")
             case ("archive", 2), ("unarchive", 2): try await memory.place(arguments[1], archived: arguments[0] == "archive")
             case ("delete", 2): try await memory.delete(arguments[1])
-            default: return .usage("topo: thing takes list, or pin, unpin, archive, unarchive or delete NAME\n\n\(usage)\n")
+            default: return .usage("topo: thing takes list, show, shelf, draw or look, or pin, unpin, archive, unarchive or delete NAME\n\n\(usage)\n")
             }
             return .ok("done: \(arguments[0]) \(arguments[1])\n")
         } catch {
@@ -154,6 +172,8 @@ struct DeviceTool: Tool {
     /// Takes a preview's call, whose pictures come back as records for this Mac to fetch and place;
     /// nil where the store lists no records.
     var previews: HubPreviews? = nil
+    /// Takes a call to a device's `thing`, which says which version of it this Mac has.
+    var things: HubThings? = nil
 
     let name = "device"
     let summary = "run one of another device's own tools on it: topo --device iphone timer …"
@@ -172,6 +192,7 @@ struct DeviceTool: Tool {
             return .failed("topo: no device called \(arguments[0]); topo devices lists them\n")
         }
         let argv = Array(arguments.dropFirst())
+        if let things, argv[0] == "thing" { return await things.run(Array(argv.dropFirst()), on: target) }
         if let previews, HubPreviews.isPreview(argv) {
             return await previews.preview(Array(argv.dropFirst(2)), of: argv[0], on: target)
         }

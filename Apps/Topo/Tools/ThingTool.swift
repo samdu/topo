@@ -20,6 +20,10 @@ struct ThingTool: Tool {
     var place: @MainActor @Sendable (_ slug: String, _ pinned: Bool?, _ archived: Bool?) async -> Bool = { _, _, _ in false }
     var delete: @MainActor @Sendable (_ slug: String) async -> Bool = { _ in false }
     var home: @Sendable () -> URL = { GuestResident.homeDirectory }
+    /// How long a hub's call waits for iCloud Drive to bring what the hub has just written, well within
+    /// the time a call has (`ToolService.defaultBound`), a page's own (`ThingCamera.patience`) after it.
+    var arrival: Duration = .seconds(25)
+    var between: Duration = .seconds(1)
 
     let name = "thing"
     let summary = "the Things you made for the person: list them, or open one beside the chat"
@@ -43,6 +47,56 @@ struct ThingTool: Tool {
     """
 
     func run(_ arguments: [String]) async -> ToolReply {
+        guard RemotePreview.current != nil else { return await answer(arguments) }
+        return await answerHub(arguments)
+    }
+
+    // MARK: A hub's call
+
+    /// Any writer of the private database can make one, so it is held to `Thing.fromAHub`.
+    private func answerHub(_ arguments: [String]) async -> ToolReply {
+        guard let what = arguments.first, Thing.fromAHub.contains(what) else {
+            return .refused("topo: a Mac may ask this device for thing \(Thing.fromAHub.sorted().joined(separator: ", ")) and no more\n")
+        }
+        var arguments = arguments
+        var wanted: Thing.Version?
+        if let flag = arguments.firstIndex(of: Thing.versionFlag) {
+            guard flag == arguments.count - 2, let version = Thing.Version(arguments[flag + 1]) else { return .usage("topo: \(Thing.versionFlag) takes a version, last\n") }
+            wanted = version
+            arguments.removeLast(2)
+        }
+        guard what != "shelf", arguments.count > 1 else { return await answer(arguments) }
+        let slug = arguments[1]
+        // What is on the screen is the thing asked about, so it is not waited for.
+        let here = await arrived(slug, wanted, within: what == "look" ? .zero : arrival)
+        guard !Task.isCancelled else { return PhoneTool.late }
+        guard let here else { return .failed("topo: \(slug) has not reached this device yet; iCloud Drive brings it in its own time. Try again in a minute\n") }
+        // The picture would go to the Mac of a page the person may be signed in to.
+        if what == "look", here.address != nil { return .refused("topo: \(slug) is a live page, and a Mac may not look at one; ask the person what they see\n") }
+        var notes = ""
+        if let wanted, wanted.page != here.version.page {
+            guard what == "look" else { return .failed("topo: this device still has \(slug) as it was before your last change, so nothing was done; iCloud Drive brings the change in its own time. Try again in a minute\n") }
+            notes += "This device still has it as it was before your last change.\n"
+        }
+        if let wanted, wanted.data != here.version.data { notes += "Its \(Thing.data) is not the same here as on your Mac: one of the two is still on its way.\n" }
+        var reply = await answer(arguments)
+        if reply.status == ToolReply.ok { reply = .ok(reply.text + notes) }
+        return reply
+    }
+
+    /// The Thing, once its page is the one wanted; as it is here when that has not come in time, and
+    /// nil with none here.
+    private func arrived(_ slug: String, _ wanted: Thing.Version?, within patience: Duration) async -> Thing? {
+        let end = ContinuousClock.now + patience
+        while true {
+            let here = await things().first { $0.slug == slug }
+            if let here, wanted == nil || here.version.page == wanted?.page { return here }
+            guard wanted != nil, ContinuousClock.now < end, !Task.isCancelled else { return here }
+            try? await Task.sleep(for: between)
+        }
+    }
+
+    private func answer(_ arguments: [String]) async -> ToolReply {
         switch (arguments.first, arguments.count) {
         case ("list", 1):
             let all = await things()
@@ -149,11 +203,17 @@ struct ThingTool: Tool {
                                        "\(seen.width) points wide, piece \(index + 1) of \(seen.pieces.count), \(piece.from) to \(piece.to) of \(seen.height)"))
             }
         }
+        var left = 0
+        if RemotePreview.current != nil, pictures.drawn.count > PreviewImages.most {
+            left = pictures.drawn.count - PreviewImages.most
+            pictures.drawn.removeLast(left)
+        }
         switch await pictures.keep(slot: String(slug.prefix(32)), at: Date(), under: home(), login: login) {
         case .answered(let reply): return reply
         case .kept(let paths):
             let notes = all.flatMap { seen in seen.notes.map { "at \(seen.width): \($0)" } }
-            return .ok((["\(how): \(thing.title)"] + pictures.lines(paths) + notes + ["Read each picture; the person sees none of them."]).joined(separator: "\n") + "\n")
+            return .ok((["\(how): \(thing.title)"] + pictures.lines(paths) + notes
+                        + (left == 0 ? [] : ["\(left) more were drawn and not sent, a call carrying \(PreviewImages.most) at most: ask for one width at a time."]) + ["Read each picture; the person sees none of them."]).joined(separator: "\n") + "\n")
         }
     }
 

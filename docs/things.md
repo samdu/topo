@@ -11,7 +11,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 - The guest's home is reached for transcripts, both ways, with no link followed (`HomeFile`).
 - Topo's own reads and writes of the folder are `Memory`'s on the phone, and on the hub `HubMemory`'s reads, through `VaultMirror`; a page is served from the snapshot `Memory` holds.
 - `topo.save` is done only when the save is in the file.
-- `thing` is not on `RemoteCallRunner.allowed`.
+- A hub may ask a device for `thing show`, `shelf`, `draw` and `look` (`Thing.fromAHub`) and nothing else of `thing`: any writer of the private database can write a call, so none changes a Thing, reads a transcript or pictures a live page.
 - No device syncs a vault in iCloud Drive with the store, and the hub links to it: a baseline shared by two would take each one's changes for the other's deletions. Each record environment has a link of its own, since each has a phone, and a folder, of its own.
 
 ## What one is
@@ -57,6 +57,8 @@ Both fit where the screen's narrower side is 600 points or more: an open iPhone 
 The hub's mind makes Things as the phone's does, in the same folder: with more than one device the vault is in iCloud Drive, and the hub keeps no copy of it. Which folder is one setting for all the person's devices (`VaultPlace`, the record `memory/home`; `docs/memory.md`), and `HubMemory` (`Packages/TopoMind`) links to it from the mind's working directory, as `memory` for a released hub and `memory-development` for a development-signed one. The link is made or moved as the hub starts, as the mind is asked a turn and at each `topo thing`, one ask of iCloud at a time. The hub syncs nothing and writes nothing in the vault's `.topo`; what two devices wrote of one file at once it keeps both of, as a phone does.
 
 Where there is no folder to link to, `topo thing` says why and the mind tells the person: the vault is still on the phone, and is moved from the Memory screen; no phone has said where it is; its folder has not reached this Mac; macOS or its permissions keep the folder from this Mac, which is never read as an empty one; or something that is not the hub's link has its name, which is left as it is. A link the person made themselves to a folder outside iCloud Drive stands.
+
+**The hub sees and opens one on a device** (`HubThings`), since it has no screen of the person's: a call (`RemoteCall`, `docs/hub.md`) to the iPhone or iPad they last wrote from, or the one named, whose own `topo thing` does it. Pictures come back as a widget's previews do, at most 12 a call. The hub has just written the files and iCloud Drive takes them there in its own time, so the call carries a digest of the page's files as the hub has them (`Thing.version`): `show` and `draw` wait up to 25 s for the device's own to match and otherwise do nothing and say so. What the page keeps in `data.json` may rightly differ, since the page writes it, and is only remarked on; a file that is not text is not compared. `look` waits for nothing, and refuses a live page, whose picture could be of something the person is signed in to. A device has 20 s to take the call and no alert is shown for one it does not, since an agent draws again and again; a build that has no such call is said to be too old.
 
 A move of the vault does not wait for the hub's mind, as it does for the phone's own, so what the mind writes in a turn running while the vault leaves an iCloud Drive folder can land in the folder it is leaving, or over a file of the same name in the new one, and nothing says so (#1205).
 

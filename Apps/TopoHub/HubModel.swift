@@ -488,15 +488,18 @@ final class HubModel {
                 })
             }
             widgets.previews = previews
-            let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
-                UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
-            }, previews: previews)
             let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
             // Bounded, since each ask waits for the one before.
             let memory = HubMemory(folder: folder, config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
                                    store: MemoryStore(database: database.answering(within: 20)), device: device)
+            let things = previews.map { [weak self] in
+                HubThings(previews: $0, things: { try await memory.things() }, spoke: { await self?.hubMind?.spokeLast() })
+            }
+            let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
+                UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
+            }, previews: previews, things: things)
             let service = try ToolService(tools: HubToolTable.tools(
-                thing: HubThingTool(memory: memory),
+                thing: HubThingTool(memory: memory, onDevice: things),
                 calendar: CalendarTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .event, store: eventKit), broker: broker),
                 reminders: RemindersTool(store: eventKit, authorizer: EventKitAuthorizer(entity: .reminder, store: eventKit), broker: broker),
                 device: phoneCalls,
