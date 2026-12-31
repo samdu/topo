@@ -708,6 +708,65 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(ThingsPlan.chat.frames(in: bounds).chat, bounds)
     }
 
+    /// The system's strip holds the bar that touches it, so the chat's buttons go by the Things' bar
+    /// exactly where the Things are between.
+    func testTheChatsButtonsGoByTheThingsOnlyWhereTheyAreBetweenItAndTheStrip() {
+        XCTAssertTrue(ThingsPlan.beside.chatIsApart(from: .trailing, chatFirst: true))
+        XCTAssertFalse(ThingsPlan.beside.chatIsApart(from: .trailing, chatFirst: false))
+        XCTAssertTrue(ThingsPlan.beside.chatIsApart(from: .leading, chatFirst: false))
+        XCTAssertFalse(ThingsPlan.beside.chatIsApart(from: nil, chatFirst: true), "an iPad has no strip")
+        for plan in [ThingsPlan.stacked, .chat, .things] { XCTAssertFalse(plan.chatIsApart(from: .trailing, chatFirst: true)) }
+    }
+
+    /// The Things' bar draws the chat's buttons where it is told to, the chat is told to leave them
+    /// out of its own, and they go with the login.
+    func testTheThingsBarHoldsTheChatsButtonsUntilTheLoginEnds() async throws {
+        let login = LoginLife()
+        let desk = ThingsDesk(defaults: defaults(), login: login)
+        let strip = ChatStrip(login: login)
+        strip.controls = ChatControls(readsAloud: true, model: "Opus", modelsOpen: false, setReadsAloud: { _ in },
+                                      setModelsOpen: { _ in }, openSettings: {}, openDiagnostics: {})
+        var told: Bool?
+        struct Chat: View {
+            var tell: (Bool) -> Void
+            @Environment(\.chatBarIsInThings) private var apart
+            var body: some View { Color.blue.onChange(of: apart, initial: true) { tell(apart) } }
+        }
+        let host = UIHostingController(rootView: ThingsBeside(desk: desk, controls: strip, strip: .trailing) { Chat { told = $0 } }
+            .environment(memory(try folder([:]))))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        window.frame = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        defer { window.isHidden = true }
+        func bar(_ view: UIView) -> UINavigationBar? {
+            (view as? UINavigationBar) ?? view.subviews.lazy.compactMap(bar).first
+        }
+        /// The titles in the only bar there is, the Things'.
+        func titles() -> Set<String> {
+            window.layoutIfNeeded()
+            return Set(bar(host.view)?.topItem?.trailingItemGroups.flatMap(\.barButtonItems).compactMap(\.title) ?? [])
+        }
+        let own: Set = ["Show chat"], all = own.union(["Mute replies", "Model", "Settings"])
+        await settle("the chat's buttons in the bar") { titles() == all }
+        XCTAssertEqual(titles(), all)
+        XCTAssertEqual(told, true)
+
+        desk.chatFirst = false
+        await settle("the chat's buttons gone from the bar") { titles() == own }
+        XCTAssertEqual(titles(), own, "the chat's own bar touches the strip")
+        XCTAssertEqual(told, false)
+
+        desk.chatFirst = true
+        await settle("the chat's buttons back in the bar") { titles() == all }
+        XCTAssertEqual(titles(), all)
+        login.runTeardowns()
+        XCTAssertNil(strip.controls)
+        await settle("the chat's buttons gone with the login") { titles() == own }
+        XCTAssertEqual(titles(), own)
+    }
+
     func testTheBoundaryGoesWhereItIsPutAndLeavesEachItsLeast() throws {
         let bounds = CGRect(x: 10, y: 0, width: 900, height: 700)
         let crease = CGRect(x: 450, y: 0, width: 20, height: 700)
@@ -791,5 +850,120 @@ final class ThingsTests: XCTestCase {
         XCTAssertNil(next.share(for: .stacked, folded: false))
         XCTAssertNil(next.share(for: .beside, folded: true), "a part-folded Duo has them meet at its crease")
         XCTAssertEqual(next.shares, ["beside": 0.4], "and opened again they are as they were")
+    }
+
+    /// A finger takes the line, and the two halves are fitted to it when it stands still and when it
+    /// is let go, and at no step between.
+    func testTheHalvesAreFittedWhenTheLineStandsStillOrIsLetGo() async throws {
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        var chat: [CGFloat] = [], things: [CGFloat] = []
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        let host = UIHostingController(rootView: ThingsSplit(plan: .beside, fold: nil, folded: false, bounds: bounds, isWide: true, desk: desk) {
+            Color.red.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { things.append($0) }
+        } chat: {
+            Color.blue.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chat.append($0) }
+        })
+        host.safeAreaRegions = []
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        window.frame = bounds
+        defer { window.isHidden = true }
+        func settled(_ what: String, _ widths: [CGFloat]) async {
+            await settle(what) {
+                window.layoutIfNeeded()
+                return [chat.last, things.last] == widths
+            }
+        }
+        await settled("the halves at the middle", [500, 500])
+        (chat, things) = ([], [])
+
+        for step in 1...5 {
+            desk.drag("beside", to: 0.5 + 0.02 * Double(step))
+            window.layoutIfNeeded()
+        }
+        XCTAssertEqual(desk.share(for: .beside, folded: false), 0.6, "the line is where the finger is")
+        XCTAssertNil(desk.fitted(for: .beside, folded: false), "and the halves where they were")
+        XCTAssertEqual(chat + things, [])
+        await settled("the halves at the resting line", [600, 400])
+        XCTAssertEqual([chat, things], [[600], [400]], "fitted once, with the finger still down")
+
+        desk.drag("beside", to: 0.4)
+        window.layoutIfNeeded()
+        desk.endDrag()
+        await settled("the halves at the line let go", [400, 600])
+        XCTAssertEqual([chat, things], [[600, 400], [400, 600]])
+        XCTAssertNil(desk.drawn)
+        desk.shares["beside"] = nil
+        XCTAssertNil(desk.fitted(for: .beside, folded: false), "two taps, with no finger on the line, take both back")
+    }
+
+    /// Steps that come sooner than the line's stillness put the fitting off each time, for longer
+    /// than one such wait. A Mac too busy to keep the steps that close is not a failure.
+    func testAMovingLineIsNotFittedUntilItHasStoodStill() async throws {
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        let clock = ContinuousClock()
+        var fitted = desk.fitted(for: .beside, folded: false)
+        for step in 1...20 {
+            let moved = clock.now
+            desk.drag("beside", to: 0.5 + 0.005 * Double(step))
+            try await Task.sleep(for: .milliseconds(20))
+            let now = desk.fitted(for: .beside, folded: false)
+            if now != fitted {
+                XCTAssertGreaterThanOrEqual(clock.now - moved, .milliseconds(100), "fitted at step \(step), under a moving finger")
+                fitted = now
+            }
+        }
+        await settle("the fitting of a line that stands still") { desk.fitted(for: .beside, folded: false) == 0.6 }
+        XCTAssertNotNil(desk.drawn, "and the finger is still on it")
+    }
+
+    /// What the line has passed over and the halves are not yet fitted to is covered, for a finger
+    /// as for the eye.
+    func testWhatTheMovingLineCoversTakesNoTouch() async throws {
+        struct Half: UIViewRepresentable {
+            let view: UIView
+            func makeUIView(context: Context) -> UIView { view }
+            func updateUIView(_ view: UIView, context: Context) {}
+        }
+        let (things, chat) = (UIView(), UIView())
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        let host = UIHostingController(rootView: ThingsSplit(plan: .beside, fold: nil, folded: false, bounds: bounds, isWide: true, desk: desk) {
+            Half(view: things)
+        } chat: {
+            Half(view: chat)
+        })
+        host.safeAreaRegions = []
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        window.frame = bounds
+        defer { window.isHidden = true }
+        /// Whose half a finger `x` along finds, or nil for neither.
+        func touched(_ x: CGFloat) -> UIView? {
+            window.layoutIfNeeded()
+            let hit = window.hitTest(CGPoint(x: x, y: 100), with: nil)
+            return [things, chat].first { hit?.isDescendant(of: $0) == true }
+        }
+        await settle("the halves at the middle") { touched(440) === chat && touched(560) === things }
+        desk.drag("beside", to: 0.4)
+        XCTAssertNil(touched(450), "the chat's side of it, under the background")
+        XCTAssertIdentical(touched(300), chat)
+        desk.drag("beside", to: 0.6)
+        XCTAssertNil(touched(550), "the Things' side of it, under the background")
+        XCTAssertIdentical(touched(700), things)
+        desk.endDrag()
+        await settle("the halves at the line") { touched(550) === chat && touched(700) === things }
+    }
+
+    func testTheGapIsFromTheLineToWhereTheHalvesWereFitted() {
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        XCTAssertEqual(ThingsPlan.beside.gap(from: 600, to: 500, in: bounds), CGRect(x: 500, y: 0, width: 100, height: 700))
+        XCTAssertEqual(ThingsPlan.beside.gap(from: 400, to: 500, in: bounds), CGRect(x: 400, y: 0, width: 100, height: 700))
+        XCTAssertEqual(ThingsPlan.stacked.gap(from: 300, to: 350, in: bounds), CGRect(x: 0, y: 300, width: 1000, height: 50))
+        XCTAssertEqual(ThingsPlan.beside.gap(from: 500, to: 500, in: bounds).width, 0)
     }
 }

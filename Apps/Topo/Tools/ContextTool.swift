@@ -36,7 +36,8 @@ struct ContextTool: Tool {
     topo context threshold <auto|\(Compaction.lowest)–100>
                                         when your context is compacted by itself: auto is Claude Code's own, a number
                                         is that share of the window less \(Compaction.reserved) tokens, in whole percent. Kept on
-                                        this phone; it holds from this turn's end, since your process is replaced then
+                                        this phone; it holds from this turn's end, since your process is replaced then, or
+                                        once the agents you have at work have reported
     topo context compact                compact your context now. It is queued and runs once this turn has ended, so
                                         the answer says only that it is waiting; topo context afterwards says what it did
 
@@ -51,7 +52,8 @@ struct ContextTool: Tool {
                                         Anthropic and Datadog its telemetry, naming the person's account, which
                                         topo context threads says whole, on and off, with what off still sends. Off,
                                         every request carries the whole conversation. Kept on this phone; it holds
-                                        from this turn's end, since your process is replaced then
+                                        from this turn's end, since your process is replaced then, or once the agents
+                                        you have at work have reported
     topo context threads variable <NAME|default>
                                         the variable your launch sets to 1 to ask Claude Code for threads, if Claude
                                         Code renames it: CLAUDE_CODE_ then capitals, digits and single underscores,
@@ -89,7 +91,7 @@ struct ContextTool: Tool {
             set(setting)
             var now = facts()
             now.setting = setting
-            return .ok(Self.show(now) + "The threshold holds from this turn's end.\n")
+            return .ok(Self.show(now) + "The threshold holds from this turn's end, or once the agents you have at work have reported.\n")
         case "threads":
             return threads(Array(arguments.dropFirst()))
         case "compact":
@@ -126,7 +128,7 @@ struct ContextTool: Tool {
         setThreads(setting)
         var now = facts()
         now.threads = setting
-        return .ok(Self.threads(now) + "This holds from this turn's end.\n")
+        return .ok(Self.threads(now) + "This holds from this turn's end, or once the agents you have at work have reported.\n")
     }
 
     /// The setting, then each request, as its upload read.
