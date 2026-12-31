@@ -762,10 +762,11 @@ final class ThingsTests: XCTestCase {
     }
 
     /// WebKit reports a script's own click as a link followed, and only a person's opens unasked.
-    /// Mutant: `isTrusted` not looked at.
+    /// A label passes its click on, trusted on early iOS 26. Mutant: neither `isTrusted` nor the
+    /// count looked at.
     func testALinkAScriptClicksIsNotTakenForATap() async throws {
         for to in ["https://x.example/", "tel:123"] {
-            let page = "<script>setTimeout(() => { const a = document.createElement('a'); a.href = '\(to)'; document.body.append(a); a.click(); }, 800)</script><p>"
+            let page = "<script>setTimeout(() => { const a = document.createElement('a'); a.href = '\(to)'; document.body.append(a); document.querySelector('label').click(); a.click(); }, 800)</script><label><input type=checkbox></label>"
             for tap in [false, true] {
                 let host = ThingHost(try thing(["index.html": page])), left = expectation(description: "left")
                 var way: (URL, Bool)?

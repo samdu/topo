@@ -36,7 +36,7 @@ struct ThingPage: View {
                     .background(.background)
                 }
             }
-            .confirmationDialog("Let \(thing.title) open \(leaving.map { $0.host() ?? $0.absoluteString } ?? "a link")?", isPresented: Binding {
+            .confirmationDialog("Let \(thing.title) open \(leaving.map { $0.host() ?? String($0.absoluteString.prefix { $0 != "?" }.prefix(60)) } ?? "a link")?", isPresented: Binding {
                 leaving != nil
             } set: { if !$0 { leaving = nil } }, titleVisibility: .visible, presenting: leaving) { url in
                 Button("Open") { openURL(url) }
@@ -287,8 +287,14 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     }
 
     /// WebKit calls a script's own `click()` a link the person followed, so their taps are heard
-    /// here: a click no script made, in the page or a frame of it. A key press on a link is one too.
-    private static let taps = "addEventListener('click', (event) => { if (event.isTrusted) webkit.messageHandlers.\(tapper).postMessage(null); }, true);"
+    /// here: a click no script made, in the page or a frame of it, or Return on a keyboard.
+    /// Its count is looked at too: a click a script has a label pass on is trusted on early iOS 26,
+    /// and counts none. VoiceOver's may count none as well, and is then asked about.
+    private static let taps = """
+    for (const kind of ['click', 'keydown']) addEventListener(kind, (event) => {
+        if (event.isTrusted && (kind === 'keydown' ? event.key === 'Enter' : event.detail > 0)) webkit.messageHandlers.\(tapper).postMessage(null);
+    }, true);
+    """
     private static let tapper = "topoTap"
     private static let watch = WKContentWorld.world(name: "topo-taps")
     /// How long after a tap what the page opens is taken as asked for by it.
