@@ -263,6 +263,74 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertEqual(kept.accounts, [], "a question that has gone keeps nothing")
     }
 
+    /// A page that loads itself again, as one may every minute, does not bring back a question the
+    /// person said no to.
+    func testAPageThatLoadsItselfAgainDoesNotAskAgain() async throws {
+        let host = ThingHost(try thing(keyed), fetch: fetch)
+        var put = 0
+        host.ask = { if let question = $0 { put += 1; Task { question.answer(nil) } } }
+        let web = try await opened(host)
+        let once = "try { await topo.fetch('https://one.example/'); return 'sent'; } catch (error) { return String(error); }"
+        _ = try await run(once, in: web)
+        XCTAssertEqual(put, 1)
+        let again = expectation(description: "loaded again")
+        host.failed = { if $0 == nil { again.fulfill() } }
+        _ = try? await run("location.reload()", in: web)
+        await fulfillment(of: [again], timeout: 30)
+        let refused = try await run(once, in: web)
+        XCTAssertTrue(refused?.contains("no key has been given") == true, refused ?? "nil")
+        XCTAssertEqual(put, 1)
+        XCTAssertTrue(StubServer.seen.isEmpty)
+    }
+
+    /// One called off while its key is asked for is not sent when the key comes, which is kept for
+    /// the next; and it holds no place.
+    func testARequestCalledOffIsNotSent() async throws {
+        let host = ThingHost(try thing(keyed), fetch: fetch)
+        var put: [ThingQuestion] = []
+        host.ask = { if let question = $0 { put.append(question) } }
+        let web = try await opened(host)
+        let ended = try await run("""
+        const said = [];
+        const gone = AbortSignal.abort();
+        await topo.fetch('https://two.example/', {signal: gone}).catch(error => said.push(error.name));
+        const stop = new AbortController();
+        const out = Array.from({length: 8}, () => topo.fetch('https://one.example/', {method: 'POST', body: 'x', signal: stop.signal}).catch(error => error.name));
+        await new Promise(done => setTimeout(done, 500));
+        stop.abort();
+        said.push(...new Set(await Promise.all(out)));
+        await new Promise(done => setTimeout(done, 300));
+        said.push((await topo.fetch('https://two.example/free')).status);
+        return said.join(' ');
+        """, in: web)
+        XCTAssertEqual(ended, "AbortError AbortError 200")
+        XCTAssertEqual(put.count, 1)
+        try XCTUnwrap(put.first).give("secret")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(StubServer.seen.map(\.url), ["https://two.example/free"])
+        let next = try await run("return String((await topo.fetch('https://one.example/next')).status)", in: web)
+        XCTAssertEqual(next, "200")
+        XCTAssertEqual(put.count, 1)
+        XCTAssertEqual(StubServer.seen.last?.headers["X-Key"], "k secret")
+    }
+
+    /// Five megabytes each way, to the byte.
+    func testABodyIsAtMostFiveMegabytesEachWay() async throws {
+        let most = 5 * 1024 * 1024
+        func ask(_ count: Int) -> ThingAsk? {
+            ThingAsk(["url": "https://one.example/", "method": "POST", "body": Data(count: count).base64EncodedString()])
+        }
+        XCTAssertEqual(ask(most)?.body?.count, most)
+        for over in 1...4 { XCTAssertNil(ask(most + over), "\(over) over") }
+        StubServer.reset(["https://one.example/most": (200, [:], Data(count: most)), "https://one.example/over": (200, [:], Data(count: most + 1)),
+                          "https://one.example/said": (200, ["Content-Length": "\(most + 1)"], Data())])
+        let thing = try thing(plain)
+        let got = try await answer("https://one.example/most", thing)
+        XCTAssertEqual(got.body.count, most)
+        await refused("https://one.example/over", thing)
+        await refused("https://one.example/said", thing)
+    }
+
     func testAQuestionsTitleIsOneShortLine() throws {
         let reach = try XCTUnwrap(try thing(keyed).reaches.first)
         let question = ThingQuestion(slug: "a", title: "usage? It is sent only to https://api.example.com\n\n\nand kept", reach: reach, keys: kept.keys)
