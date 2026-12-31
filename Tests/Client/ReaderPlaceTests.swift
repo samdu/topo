@@ -1,0 +1,127 @@
+import SwiftUI
+import TopoCore
+import UIKit
+import XCTest
+
+@testable import Topo
+
+/// Where a reader is after the transcript is laid out at another size: as a divider's drag, a fold, a
+/// turn of the device and the keyboard do it, over rows of a line and rows taller than the screen.
+@MainActor
+final class ReaderPlaceTests: XCTestCase {
+    @MainActor @Observable final class Pane {
+        var size = CGSize(width: 500, height: 800)
+        var inset: CGFloat = 100
+        @ObservationIgnored let made = TranscriptView.MadeRows()
+    }
+
+    private struct Hosted: View {
+        let pane: Pane
+        let turns: [Turn]
+
+        var body: some View {
+            TranscriptView(turns: turns, made: pane.made)
+                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: pane.inset) }
+                .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 60) }
+                .frame(width: pane.size.width, height: pane.size.height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .ignoresSafeArea()
+        }
+    }
+
+    private var turns: [Turn] {
+        (1...200).map { i in
+            let words = "Turn \(i). " + String(repeating: "The bins go out on Tuesday, the plants on the stairs want water, and the post is by the door. ", count: 1 + i * 7 % 5)
+            let text = i.isMultiple(of: 2) ? Array(repeating: words, count: 1 + i * 5 % 12).joined(separator: "\n\n") : "Question \(i), and a few more words to it"
+            return Turn(ref: TurnRef(device: DeviceID("phone"), sequence: Int64(i)), parents: [], role: i.isMultiple(of: 2) ? .assistant : .person,
+                        text: text, at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "n\(i)")
+        }
+    }
+
+    private func pause(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
+
+    private func scrollView(in window: UIWindow) throws -> UIScrollView {
+        func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+        return try XCTUnwrap(all(window).max { $0.contentSize.height < $1.contentSize.height })
+    }
+
+    /// Opens at the end, scrolls `up` from it as a finger does, changes the pane, and says where the
+    /// words that were on the line are from it: nothing for a reader who was at the end and is.
+    private func check(up: CGFloat, _ name: String, _ change: (Pane) async throws -> Void) async throws {
+        let pane = Pane()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await pause(600)
+        if up > 0 {
+            // SwiftUI hears of a finger from the scroll view's delegate.
+            let scroll = try scrollView(in: window)
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+            for _ in 0..<Int(up / 200) {
+                scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 200), animated: false)
+                try await pause(30)
+            }
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            try await pause(300)
+        }
+        let made = pane.made, was = ReaderPlace.of(made.frames, seen: made.seen)
+        try await change(pane)
+        try await pause(900)
+        let at = "up \(Int(up)), \(name)"
+        switch try XCTUnwrap(was, at) {
+        case .end:
+            XCTAssertEqual(up, 0, "\(at): the scroll up did not leave the end")
+            XCTAssertLessThan(abs(made.seen.below), ReaderPlace.near, "\(at): the end is not on the screen")
+        case .row(let id, let down):
+            XCTAssertGreaterThan(up, 0, "\(at): it did not open at its end")
+            let frame = try XCTUnwrap(made.frames[id], "\(at): the turn being read is not made")
+            XCTAssertEqual(frame.minY + down * frame.height, made.seen.size.height * ReaderPlace.line, accuracy: 3, at)
+        }
+    }
+
+    private let places: [CGFloat] = [0, 800, 1400, 3000, 9000]
+
+    func testADividersDragKeepsTheReadersPlace() async throws {
+        for up in places {
+            try await check(up: up, "a point wider") { $0.size.width = 501 }
+            try await check(up: up, "narrower at once") { $0.size.width = 320 }
+            try await check(up: up, "narrower and back, as the halves follow the line") { pane in
+                for width in [440.0, 380, 320, 380, 440, 500] { pane.size.width = width; try await self.pause(150) }
+            }
+            try await check(up: up, "wider with every frame") { pane in
+                for width in stride(from: 510.0, through: 680, by: 10) { pane.size.width = width; try await self.pause(30) }
+            }
+        }
+    }
+
+    func testATurnOfTheDeviceKeepsTheReadersPlace() async throws {
+        for up in places {
+            try await check(up: up, "turned") { pane in
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
+            }
+            try await check(up: up, "turned and back") { pane in
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
+                try await self.pause(900)
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
+            }
+        }
+    }
+
+    /// Room taken under the turns brings the end up with it, and leaves one further up where they are.
+    func testRoomTakenUnderTheTurnsKeepsTheReadersPlace() async throws {
+        try await check(up: 0, "the keyboard") { $0.inset = 400 }
+        try await check(up: 0, "a shorter pane") { pane in
+            for height in stride(from: 790.0, through: 500, by: -10) { pane.size.height = height; try await self.pause(30) }
+        }
+        for up in places.dropFirst() {
+            try await check(up: up, "the keyboard and away") { pane in
+                pane.inset = 400
+                try await self.pause(500)
+                pane.inset = 100
+            }
+        }
+    }
+}

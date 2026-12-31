@@ -71,7 +71,7 @@ struct TranscriptView: View {
     /// The turns whose rows the lazy stack has made, which a code block can be scrolled to by its
     /// own place, and the block waiting on its row to be made; a reference, so a row coming and
     /// going redraws nothing.
-    @State private var made = MadeRows()
+    @State var made = MadeRows()
     /// How tall the scroll view is, which is how far past the last turn a tap still lowers the
     /// keyboard.
     @State private var height: CGFloat = 0
@@ -79,11 +79,32 @@ struct TranscriptView: View {
     /// The replies' layouts as last worked out; a reference, so keeping one redraws nothing.
     @State private var layouts = KeptLayouts()
 
-    final class MadeRows {
+    @MainActor final class MadeRows {
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
-        /// Whether the reader is at the end (`ReaderAtEnd`).
-        var atEnd = true
+        #if os(iOS)
+        /// Where the reader is, which only a scroll changes: a layout moves the rows under them.
+        var place = ReaderPlace.end
+        /// Where each made row is on what is seen of the transcript, and how much of that there is.
+        var frames: [AnyHashable: CGRect] = [:]
+        var seen = ReaderPlace.Seen(size: .zero, below: 0)
+        var phase = ScrollPhase.idle
+        /// Puts the reader back, for as long after a layout at another size as rows are being measured.
+        var settle: (() -> Void)?
+        var settling: Task<Void, Never>?
+        private var asked = false
+        /// The animated scroll under way is one of the transcript's own, to its end.
+        var toEnd = false
+
+        /// After the pass that is measuring them, which one of the calls in it stands for.
+        func measured() {
+            guard !asked, settle != nil else { return }
+            asked = true
+            DispatchQueue.main.async { self.asked = false; self.settle?() }
+        }
+
+        func look() { place = .of(frames, seen: seen) ?? place }
+        #endif
     }
 
     var body: some View {
@@ -91,13 +112,28 @@ struct TranscriptView: View {
         return ScrollViewReader { proxy in
             scrolled(drawing)
             #if os(iOS)
-            .onScrollGeometryChange(for: ReaderAtEnd.self) { ReaderAtEnd($0) } action: { was, now in
-                made.atEnd = now.holds(after: was, held: made.atEnd)
+            .onScrollGeometryChange(for: ReaderPlace.Seen.self) { .init($0) } action: { was, now in
+                made.seen = now
+                if now.size != was.size {
+                    if made.place == .end || now.size.width != was.size.width { keep(proxy) }
+                } else if [.tracking, .interacting, .decelerating].contains(made.phase) {
+                    made.settle = nil
+                    made.look()
+                }
+                made.measured()
+            }
+            .onScrollPhaseChange { was, now in
+                made.phase = now
+                guard now == .idle else { return }
+                // One to the end can stop short of it, by the heights guessed for rows not made; one
+                // that stops a screen away was somebody else's, as a tap on the clock is.
+                if was == .animating, made.toEnd, made.seen.below < made.seen.size.height { made.place = .end } else { made.look() }
+                made.toEnd = false
             }
             // The control takes its room from the inset, which moves no turn, so the last would be
             // behind it. After the pass that lays it out; a reader further up is left there.
             .onChange(of: lineStands) { _, stands in
-                guard stands, made.atEnd else { return }
+                guard stands, made.place == .end else { return }
                 DispatchQueue.main.async { scroll(proxy, animated: false) }
             }
             #endif
@@ -126,9 +162,13 @@ struct TranscriptView: View {
                 guard made.turns.contains(cue.reply) else {
                     made.pending = cue.place
                     proxy.scrollTo(cue.reply, anchor: nil)
+                    looked()
                     return
                 }
                 made.pending = nil
+                #if os(iOS)
+                made.toEnd = false
+                #endif
                 withAnimation { proxy.scrollTo(cue.place, anchor: nil) }
             }
             .environment(\.codeBlockAppeared) { place in
@@ -137,7 +177,7 @@ struct TranscriptView: View {
                 // Made in this pass, laid out by the next. Not animated: the stack is still measuring
                 // the rows around it, and a re-layout during an animated scroll puts the transcript
                 // back where the scroll to the row left it, with the block off the screen again.
-                DispatchQueue.main.async { proxy.scrollTo(place, anchor: nil) }
+                DispatchQueue.main.async { proxy.scrollTo(place, anchor: nil); looked() }
             }
             // The chat is drawn before the log is read. The scroll view the log's turns arrive in is
             // a new one, which opens at their end: a scroll to the end of an old one is aimed by the
@@ -165,9 +205,12 @@ struct TranscriptView: View {
                     }
                     LogRows(log: layouts.log(logKey(drawing.laid), drawing))
                     ForEach(writing.map { [Row(kind: .turn($0), id: AnyHashable($0.ref))] } ?? []) { row in
-                        VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }
+                        VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }.placed(row.id, in: made)
                     }
                 }
+                #if os(iOS)
+                .scrollTargetLayout()
+                #endif
                 ForEach(queued.before) { queued($0, drawing) }
                 if let draft, draft.drawer == .row {
                     DraftRow(draft: draft).id(Self.draftID)
@@ -185,6 +228,7 @@ struct TranscriptView: View {
             #endif
         }
         #if os(iOS)
+        .modifier(TopRowStays())
         // A drag down the transcript takes the keyboard down with the finger.
         .scrollDismissesKeyboard(.interactively)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -280,8 +324,48 @@ struct TranscriptView: View {
         turn.reply.map { AnyHashable($0.ref) } ?? workEnd(turn.nonce) ?? AnyHashable(turn.id)
     }
 
+    #if os(iOS)
+    /// Puts the reader back where they were, after the transcript is laid out at another size: once
+    /// that pass has measured the rows, and again while making others moves theirs.
+    private func keep(_ proxy: ScrollViewProxy) {
+        made.settle = { put(proxy) }
+        made.settling?.cancel()
+        made.settling = Task { [made] in
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { made.settle = nil }
+        }
+    }
+
+    /// A finger on the transcript has the say.
+    private func put(_ proxy: ScrollViewProxy) {
+        guard made.phase != .tracking, made.phase != .interacting else { return }
+        switch made.place {
+        case .end:
+            scroll(proxy, animated: false)
+        case .row(let id, let down):
+            guard let frame = made.frames[id] else {
+                proxy.scrollTo(id, anchor: .top)
+                return
+            }
+            guard let anchor = ReaderPlace.anchor(down: down, frame: frame, seen: made.seen.size.height) else { return }
+            proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: anchor))
+        }
+    }
+    #endif
+
+    /// Notes where a scroll that is not the reader's left them, after the pass that makes it.
+    private func looked() {
+        #if os(iOS)
+        DispatchQueue.main.async { made.look() }
+        #endif
+    }
+
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
+        #if os(iOS)
+        made.place = .end
+        made.toEnd = animated
+        #endif
         if animated {
             withAnimation { proxy.scrollTo(end, anchor: .bottom) }
         } else {
@@ -290,26 +374,59 @@ struct TranscriptView: View {
     }
 }
 
-/// Whether the reader is at the transcript's end, from one look at the scroll to the next. Only a
-/// scroll takes them from it: room taken under the turns, by the keyboard or a control over the
-/// pane, puts the end further down with nobody having moved, and it is brought back to them.
-struct ReaderAtEnd: Equatable {
-    /// How much of the content is below what is seen.
-    var below: CGFloat
-    var offset: CGFloat
+#if os(iOS)
+/// Keeps the row at the top of the screen there through a layout. Alone, the scroll view keeps its
+/// offset, which is another place once the heights guessed for the rows above, not made, are guessed
+/// again. It keeps the row's edge, not the words in it, and nothing of a reader at the end
+/// (`ReaderPlace`). The rows are known by `AnyHashable`, and an ID of any other type finds none.
+private struct TopRowStays: ViewModifier {
+    @State private var top: AnyHashable?
+
+    func body(content: Content) -> some View { content.scrollPosition(id: $top, anchor: .top) }
+}
+#endif
+
+/// Where the reader is in the transcript: at its end, or so far down a row.
+enum ReaderPlace: Equatable {
+    case end
+    /// This share of the way down the row is on the line they read at.
+    case row(AnyHashable, down: CGFloat)
 
     /// How far the end can be under the screen's edge, in points, with the reader still at it.
     static let near: CGFloat = 40
+    /// The line they read at, as a share of the way down the screen.
+    static let line: CGFloat = 1 / 3
 
-    func holds(after was: ReaderAtEnd, held: Bool) -> Bool {
-        below < Self.near || (held && offset == was.offset)
+    struct Seen: Equatable {
+        var size: CGSize
+        /// How much of the content is below what is seen.
+        var below: CGFloat
+    }
+
+    static func of(_ frames: [AnyHashable: CGRect], seen: Seen) -> ReaderPlace? {
+        if seen.below < near { return .end }
+        let line = seen.size.height * line
+        func off(_ frame: CGRect) -> CGFloat { max(frame.minY - line, line - frame.maxY, 0) }
+        return frames.filter { $0.value.height > 0 }.min { off($0.value) < off($1.value) }
+            .map { .row($0.key, down: (line - $0.value.minY) / $0.value.height) }
+    }
+
+    /// Where to scroll the row to, as both its share and the screen's: worked out from the height it
+    /// has now, so a row that has grown keeps the words on the line. Nil when it is there already.
+    static func anchor(down: CGFloat, frame: CGRect, seen: CGFloat) -> CGFloat? {
+        let top = seen * line - down * frame.height
+        guard abs(frame.minY - top) > 1 else { return nil }
+        let room = seen - frame.height
+        return top / (abs(room) < 1 ? 1 : room)
     }
 }
 
 #if os(iOS)
-extension ReaderAtEnd {
+extension ReaderPlace.Seen {
     init(_ geometry: ScrollGeometry) {
-        self.init(below: geometry.contentSize.height - geometry.visibleRect.maxY, offset: geometry.contentOffset.y)
+        // The container's size is without the insets.
+        size = geometry.containerSize
+        below = geometry.contentSize.height - geometry.contentOffset.y - geometry.contentInsets.top - size.height
     }
 }
 #endif
@@ -580,8 +697,20 @@ private struct LogRows: View {
         // One view to a row, whichever it is: over rows that may be one view or two, the lazy
         // stack makes every row of the log to count them, each time it runs.
         ForEach(log.rows) { row in
-            VStack(alignment: .leading, spacing: 0) { log.drawing.drawn(row) }
+            VStack(alignment: .leading, spacing: 0) { log.drawing.drawn(row) }.placed(row.id, in: log.drawing.made)
         }
+    }
+}
+
+private extension View {
+    /// Keeps where this row is on the screen while it is made.
+    func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows) -> some View {
+        #if os(iOS)
+        onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; made.measured() }
+            .onDisappear { made.frames[id] = nil }
+        #else
+        self
+        #endif
     }
 }
 
