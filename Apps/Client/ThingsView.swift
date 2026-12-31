@@ -63,7 +63,7 @@ struct ThingsView: View {
                 }
             }
             .accessibilityIdentifier(Self.shelf)
-            .alert("That didn't work", isPresented: $refused) {} message: { Text("It couldn't be kept in the memory. Try again in a moment.") }
+            .alert("That didn't work", isPresented: $refused) {} message: { Text("It couldn't be kept in the memory. If trying again doesn't help, ask Topo to do it, who is told why.") }
         }
     }
 

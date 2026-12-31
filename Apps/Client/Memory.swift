@@ -127,6 +127,7 @@ final class Memory {
         var base: String?
         /// The newest save.
         var text: String
+        var at = Date()
         /// Who is waiting to hear, in the order they saved.
         var answers: [(Kept) -> Void]
     }
@@ -443,7 +444,7 @@ final class Memory {
             return answer(.stands(holds))
         }
         if var pending = keeps[path] {
-            pending.text = text
+            (pending.text, pending.at) = (text, Date())
             pending.answers.append(answer)
             keeps[path] = pending
         } else {
@@ -566,6 +567,8 @@ final class Memory {
         // And one still on its way is newer than both.
         for (path, keep) in keeps where texts.keys.contains(where: { $0.components.starts(with: path.components.dropLast()) }) {
             texts[path] = keep.text
+            // Its place on the shelf goes with it.
+            changed[path] = max(changed[path] ?? .distantPast, keep.at)
         }
         let read = Thing.read(texts, unreadable: unreadable, others: others, changed: changed)
         if read != things { things = read }

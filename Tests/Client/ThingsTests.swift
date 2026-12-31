@@ -191,6 +191,8 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(read.source, ["index.html": ""])
         XCTAssertNil(read.changed)
         XCTAssertFalse(read.pinned)
+        let own = try XCTUnwrap(Thing.read(texts(["things/a/index.html": "", "things/a/shelf.json": "[1]"])).first)
+        XCTAssertNotNil(own.source["shelf.json"], "a file of the page's own, drawn from like any other")
     }
 
     /// What a page saves moves it up at once, not when a sync has read it.
@@ -212,10 +214,10 @@ final class ThingsTests: XCTestCase {
         let memory = memory(vault, login: login)
         await memory.sync()
         memory.keep("[1]", over: nil, for: "a") { _ in }
-        async let placed = memory.place("a", pinned: true)
+        let placed = Task { await memory.place("a", pinned: true) }
         await Task.yield()
         login.end()
-        let kept = await placed
+        let kept = await placed.value
         XCTAssertFalse(kept)
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a/shelf.json").path))
     }

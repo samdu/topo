@@ -46,7 +46,7 @@ struct Thing: Identifiable, Equatable, Sendable {
 
     /// What it is drawn from, without what it has saved and its brief: a page is loaded again when
     /// this changes.
-    var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief && !Self.isShelf($0.key) }.merging(others) { $1 } }
+    var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief && !Self.isShelf($0.key, $0.value) }.merging(others) { $1 } }
 
     /// Its brief says something. One without is shown all the same.
     var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }
@@ -69,8 +69,8 @@ struct Thing: Identifiable, Equatable, Sendable {
     }
 
     /// Its place, or a copy of it the sync kept where two devices placed it at once.
-    private static func isShelf(_ name: String) -> Bool {
-        name == shelf || (name.hasPrefix("shelf (Conflicted copy ") && name.hasSuffix(".json"))
+    private static func isShelf(_ name: String, _ text: String?) -> Bool {
+        place(from: text) != nil && (name == shelf || name.hasPrefix("shelf (Conflicted copy ") && name.hasSuffix(".json"))
     }
 
     /// The pinned ones, then the rest, each the last changed first.
@@ -101,7 +101,7 @@ struct Thing: Identifiable, Equatable, Sendable {
         return folders.map { slug, files in
             var thing = make(slug, files)
             thing.others = rest[slug] ?? [:]
-            thing.changed = dates[slug]?.filter { !isShelf($0.key) }.values.max()
+            thing.changed = dates[slug]?.filter { !isShelf($0.key, files[$0.key]) }.values.max()
             if let place = place(from: files[shelf]) { (thing.pinned, thing.archived) = place }
             if let one = [page, about, data].first(where: { thing.others[$0] != nil }), isSlug(slug) {
                 thing.trouble = "its \(one) is not text"
