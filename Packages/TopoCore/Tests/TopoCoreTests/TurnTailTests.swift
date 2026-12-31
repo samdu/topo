@@ -570,6 +570,27 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(read.turns.count == 629)
     }
 
+    @Test func aReadUntilWholeWaitsForTheFeedEverAfter() async throws {
+        try await history()
+        /// The first feed answers at once and every later one after the patience.
+        final class Slowing: ForwardingDatabase, @unchecked Sendable {
+            let base: any RecordDatabase
+            private let lock = NSLock()
+            private var asked = 0
+            init(_ base: any RecordDatabase) { self.base = base }
+            func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] {
+                if lock.withLock({ asked += 1; return asked > 1 }) { try await Task.sleep(for: .milliseconds(1500)) }
+                return try await base.records(ofType: type)
+            }
+        }
+        let log = TurnLog(database: Slowing(db), tail: TurnTail(patience: .seconds(1), limit: 40, untilWhole: true))
+        #expect(try await log.read().turns.count == 629)
+        #expect(try await log.read().turns.count == 629)
+        // A sign-out begins again: the log may be another account's.
+        await log.forget()
+        #expect(try await log.read().turns.count == 40)
+    }
+
     @Test func aFeedThatFailsIsAFailure() async throws {
         struct Down: ForwardingDatabase {
             let base: any RecordDatabase
