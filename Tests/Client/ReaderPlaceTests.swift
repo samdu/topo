@@ -247,4 +247,49 @@ final class ReaderPlaceTests: XCTestCase {
             }
         }
     }
+
+    /// Scratch.
+    func testScratchTurnedAndBack() async throws {
+        var bad = 0
+        for round in 1...100 {
+            for up in [0.0, 800] {
+                let pane = Pane()
+                Trace.lines = []; Trace.start = Date()
+                let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+                window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
+                window.isHidden = false
+                defer { window.isHidden = true }
+                try await pause(600)
+                let scroll = try scrollView(in: window)
+                if up > 0 {
+                    scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+                    for _ in 0..<4 { scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 200), animated: false); try await pause(30) }
+                    scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+                    try await pause(300)
+                }
+                Trace.add("== turn"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
+                try await pause(900)
+                Trace.add("== back"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
+                try await pause(900)
+                let made = pane.made
+                func state() -> String { "isBack \(made.isBack) place \(made.place) below \(Int(made.seen.below)) frames \(made.frames.count) turns \(made.turns.count) settle \(made.settle != nil) phase \(made.phase) offset \(Int(scroll.contentOffset.y)) of \(Int(scroll.contentSize.height)) bounds \(scroll.bounds.size) insets \(scroll.adjustedContentInset) anims \(scroll.layer.animationKeys() ?? [])" }
+                guard !made.isBack else { continue }
+                bad += 1
+                print("[bad] round \(round) up \(up) at 900: \(state())")
+                func shot(_ name: String) throws {
+                    guard let folder = ProcessInfo.processInfo.environment["PLACE_SHOTS"] else { return }
+                    let image = UIGraphicsImageRenderer(size: CGSize(width: 500, height: 800)).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: false) }
+                    try image.pngData()?.write(to: URL(fileURLWithPath: "\(folder)/bad-\(round)-\(Int(up))-\(name).png"))
+                }
+                try shot("a")
+                let trace = Trace.lines
+                try await pause(1500)
+                print("[bad] 1500 later: \(state())"); try shot("b")
+                if bad <= 8 { for line in trace { print("[trace \(round)/\(Int(up))] \(line)") }; print("[trace] ----") }
+            }
+        }
+        print("[bad] \(bad) of 200")
+    }
 }
