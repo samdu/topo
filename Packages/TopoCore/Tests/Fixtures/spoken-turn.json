@@ -11,5 +11,6 @@
   "openMarkWords": "\u0301look",
   "notOpenLine": "[Open: things/a, b\u2028c]\n\nhello",
   "notOpenTab": "[Open: things/a, b\u000bc]\n\nhello",
+  "notOpenControl": "[Open: things/a, b\u0085c]\n\nhello",
   "notOpenBracket": "[Open: things/a, b]c]\n\nhello"
 }

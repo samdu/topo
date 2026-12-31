@@ -21,7 +21,8 @@ public struct OpenThing: Hashable, Sendable, Codable {
     public init?(slug: String, title: String) {
         guard Self.isSlug(slug) else { return nil }
         self.slug = slug
-        let line = title.unicodeScalars.map { one in
+        // One character can be any number of scalars, and the turn is one record.
+        let line = title.unicodeScalars.prefix(240).map { one in
             switch one {
             case "[": "("
             case "]": ")"
