@@ -105,7 +105,7 @@ import TopoTurn
     /// What `isWorking` says long after each line of a recording but the last of each turn of its own,
     /// and the words kept, echoes taken as `NativeBrain.hearOwn` takes them.
     private func replay(_ recording: String) throws -> (working: [Bool], said: [String]) {
-        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/\(recording).jsonl")
+        let file = try #require(Bundle.module.url(forResource: "Fixtures/\(recording)", withExtension: "jsonl"))
         var own = MindOwnTurns(), answering = false, working: [Bool] = []
         for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n") {
             for event in MindStream.events(in: String(line)) {
