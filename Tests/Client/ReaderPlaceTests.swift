@@ -12,6 +12,8 @@ final class ReaderPlaceTests: XCTestCase {
     @MainActor @Observable final class Pane {
         var size = CGSize(width: 500, height: 800)
         var inset: CGFloat = 100
+        var landed: [Turn] = []
+        var writing: Turn?
         @ObservationIgnored let made = TranscriptView.MadeRows()
     }
 
@@ -20,13 +22,18 @@ final class ReaderPlaceTests: XCTestCase {
         let turns: [Turn]
 
         var body: some View {
-            TranscriptView(turns: turns, made: pane.made)
+            TranscriptView(turns: turns + pane.landed, writing: pane.writing, made: pane.made)
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: pane.inset) }
                 .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 60) }
                 .frame(width: pane.size.width, height: pane.size.height)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .ignoresSafeArea()
         }
+    }
+
+    private func reply(_ i: Int, _ text: String) -> Turn {
+        Turn(ref: TurnRef(device: DeviceID("phone"), sequence: Int64(i)), parents: [], role: .assistant, text: text,
+             at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "n\(i)")
     }
 
     private var turns: [Turn] {
@@ -47,8 +54,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// Opens at the end, scrolls `up` from it as a finger does, changes the pane, and says where the
     /// words that were on the line are from it: nothing for a reader who was at the end and is.
-    private func check(up: CGFloat, _ name: String, _ change: (Pane) async throws -> Void) async throws {
-        let pane = Pane()
+    private func check(up: CGFloat, _ name: String, on pane: Pane = Pane(), _ change: (Pane) async throws -> Void) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
@@ -121,6 +127,49 @@ final class ReaderPlaceTests: XCTestCase {
                 pane.inset = 400
                 try await self.pause(500)
                 pane.inset = 100
+            }
+        }
+    }
+
+    /// The line is another place once the pane is another height, so the place is taken again.
+    func testANudgeOfTheDividerAfterTheKeyboardMovesNothing() async throws {
+        for up in places.dropFirst() {
+            let pane = Pane()
+            var before: CGRect?, id: AnyHashable?
+            try await check(up: up, "the keyboard, then a point wider", on: pane) { pane in
+                pane.inset = 400
+                try await self.pause(700)
+                guard case .row(let row, _) = pane.made.place else { return XCTFail("up \(Int(up)): no turn is being read") }
+                (id, before) = (row, pane.made.frames[row])
+                pane.size.width = 501
+                try await self.pause(900)
+                XCTAssertEqual(try XCTUnwrap(pane.made.frames[row]).minY, try XCTUnwrap(before).minY, accuracy: 3, "up \(Int(up))")
+                pane.inset = 100
+            }
+            XCTAssertNotNil(id)
+        }
+    }
+
+    /// A turn that lands is followed by a reader at the end, and by one in the middle of a layout.
+    func testATurnThatLandsIsTheEnd() async throws {
+        try await check(up: 0, "a turn landed") { $0.landed = [self.reply(201, String(repeating: "A new reply. ", count: 80))] }
+        try await check(up: 0, "a turn landed as the pane narrows") { pane in
+            pane.size.width = 400
+            try await self.pause(100)
+            pane.landed = [self.reply(201, String(repeating: "A new reply. ", count: 80))]
+        }
+    }
+
+    /// A reply growing at the end moves nobody who is reading further up.
+    func testAReplyBeingWrittenMovesNobodyFurtherUp() async throws {
+        for up in places.dropFirst() {
+            let pane = Pane()
+            pane.writing = reply(201, "A new")
+            try await check(up: up, "a reply growing", on: pane) { pane in
+                for count in stride(from: 10, through: 200, by: 10) {
+                    pane.writing = self.reply(201, String(repeating: "A new reply. ", count: count))
+                    try await self.pause(30)
+                }
             }
         }
     }

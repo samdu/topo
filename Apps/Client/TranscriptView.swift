@@ -141,7 +141,12 @@ struct TranscriptView: View {
             .onScrollGeometryChange(for: ReaderPlace.Seen.self) { .init($0) } action: { was, now in
                 made.seen = now
                 if now.size != was.size {
-                    if made.place == .end || now.size.width != was.size.width { keep(proxy) }
+                    if made.place == .end || now.size.width != was.size.width {
+                        keep(proxy)
+                    } else {
+                        // Their turn is where it was, and the line is not.
+                        DispatchQueue.main.async { if made.settle == nil { made.look() } }
+                    }
                 } else if [.tracking, .interacting, .decelerating].contains(made.phase) {
                     made.settle = nil
                     made.look()
@@ -421,7 +426,8 @@ enum ReaderPlace: Equatable {
     /// This share of the way down the row is on the line they read at.
     case row(AnyHashable, down: CGFloat)
 
-    /// How far the end can be under the screen's edge, in points, with the reader still at it.
+    /// How far the end can be under the edge of what is seen, which the pane and the keyboard are
+    /// not, in points, with the reader still at it.
     static let near: CGFloat = 40
     /// The line they read at, as a share of the way down the screen.
     static let line: CGFloat = 1 / 3
