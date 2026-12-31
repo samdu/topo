@@ -8,13 +8,16 @@ import TopoCore
 @MainActor enum Trace {
     static var lines: [String] = []
     static var start = Date()
-    static func add(_ s: String) { lines.append("\(Int(Date().timeIntervalSince(start) * 1000)) \(s)"); if lines.count > 400 { lines.removeFirst(100) } }
+    static var next = 0
+    static func add(_ s: String) { lines.append("\(Int(Date().timeIntervalSince(start) * 1000)) \(s)"); if lines.count > 6000 { lines.removeFirst(1000) } }
 }
 
 /// Scratch: what is on the reading line at each frame the screen shows.
 @MainActor final class PlaceLog: NSObject {
     static let shared = PlaceLog()
-    static let off = ProcessInfo.processInfo.environment["PLACE_OFF"] == "1"
+    nonisolated(unsafe) static var off = ProcessInfo.processInfo.environment["PLACE_OFF"] == "1"
+    /// Scratch: nobody is put back while the width is changing.
+    nonisolated(unsafe) static var held = false
     private var link: CADisplayLink?, made: TranscriptView.MadeRows?, last = "", file: FileHandle?
     func start(_ made: TranscriptView.MadeRows) {
         self.made = made
@@ -115,19 +118,23 @@ struct TranscriptView: View {
 
     @MainActor final class MadeRows {
         var turns: Set<TurnRef> = []
+        #if os(iOS)
+        let tag = { Trace.next += 1; return Trace.next }()
+        var widthAt = Date.distantPast
+        #endif
         var pending: CodeBlockCue.Place?
         #if os(iOS)
         /// Where the reader is, which only a scroll changes: a layout moves the rows under them.
-        var place = ReaderPlace.end { didSet { if place != oldValue { Trace.add("place \(place) from \(Thread.callStackSymbols.dropFirst(1).prefix(4).map { $0.split(separator: " ").dropFirst(3).first.map { String($0.suffix(60)) } ?? "" })") } } }
+        var place = ReaderPlace.end { didSet { if place != oldValue { Trace.add("#\(tag) place \(place) from \(Thread.callStackSymbols.dropFirst(1).prefix(4).map { $0.split(separator: " ").dropFirst(3).first.map { String($0.suffix(60)) } ?? "" })") } } }
         /// Where each made row is on what is seen of the transcript, and how much of that there is.
         var frames: [AnyHashable: CGRect] = [:]
-        var seen = ReaderPlace.Seen(size: .zero, below: 0) { didSet { Trace.add("seen \(seen.size) below \(Int(seen.below)) frames \(frames.count) turns \(turns.count)") } }
-        var phase = ScrollPhase.idle { didSet { Trace.add("phase \(phase)") } }
+        var seen = ReaderPlace.Seen(size: .zero, below: 0) { didSet { Trace.add("#\(tag) seen \(seen.size) below \(Int(seen.below)) frames \(frames.count) turns \(turns.count)") } }
+        var phase = ScrollPhase.idle { didSet { Trace.add("#\(tag) phase \(phase)") } }
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
         /// finger's, which it would undo at the next layout.
         let top = TopRow()
         /// Puts the reader back, for as long after a layout at another size as rows are being measured.
-        var settle: (() -> Void)? { didSet { if (settle == nil) != (oldValue == nil) { Trace.add("settle \(settle == nil ? "off" : "on")") } } }
+        var settle: (() -> Void)? { didSet { if (settle == nil) != (oldValue == nil) { Trace.add("#\(tag) settle \(settle == nil ? "off" : "on")") } } }
         var settling: Task<Void, Never>?
         private var asked = false
         /// When the transcript last asked for an animated scroll to its end, which one that stops within a
@@ -137,6 +144,7 @@ struct TranscriptView: View {
         /// After the pass that is measuring them, which one of the calls in it stands for.
         func measured() {
             guard !asked, settle != nil else { return }
+            if PlaceLog.held, Date.now.timeIntervalSince(widthAt) < 1.2 { return }
             asked = true
             DispatchQueue.main.async { self.asked = false; self.settle?() }
         }
@@ -160,6 +168,7 @@ struct TranscriptView: View {
             #if os(iOS)
             .onScrollGeometryChange(for: ReaderPlace.Seen.self) { .init($0) } action: { was, now in
                 made.seen = now
+                if now.size.width != was.size.width { made.widthAt = .now }
                 if now.size != was.size {
                     if made.place == .end || now.size.width != was.size.width {
                         keep(proxy)
@@ -406,7 +415,7 @@ struct TranscriptView: View {
         made.settling = Task { [made] in
             // The last pass can leave them elsewhere and say nothing more, so it is looked at before
             // they are let go, and again after each time they are put back.
-            for wait in [600, 100, 100, 100, 200] {
+            for wait in PlaceLog.held && Date.now.timeIntervalSince(made.widthAt) < 1 ? [80, 100, 100, 100, 100, 200] : [600, 100, 100, 100, 200] {
                 try? await Task.sleep(for: .milliseconds(wait))
                 if Task.isCancelled || made.settle == nil { return }
                 if made.isBack { break }
@@ -418,7 +427,7 @@ struct TranscriptView: View {
 
     /// A finger on the transcript has the say.
     private func put(_ proxy: ScrollViewProxy) {
-        Trace.add("put \(made.place) phase \(made.phase) frame \(made.place.id.flatMap { made.frames[$0] }.map { "\($0)" } ?? "none")")
+        Trace.add("#\(made.tag) put \(made.place) phase \(made.phase) frame \(made.place.id.flatMap { made.frames[$0] }.map { "\($0)" } ?? "none")")
         guard made.phase != .tracking, made.phase != .interacting else { return }
         switch made.place {
         case .end:
@@ -438,7 +447,7 @@ struct TranscriptView: View {
                 return
             }
             guard let anchor = ReaderPlace.anchor(down: down, frame: frame, seen: made.seen.size.height) else { return }
-            Trace.add("scrollTo anchor \(anchor)")
+            Trace.add("#\(made.tag) scrollTo anchor \(anchor)")
             proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: anchor))
         }
     }
@@ -465,7 +474,7 @@ struct TranscriptView: View {
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
         #if os(iOS)
-        Trace.add("scroll to end animated \(animated)")
+        Trace.add("#\(made.tag) scroll to end animated \(animated)")
         #endif
         #if os(iOS)
         if made.top.id != nil { made.top.id = nil }
@@ -827,8 +836,8 @@ private extension View {
     func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows) -> some View {
         #if os(iOS)
         onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; made.measured() }
-            .onDisappear { made.frames[id] = nil; Trace.add("gone \((id.base as? TurnRef)?.sequence ?? -1)") }
-            .onAppear { Trace.add("came \((id.base as? TurnRef)?.sequence ?? -1)") }
+            .onDisappear { made.frames[id] = nil; Trace.add("#\(made.tag) gone \((id.base as? TurnRef)?.sequence ?? -1)") }
+            .onAppear { Trace.add("#\(made.tag) came \((id.base as? TurnRef)?.sequence ?? -1)") }
         #else
         self
         #endif
