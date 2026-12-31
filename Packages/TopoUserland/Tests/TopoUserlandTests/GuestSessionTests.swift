@@ -338,6 +338,215 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(turn.events, expected, "the turn's events are not its own lines alone")
         XCTAssertEqual(turn.events.filter { if case .started = $0 { true } else { false } }.count, 1)
         XCTAssertTrue(lines.all.contains { $0.hasPrefix("a turn of Claude Code's own ended before") })
+        // What it said of the notice is kept as its own, once, and the person's reply is not.
+        let unasked = await session.takeOwnWords()
+        XCTAssertEqual(unasked, [.init(id: "msg_011CgHaREmPfDpvmfasCPrww", text: "Background task completed successfully.",
+                                       session: "1713f60b-c4fb-4ae3-a471-85232fd37b3f")])
+        let again = await session.takeOwnWords()
+        XCTAssertEqual(again, [])
+    }
+
+    /// An input Claude Code takes up in the middle of a turn of its own, as 2.1.358 wrote it: echoed
+    /// after a tool's result with no init, and answered in the rest of that turn. What was said
+    /// before the echo is unasked, whether the input was sent before those words or after them,
+    /// and the reply is what followed.
+    func testAnInputTakenUpInATurnOfItsOwnPartsTheUnaskedWordsFromTheReply() async throws {
+        let recorded = try Recording.lines("echo-in-own-turn")
+        for before in [0, 2] {
+            let (session, process) = try await resident()
+            process.echoes = false
+            recorded[..<before].forEach(process.emit)
+            let (turn, done) = collect(try await session.send("What is 17+25? Answer with the number only.",
+                                                              id: "22222222-2222-4222-8222-222222222222"))
+            await eventually("written") { process.turns.count == 1 }
+            recorded[before...].forEach(process.emit)
+            await done.value
+            let words = turn.events.compactMap { if case .text(let text, _) = $0 { return text } else { return nil } }
+            XCTAssertEqual(words, ["42\n\nALL FINISHED."], "sent after \(before) lines")
+            let own = await session.takeOwnWords()
+            XCTAssertEqual(own.map(\.text), ["The background command has finished."], "sent after \(before) lines")
+        }
+    }
+
+    /// With no turn of the person's at all, the same words are kept. An error's are not, nor those
+    /// of a turn that ends by saying there is nothing to report, and a sign-out takes what is left.
+    func testWhatItSaysUnaskedIsKeptUntilASignOut() async throws {
+        let (session, process) = try await resident()
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.text("API Error"))
+        process.emit(Lines.result("API Error", session: "S1", error: true))
+        process.emit(Lines.`init`("S1"))
+        process.emit(#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Let me check."}]}}"#)
+        process.emit(#"{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Nothing to report."}]}}"#)
+        process.emit(Lines.result("Nothing to report.", session: "S1"))
+        answer(process, "Your tracker is ready.")
+        var kept: [String] = []
+        await eventually("kept") {
+            kept += await session.takeOwnWords().map(\.text)
+            return !kept.isEmpty
+        }
+        XCTAssertEqual(kept, ["Your tracker is ready."])
+        answer(process, "Said to the last login.")
+        try await Task.sleep(for: .milliseconds(50))
+        _ = await session.forgetSession()
+        let left = await session.takeOwnWords()
+        XCTAssertEqual(left, [])
+    }
+
+    private func tasks(_ types: String...) -> String { tasks(types) }
+
+    private func tasks(_ types: [String]) -> String {
+        let tasks = types.enumerated().map { #"{"task_id":"t\#($0.offset)","task_type":"\#($0.element)"}"# }
+        return #"{"type":"system","subtype":"background_tasks_changed","tasks":[\#(tasks.joined(separator: ","))]}"#
+    }
+
+    /// A turn that leaves `types` running in the background.
+    private func leaveRunning(_ types: String..., in session: GuestSession, _ process: ScriptedProcess) async throws {
+        let (_, done) = collect(try await session.send("make me a tracker"))
+        await eventually("written") { process.turns.count == 1 }
+        process.emit(Lines.`init`("S1"))
+        process.emit(tasks(types))
+        process.emit(Lines.result("under way", session: "S1"))
+        await done.value
+    }
+
+    private func replacedOnceTheGraceIsOver() async {
+        await eventually("replaced") {
+            await self.clock.advance(by: GuestSession.reportGrace)
+            return self.launcher.processes.count == 2
+        }
+    }
+
+    /// Two notices that waited together, as 2.1.358 answered them, cut to the lines a session reads: an agent and a command end while
+    /// the person is answered, the first notice's turn says nothing, and the next tells of both. The
+    /// change waits for the words.
+    func testAChangeOfModelWaitsThroughAReportThatSaysNothing() async throws {
+        let recorded = try Recording.lines("two-notices")
+        let results = recorded.indices.filter { recorded[$0].contains(#""type":"result""#) }
+        XCTAssertEqual(results.count, 4)
+        let (session, process) = try await resident()
+        process.echoes = false
+        let ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+        let (_, started) = collect(try await session.send("start both", id: ids[0]))
+        recorded[...results[0]].forEach(process.emit)
+        await started.value
+        let (_, answered) = collect(try await session.send("and octopuses?", id: ids[1]))
+        await session.use(model: "claude-opus-5")
+        recorded[(results[0] + 1)...results[2]].forEach(process.emit)
+        await answered.value
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(launcher.processes.count, 1, "it was ended between the two")
+        recorded[(results[2] + 1)...].forEach(process.emit)
+        var own: [String] = []
+        await eventually("said") {
+            own += await session.takeOwnWords().map(\.text)
+            return !own.isEmpty
+        }
+        XCTAssertEqual(own.count, 1)
+        XCTAssertTrue(own[0].contains("PEAR"), own[0])
+        await replacedOnceTheGraceIsOver()
+    }
+
+    /// While Claude Code is in a turn of its own no wait runs out, however long it takes, one that
+    /// tells of a command included.
+    func testAChangeOfModelWaitsForATurnOfItsOwnToEnd() async throws {
+        for type in ["local_agent", "local_bash"] {
+            let before = launcher.processes.count
+            let (session, process) = try await resident()
+            try await leaveRunning(type, in: session, process)
+            process.emit(tasks())
+            process.emit(Lines.`init`("S1"))
+            try await Task.sleep(for: .milliseconds(100))
+            await session.use(model: "claude-opus-5")
+            for _ in 0..<5 {
+                await clock.advance(by: GuestSession.reportGrace)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(launcher.processes.count, before + 1, "ended in the middle of what it said of a \(type)")
+            process.emit(Lines.text("It is done."))
+            process.emit(Lines.result("It is done.", session: "S1"))
+            await eventually("replaced") {
+                await self.clock.advance(by: GuestSession.reportGrace)
+                return self.launcher.processes.count == before + 2
+            }
+            let own = await session.takeOwnWords()
+            XCTAssertEqual(own.map(\.text), ["It is done."])
+        }
+    }
+
+    /// A message sent while an agent works is answered by the process the agent is in, on the model
+    /// it was on, and does not wait for the change.
+    func testAMessageSentWhileAnAgentWorksGoesToItsProcess() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_workflow", in: session, process)
+        await session.use(model: "claude-opus-5")
+        let sent = Task { try await session.send("and the time?") }
+        await eventually("sent") { process.turns.count == 2 }
+        XCTAssertEqual(launcher.processes.count, 1, "the agent was ended with its process")
+        guard process.turns.count == 2 else { return sent.cancel() }
+        let (_, done) = collect(try await sent.value)
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.result("noon", session: "S1"))
+        await done.value
+    }
+
+    /// A change of model with an agent at work waits for it and for what is said of it, which
+    /// Claude Code begins to say just after the agent is gone from its list.
+    func testAChangeOfModelWaitsForAnAgentAndItsReport() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_agent", in: session, process)
+        await session.use(model: "claude-opus-5")
+        try await session.ready()
+        XCTAssertEqual(launcher.processes.count, 1, "the agent was ended with its process")
+        process.emit(tasks())
+        await eventually("the report awaited") { await self.clock.pending > 0 }
+        XCTAssertEqual(launcher.processes.count, 1, "it was ended before it could report")
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.text("Your tracker is ready."))
+        process.emit(Lines.result("Your tracker is ready.", session: "S1"))
+        await replacedOnceTheGraceIsOver()
+        let own = await session.takeOwnWords()
+        XCTAssertEqual(own.map(\.text), ["Your tracker is ready."])
+    }
+
+    /// Two agents, the second gone while the first is reported on: the change waits for both reports.
+    func testAChangeOfModelWaitsForTheReportOfEveryAgent() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_agent", "local_agent", in: session, process)
+        await session.use(model: "claude-opus-5")
+        process.emit(tasks("local_agent"))
+        process.emit(Lines.`init`("S1"))
+        process.emit(tasks())
+        process.emit(Lines.text("The first is ready."))
+        process.emit(Lines.result("The first is ready.", session: "S1"))
+        await eventually("the second report awaited") { await self.clock.pending > 0 }
+        XCTAssertEqual(launcher.processes.count, 1, "it was ended before it could report on the second")
+        process.emit(Lines.`init`("S1"))
+        process.emit(Lines.text("The second is ready."))
+        process.emit(Lines.result("The second is ready.", session: "S1"))
+        await replacedOnceTheGraceIsOver()
+        let own = await session.takeOwnWords()
+        XCTAssertEqual(own.map(\.text), ["The first is ready.", "The second is ready."])
+    }
+
+    /// An agent that ended in the middle of the person's turn has no report of its own: the change
+    /// is made once the grace is over.
+    func testAChangeOfModelDoesNotWaitForAReportThatNeverComes() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_agent", in: session, process)
+        await session.use(model: "claude-opus-5")
+        process.emit(tasks())
+        await eventually("the report awaited") { await self.clock.pending > 0 }
+        await clock.advance(by: GuestSession.reportGrace)
+        await eventually("replaced") { self.launcher.processes.count == 2 }
+    }
+
+    /// A command can run for ever, a server say: a change of model does not wait for one.
+    func testAChangeOfModelDoesNotWaitForACommand() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_bash", in: session, process)
+        await session.use(model: "claude-opus-5")
+        await eventually("replaced") { self.launcher.processes.count == 2 }
     }
 
     /// The same order in miniature, and a result before any echo: the turn is not ended by it, and

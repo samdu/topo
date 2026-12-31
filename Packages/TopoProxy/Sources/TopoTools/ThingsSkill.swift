@@ -1,6 +1,6 @@
 /// The skill that says how to make a Thing (`docs/things.md`).
 public enum ThingsSkill {
-    public static let phone = text(memory: "/home/topo/memory", now: "; `topo thing show NAME` reads it now", finish: "When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. Run it after a change too; an open page is loaded again when its files change.")
+    public static let phone = text(memory: "/home/topo/memory", now: "; `topo thing show NAME` reads it now", finish: "When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. For a change to one they already have, `topo thing list` says whether anything is wrong with it, and an open page is loaded again when its files change, so nothing need be put in front of them.")
 
     /// `memory` is the whole path this hub links the memory at.
     public static func hub(memory: String) -> String {
@@ -18,6 +18,12 @@ public enum ThingsSkill {
     # things
 
     A Thing is the folder `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.\(first)
+
+    **Who does the work.** When you are the one talking with the person, you do not make or change a Thing yourself. Hand it to an agent, with your Agent tool and in the background, tell the person in a few words that it is under way, and stay free to answer them. How is yours to choose: a fork of yourself when what they want is in the conversation already, a new agent when a clean start is better, and the model and effort the work needs. Each Thing has one agent at a time. While one is at work on it, send that one anything more they ask for, with SendMessage, and never start a second. To pick the Thing up again later, go on with its last agent or start a new one, whichever suits, unless the person says. Tell the agent what they asked for in their words, the folder, that it is this Thing's agent, and to use this skill. What it reports is for you: check it, and tell the person what they need in your own words. Reading a Thing to answer a question, and changing a value in `data.json` they ask you to, you do yourself.
+
+    If you were handed a Thing to work on, you are its agent: do the work here yourself, start no other agent for it, and report back briefly.
+
+    **`AGENTS.md`** is the Thing's brief, and every Thing has one. Read it before anything else. It says what the Thing is for, what the person asked for and decided, the shape of `data.json`, and what the next agent would otherwise get wrong, in a page or less. Bring it up to date before you finish, saying what is true now and not what changed, and write one for a Thing that has none. No key or password goes in it.
 
     `thing.json` says what it is called and its mark, an SF Symbol's name:
 

@@ -55,6 +55,9 @@ struct TranscriptView: View {
     /// How many times the way back to the newest turn has been pressed (`JumpToLatest`): each
     /// press scrolls to whatever is drawn last, as a turn landing does.
     var jumps = 0
+    /// Whether a control that sends a turn again stands over the pane, in the inset the turns
+    /// scroll behind: one that comes while the reader is at the end takes the end up with it.
+    var lineStands = false
 
     /// The row's turn whose work is drawn between the row and its answer: none once a turn of the
     /// log carries its nonce, whose own work row is drawn under it instead, so a turn's work is
@@ -79,53 +82,25 @@ struct TranscriptView: View {
     final class MadeRows {
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
+        /// Whether the reader is at the end (`ReaderAtEnd`).
+        var atEnd = true
     }
 
     var body: some View {
         let drawing = self.drawing(laid)
         return ScrollViewReader { proxy in
-            ScrollView {
-                // The draft's row is outside the lazy stack, so it is always made: over a
-                // transcript taller than the screen, a row inside a lazy stack scrolled to it
-                // loads, grows the stack, is scrolled out, unloads and shrinks it again inside
-                // one layout pass, which never ends and freezes the app.
-                VStack(alignment: .leading, spacing: look.transcript.spacing) {
-                    LazyVStack(alignment: .leading, spacing: look.transcript.spacing) {
-                        if let notice {
-                            Text(notice)
-                                .font(look.transcript.noticeFont)
-                                .foregroundStyle(look.transcript.caption)
-                                .mascotObstacle()
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        LogRows(log: layouts.log(logKey(drawing.laid), drawing))
-                        ForEach(writing.map { [Row(kind: .turn($0), id: AnyHashable($0.ref))] } ?? []) { row in
-                            VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }
-                        }
-                    }
-                    ForEach(queued.before) { queued($0, drawing) }
-                    if let draft, draft.drawer == .row {
-                        DraftRow(draft: draft).id(Self.draftID)
-                    }
-                    if let rowWork { drawing.workRow(rowWork) }
-                    if let answer { TurnRow(turn: answer, replay: replay, actions: actions, between: drawing.between(answer)).id(answer.ref) }
-                    ForEach(queued.after) { queued($0, drawing) }
-                }
-                .padding(.horizontal, look.transcript.horizontalPadding)
-                .padding(.vertical, look.transcript.spacing)
-                .frame(maxWidth: look.transcript.maximumLineWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
-                #if os(iOS)
-                .background(alignment: .top) { lowering }
-                #endif
-            }
+            scrolled(drawing)
             #if os(iOS)
-            // A drag down the transcript takes the keyboard down with the finger.
-            .scrollDismissesKeyboard(.interactively)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .onScrollGeometryChange(for: ReaderAtEnd.self) { ReaderAtEnd($0) } action: { was, now in
+                made.atEnd = now.holds(after: was, held: made.atEnd)
+            }
+            // The control takes its room from the inset, which moves no turn, so the last would be
+            // behind it. After the pass that lays it out; a reader further up is left there.
+            .onChange(of: lineStands) { _, stands in
+                guard stands, made.atEnd else { return }
+                DispatchQueue.main.async { scroll(proxy, animated: false) }
+            }
             #endif
-            // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
-            .mascotVisible()
             .onAppear { scroll(proxy, animated: false) }
             .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
@@ -169,6 +144,53 @@ struct TranscriptView: View {
             // heights the lazy stack guesses for rows it has not made, and can stop short.
             .id(newest == nil)
         }
+    }
+
+    /// The turns in their scroll view, before anything moves it. Apart from `body`, whose one
+    /// expression is otherwise too long for the compiler to check.
+    private func scrolled(_ drawing: RowDrawing) -> some View {
+        ScrollView {
+            // The draft's row is outside the lazy stack, so it is always made: over a
+            // transcript taller than the screen, a row inside a lazy stack scrolled to it
+            // loads, grows the stack, is scrolled out, unloads and shrinks it again inside
+            // one layout pass, which never ends and freezes the app.
+            VStack(alignment: .leading, spacing: look.transcript.spacing) {
+                LazyVStack(alignment: .leading, spacing: look.transcript.spacing) {
+                    if let notice {
+                        Text(notice)
+                            .font(look.transcript.noticeFont)
+                            .foregroundStyle(look.transcript.caption)
+                            .mascotObstacle()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    LogRows(log: layouts.log(logKey(drawing.laid), drawing))
+                    ForEach(writing.map { [Row(kind: .turn($0), id: AnyHashable($0.ref))] } ?? []) { row in
+                        VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }
+                    }
+                }
+                ForEach(queued.before) { queued($0, drawing) }
+                if let draft, draft.drawer == .row {
+                    DraftRow(draft: draft).id(Self.draftID)
+                }
+                if let rowWork { drawing.workRow(rowWork) }
+                if let answer { TurnRow(turn: answer, replay: replay, actions: actions, between: drawing.between(answer)).id(answer.ref) }
+                ForEach(queued.after) { queued($0, drawing) }
+            }
+            .padding(.horizontal, look.transcript.horizontalPadding)
+            .padding(.vertical, look.transcript.spacing)
+            .frame(maxWidth: look.transcript.maximumLineWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+            #if os(iOS)
+            .background(alignment: .top) { lowering }
+            #endif
+        }
+        #if os(iOS)
+        // A drag down the transcript takes the keyboard down with the finger.
+        .scrollDismissesKeyboard(.interactively)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        #endif
+        // Where Topo may stand, on a screen that draws him: the frame the turns scroll in.
+        .mascotVisible()
     }
 
     /// The newest turn drawn in the lazy stack.
@@ -267,6 +289,30 @@ struct TranscriptView: View {
         }
     }
 }
+
+/// Whether the reader is at the transcript's end, from one look at the scroll to the next. Only a
+/// scroll takes them from it: room taken under the turns, by the keyboard or a control over the
+/// pane, puts the end further down with nobody having moved, and it is brought back to them.
+struct ReaderAtEnd: Equatable {
+    /// How much of the content is below what is seen.
+    var below: CGFloat
+    var offset: CGFloat
+
+    /// How far the end can be under the screen's edge, in points, with the reader still at it.
+    static let near: CGFloat = 40
+
+    func holds(after was: ReaderAtEnd, held: Bool) -> Bool {
+        below < Self.near || (held && offset == was.offset)
+    }
+}
+
+#if os(iOS)
+extension ReaderAtEnd {
+    init(_ geometry: ScrollGeometry) {
+        self.init(below: geometry.contentSize.height - geometry.visibleRect.maxY, offset: geometry.contentOffset.y)
+    }
+}
+#endif
 
 /// Whether the way back to the newest turn is offered: while more of the transcript than
 /// `screens` of its own visible height is below the bottom of what is seen. A pure function of

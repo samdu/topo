@@ -8,6 +8,8 @@ public struct Thing: Identifiable, Equatable, Sendable {
     public static let page = "index.html"
     public static let about = "thing.json"
     public static let data = "data.json"
+    /// What it is for and what was decided about it, which whoever works on it reads first.
+    public static let brief = "AGENTS.md"
     /// The most a page may keep in its `data.json`: a file of the memory is one field of one record.
     public static let dataBytes = 256 * 1024
 
@@ -34,11 +36,15 @@ public struct Thing: Identifiable, Equatable, Sendable {
     public var line: String {
         let what = trouble.map { "cannot be shown: \($0)" } ?? address?.absoluteString
             ?? (reaches.isEmpty ? "a page of its own" : "a page of its own, connected to " + reaches.map(\.address.text).joined(separator: ", "))
-        return "\(slug)\t\(title)\t\(what)"
+        return "\(slug)\t\(title)\t\(what)\(isBriefed ? "" : "; it has no \(Self.brief)")"
     }
 
-    /// What it is drawn from, without what it has saved: a page is loaded again when this changes.
-    public var source: [String: String] { files.filter { $0.key != Self.data } }
+    /// What it is drawn from, without what it has saved and its brief: a page is loaded again when
+    /// this changes.
+    public var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief } }
+
+    /// Its brief says something. One without is shown all the same.
+    public var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }
 
     /// A slug is the page's host, so it is lowercase letters, digits and inner hyphens.
     public static func isSlug(_ name: String) -> Bool {
