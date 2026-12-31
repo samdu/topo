@@ -68,7 +68,8 @@ public enum ConflictCopy {
 /// A file already in the destination is the person's and is kept: an identical one is nothing to
 /// do, and a different one keeps its name while the file being carried lands beside it under a
 /// conflict copy's name. Nothing in the destination is overwritten, except the baseline, which
-/// describes the files being carried and not the ones that were there.
+/// describes the files being carried and not the ones that were there, and an older transcript of a
+/// Thing's agent, which the newer one takes the place of.
 ///
 /// Running again after one that stopped partway writes over what it wrote, file by file, and that
 /// holds for a conflict copy too: a copy of this very file already standing there with these very
@@ -83,7 +84,8 @@ public enum VaultTransfer {
         /// Files that landed under a conflict copy's name, because the destination already held
         /// a different file at theirs: the source's path and the name it took.
         public var conflicted: [String: String] = [:]
-        /// Files the destination already held, byte for byte. Nothing was written for these.
+        /// Files the destination already held, byte for byte, or for an agent's transcript as new or
+        /// newer. Nothing was written for these.
         public var identical: [String] = []
         /// Names in the source this did not carry: a link, a folder that is not on the way to a
         /// file, anything hidden that is not the baseline, a path a vault cannot hold.

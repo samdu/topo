@@ -1,3 +1,4 @@
+import TopoAuth
 import TopoCore
 import TopoCoreTesting
 import TopoTools
@@ -112,6 +113,120 @@ final class ThingAgentsTests: XCTestCase {
             XCTAssertEqual(hide("x \(text) y"), "x [redacted] y")
         }
         XCTAssertEqual(hide("a short list"), "a short list")
+    }
+
+    /// Encoded with something before or after it, and broken into lines. Mutants: only the whole of what is
+    /// encoded alone looked for; a line's end left in the way.
+    func testAKeyInsideBase64IsHidden() {
+        for key in ["Zq8vN3kLw0PxT5rYb2HsJd7M", "Zq8vN3kLw0PxT5rYb2HsJd7Mc", "Zq8vN3kLw0PxT5rYb2HsJd7Mcf"] {
+            let hide = ThingAgents.hiding([key])
+            for (before, after) in [("", ""), ("", "\n"), ("", ":"), ("u:", ""), ("me@x:", "\n"), ("abc", "defg")] {
+                let coded = Data((before + key + after).utf8).base64EncodedString()
+                XCTAssertEqual(hide("Basic \(coded) ok"), "Basic [redacted] ok", before + after)
+                XCTAssertEqual(hide(coded.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")), "[redacted]")
+            }
+        }
+        let long = String(repeating: "Zq8vN3kLw0PxT5rYb2HsJd7M", count: 12)
+        let coded = Data(long.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithLineFeed])
+        for text in [coded, coded.replacingOccurrences(of: "\n", with: "\\n")] { XCTAssertEqual(ThingAgents.hiding([long])("it is\n\(text)\nok"), "it is\n[redacted]\nok") }
+        XCTAssertEqual(ThingAgents.hiding([long])("a list of hats, é"), "a list of hats, é")
+    }
+
+    /// A file of several lines is hidden where a part of it is shown.
+    func testALineOfAnAnsweredFileIsHidden() {
+        let hide = ThingAgents.hiding(["user: me\npassword: correct-horse-battery\n"])
+        XCTAssertEqual(hide("  2\tpassword: correct-horse-battery"), "  2\t[redacted]")
+        XCTAssertEqual(hide("user: me"), "user: me")
+        let odd = ThingAgents.hiding(["a note\n#9$!&*@^%(!)_+=?{x}2\n5005 0550 1234 0000\n--------------------\n"])
+        XCTAssertEqual(odd("5005 0550 1234 0000"), "[redacted]")
+        XCTAssertEqual(odd("#9$!&*@^%(!)_+=?{x}2"), "[redacted]")
+        XCTAssertEqual(odd("--------------------"), "--------------------")
+    }
+
+    /// `$(topo secret get …)` drops the line's end. Mutant: looked for only as it was answered.
+    func testAnAnswerIsHiddenWithoutItsLinesEnd() {
+        for answer in ["hunter2-hunter\n", "hunter2-hunter \r\n"] { XCTAssertEqual(ThingAgents.hiding([answer])("curl -u me:hunter2-hunter x"), "curl -u me:[redacted] x") }
+    }
+
+    /// With the values that hide what is in one gone, the next login keeps none of the last one's. Mutant:
+    /// the copy in the older session left.
+    func testASignOutTakesTheThingsAgentsAway() async throws {
+        let mirror = mirror()
+        for name in ["S1", "S2"] { try write("a1", in: name, for: "things/packing: a list", #"{"said":"hunter2-hunter2"}"#, at: then) }
+        try write("w", for: "look up the weather", "one", at: then)
+        try agents.forget()
+        XCTAssertEqual(agents.working(), [])
+        await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
+        let kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(kept, [])
+        for name in ["S1", "S2"] { XCTAssertFalse(FileManager.default.fileExists(atPath: session(name).appending(path: "agent-a1.jsonl").path(percentEncoded: false))) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: session("S1").appending(path: "agent-w.jsonl").path(percentEncoded: false)))
+    }
+
+    /// What `topo secret` answered is hidden wherever a command took it. Mutant: the runner not telling.
+    func testAnAnsweredValueIsRememberedAndHidden() async throws {
+        struct Op: OnePasswordRunning {
+            func run(_ arguments: [String], token: String) async throws -> OnePasswordExit {
+                arguments.first == "read" ? OnePasswordExit(status: arguments.last == "op://V/none" ? 1 : 0, output: "hunter2-hunter2", errors: "")
+                    : OnePasswordExit(status: 0, output: "[]", errors: "")
+            }
+        }
+        let item = KeychainItem(service: "zone.hexagon.topo.tests.answered", account: UUID().uuidString)
+        addTeardownBlock { try? item.delete() }
+        let answered = AnsweredSecrets(item: item)
+        let op = RememberingOnePassword(inner: Op(), remember: { answered.remember($0) })
+        _ = try await op.run(["vault", "list"], token: "t")
+        _ = try await op.run(["read", "op://V/none"], token: "t")
+        XCTAssertEqual(try answered.held(), [])
+        _ = try await op.run(["read", "op://V/A/F"], token: "t")
+        answered.remember("another-value")
+        XCTAssertEqual(try AnsweredSecrets(item: item).held(), ["hunter2-hunter2", "another-value"], "not there for the app opened again")
+        let line = #"{"type":"attachment","attachment":{"type":"edited_text_file","snippet":"line 7 hunter2-hunter2"}}"#
+        let kept = ThingAgent.withoutSecrets(Data(line.utf8), hide: ThingAgents.hiding(try answered.held()))
+        XCTAssertFalse(String(decoding: kept, as: UTF8.self).contains("hunter2"))
+        try answered.forget()
+        XCTAssertEqual(try AnsweredSecrets(item: item).held(), [])
+    }
+
+    /// Mutant: the agents left out of what a sign-out clears.
+    func testWhatASignOutClearsHasTheAgentsInIt() throws {
+        try write("a1", for: "things/packing: a list", "{}", at: then)
+        try Connections.clearGiven(home: agents.home)
+        XCTAssertEqual(agents.working(), [])
+    }
+
+    /// A sign-out while the keys are being read. Mutant: what was read before it kept with the keys gone.
+    func testNothingIsKeptThatASignOutTookMeanwhile() async throws {
+        let mirror = mirror(), home = agents.home
+        try write("a1", for: "things/packing: a list", #"{"said":"hunter2-hunter2"}"#, at: then)
+        let leaving = ThingAgents(home: home, secrets: { try? ThingAgents(home: home, secrets: { nil }).forget(); return [] })
+        await leaving.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
+        let kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(kept, [])
+    }
+
+    func testTheOldestAnswersAreLetGoPastTheMost() throws {
+        let item = KeychainItem(service: "zone.hexagon.topo.tests.answered", account: UUID().uuidString)
+        addTeardownBlock { try? item.delete() }
+        let answered = AnsweredSecrets(item: item)
+        for name in ["a", "b", "c"] { answered.remember(String(repeating: name, count: AnsweredSecrets.most * 2 / 5)) }
+        XCTAssertEqual(try AnsweredSecrets(item: item).held().map { $0.prefix(1) }, ["b", "c"])
+    }
+
+    /// The guest's own copy in another session, with words the kept one has not. Mutant: the kept one put
+    /// back over them.
+    func testWhatWasSaidSinceItWasKeptIsPutBack() async throws {
+        let mirror = mirror()
+        try write("a1", for: "things/packing: a list", #"{"said":"one"}"#, at: then)
+        await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(5))
+        let kept = try await mirror.agents(of: "packing")
+        let agent = try XCTUnwrap(kept.first)
+        try write("a1", for: "things/packing: a list", #"{"said":"one two"}"#, at: then.addingTimeInterval(30))
+        try FileManager.default.createDirectory(at: session("S2"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: session("S2").deletingLastPathComponent().appendingPathExtension("jsonl"))
+        try agents.putBack(agent, transcript: Data(#"{"said":"one"}"#.utf8), in: "S2")
+        XCTAssertEqual(try String(contentsOf: session("S2").appending(path: "agent-a1.jsonl"), encoding: .utf8), #"{"said":"one two"}"#)
+        XCTAssertEqual(agents.working().first?.agent.changed, then.addingTimeInterval(30))
     }
 
     /// Put back beside the conversation that asks, by the names Claude Code gave them, and never
