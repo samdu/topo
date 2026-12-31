@@ -102,9 +102,9 @@ import TopoTurn
         #expect(MindStream.events(in: line) == [.background(agents: ["a", "w"], owners: ["o"])])
     }
 
-    /// What `isWorking` says long after each line of a recording but the last of each turn of its own,
+    /// What `isWorking` says `after` each line of a recording but the last of each turn of its own,
     /// and the words kept, echoes taken as `NativeBrain.hearOwn` takes them.
-    private func replay(_ recording: String) throws -> (working: [Bool], said: [String]) {
+    private func replay(_ recording: String, after: Duration = .seconds(3600)) throws -> (working: [Bool], said: [String]) {
         let file = try #require(Bundle.module.url(forResource: "Fixtures/\(recording)", withExtension: "jsonl"))
         var own = MindOwnTurns(), answering = false, working: [Bool] = []
         for line in try String(contentsOf: file, encoding: .utf8).split(separator: "\n") {
@@ -118,7 +118,7 @@ import TopoTurn
                 own.hear(event, answering: answering, at: start)
                 if case .result = event { answering = false }
             }
-            working.append(own.isWorking(at: start + .seconds(3600)))
+            working.append(own.isWorking(at: start + after))
         }
         return (working, own.take().map(\.text))
     }
@@ -135,12 +135,15 @@ import TopoTurn
         #expect(said.count == 2 && said.last?.hasPrefix("The joke") == true)
     }
 
-    /// One that has reported and left a server running is not (2.1.358): an update would wait for ever.
+    /// One that has reported and left a command running is waited for a while, since it may have said
+    /// only that it is not done, and not for ever, since it may be a server (2.1.358).
     @Test func anAgentThatLeftAServerRunningIsNotAtWork() throws {
         let (working, said) = try replay("agent-leaves-a-server")
         #expect(working[2...6].allSatisfy { $0 }, "\(working)")
         #expect(working[7] == false && working.last == false, "\(working)")
         #expect(said.count == 1)
+        let soon = try replay("agent-leaves-a-server", after: MindOwnTurns.ownerGrace - .seconds(1)).working
+        #expect(soon[2...15].allSatisfy { $0 } && soon.last == false, "\(soon)")
     }
 
     /// Its words are given once, so a save the disk refused is made again when it can be.

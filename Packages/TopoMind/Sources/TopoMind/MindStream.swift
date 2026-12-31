@@ -46,8 +46,7 @@ enum MindEvent: Sendable, Equatable {
     /// their task's id, and those that started something else in the list (`parent_task_id`), which an
     /// agent waiting on a command of its own is known by, since it is off the list itself meanwhile.
     case background(agents: Set<String>, owners: Set<String> = [])
-    /// `system`/`task_notification` of a task that is done for good: one that has handed its report
-    /// over, or did not end well. An agent that only waits is `completed` too, with no `handback`.
+    /// `system`/`task_notification` of a task that has handed a report over, or did not end well. An agent that only waits is `completed` too, with no `handback`.
     case taskOver(String)
     /// Anything else, named by its type.
     case other(String)
