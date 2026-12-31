@@ -160,6 +160,8 @@ public actor NativeBrain: Brain {
     private let configuration: Configuration
     private let file: URL
     private var ledger = MindLedger()
+    /// Whether the last save of the ledger failed, so that the one on disk is behind.
+    private var ledgerBehind = false
     private var loaded = false
     private var unread: String?
     private var resident: Resident?
@@ -343,7 +345,8 @@ public actor NativeBrain: Brain {
     }
 
     /// Asked at every pass (`TurnRunner.answerPending`), which is what has the process's lines
-    /// between turns read. With a turn under way they are that turn's to read.
+    /// between turns read. With a turn under way they are that turn's to read. A save of its words
+    /// that failed is tried again here.
     public func unasked() async -> UnaskedWords? {
         guard readLedger() else { return nil }
         let epoch = self.epoch
@@ -353,6 +356,7 @@ public actor NativeBrain: Brain {
             release()
         }
         guard self.epoch == epoch, let said = ledger.unasked?.first else { return nil }
+        if ledgerBehind { try? save() }
         await configuration.pictures?.take(said.text, nonce: said.nonce)
         guard self.epoch == epoch else { return nil }
         return UnaskedWords(nonce: said.nonce, text: said.text)
@@ -495,6 +499,7 @@ public actor NativeBrain: Brain {
         let gone = resident
         resident = nil
         ledger = MindLedger()
+        ledgerBehind = false
         loaded = true
         unread = nil
         lastFailure = nil
@@ -989,7 +994,11 @@ public actor NativeBrain: Brain {
         }
     }
 
-    private func save() throws { try ledger.save(file) }
+    private func save() throws {
+        ledgerBehind = true
+        try ledger.save(file)
+        ledgerBehind = false
+    }
 
     private func take() async {
         if busy { await withCheckedContinuation { queue.append($0) } } else { busy = true }

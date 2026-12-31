@@ -82,7 +82,8 @@ enum MindStream {
             return [.started(session: session, model: object["model"] as? String ?? "")]
         case ("system", "background_tasks_changed"):
             guard let tasks = object["tasks"] as? [Any] else { return [.other("system/background_tasks_changed")] }
-            return [.backgroundAgents(tasks.count { ($0 as? [String: Any])?["task_type"] as? String == "local_agent" })]
+            // A workflow is one task, whose agents are not listed.
+            return [.backgroundAgents(tasks.count { ["local_agent", "local_workflow"].contains(($0 as? [String: Any])?["task_type"] as? String) })]
         case ("assistant", _):
             guard !subagents, let message = object["message"] as? [String: Any] else { return [.other(type)] }
             if object["error"] as? String == "authentication_failed" { return [.signedOut] }

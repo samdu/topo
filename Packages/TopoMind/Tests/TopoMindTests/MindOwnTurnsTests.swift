@@ -39,10 +39,11 @@ import TopoTurn
         #expect(!own.isWorking(at: start))
     }
 
-    /// It is at work until each agent has ended and been reported on, or the grace has passed.
+    /// It is at work until each agent has ended and been reported on, and the grace after has passed.
     @Test func anAgentIsWaitedForAndItsReportToo() {
         var own = MindOwnTurns()
         own.hear(.backgroundAgents(2), answering: true, at: start)
+        own.hear(result(), answering: true, at: start)
         #expect(own.isWorking(at: start + .seconds(3600)))
         hear([.backgroundAgents(1), .started(session: "S", model: "m"), .backgroundAgents(0), .text("One.", message: "m1"), result()], in: &own)
         #expect(own.isWorking(at: start), "the second has its own report coming")
@@ -50,13 +51,75 @@ import TopoTurn
         hear([.started(session: "S", model: "m")], in: &own)
         #expect(own.isWorking(at: start + .seconds(60)))
         hear([.text("Two.", message: "m2"), result()], in: &own)
-        #expect(!own.isWorking(at: start))
+        #expect(own.isWorking(at: start))
+        #expect(!own.isWorking(at: start + MindOwnTurns.reportGrace))
         #expect(own.take().map(\.text) == ["One.", "Two."])
     }
 
-    @Test func onlyAgentsAreCountedAndNothingOfWhatTheyDoIsRead() {
-        let line = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_type":"local_bash"},{"task_type":"local_agent","description":"x"}]}"#
-        #expect(MindStream.events(in: line) == [.backgroundAgents(1)])
+    /// A report due as the person's turn begins comes after it, however long that turn takes; one
+    /// whose wait had run out does not.
+    @Test func aReportDueAsAnInputIsTakenUpIsWaitedForAfterIt() {
+        for (taken, due) in [(Duration.seconds(1), true), (.seconds(3), false)] {
+            var own = MindOwnTurns()
+            hear([.backgroundAgents(1), .backgroundAgents(0)], in: &own)
+            own.hear(.received(id: "i"), answering: false, at: start + taken)
+            own.hear(.text("42", message: "m"), answering: true, at: start + .seconds(30))
+            own.hear(result(), answering: true, at: start + .seconds(60))
+            #expect(own.isWorking(at: start + .seconds(61)) == due)
+            #expect(!own.isWorking(at: start + .seconds(62)))
+        }
+    }
+
+    /// Two notices waiting together, as Claude Code 2.1.358 wrote it: the turn that says nothing is
+    /// not the report, which the next one makes.
+    @Test func aTurnThatSaysNothingIsNotTheReportAwaited() throws {
+        let packages = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../..").standardizedFileURL
+        let recording = packages.appending(path: "TopoUserland/Tests/StreamJSON/two-notices.jsonl")
+        var own = MindOwnTurns(), answering = false, silent = 0
+        for line in try String(contentsOf: recording, encoding: .utf8).split(separator: "\n") {
+            for event in MindStream.events(in: String(line)) {
+                own.hear(event, answering: answering, at: start)
+                switch event {
+                case .received: answering = true
+                case .result:
+                    if !answering, own.said.isEmpty {
+                        silent += 1
+                        #expect(own.isWorking(at: start))
+                    }
+                    answering = false
+                default: break
+                }
+            }
+        }
+        #expect(silent == 1)
+        let said = own.take()
+        #expect(said.count == 1 && said.first?.text.contains("PEAR") == true)
+        #expect(!own.isWorking(at: start + MindOwnTurns.reportGrace))
+    }
+
+    @Test func onlyAgentsAndWorkflowsAreCountedAndNothingOfWhatTheyDoIsRead() {
+        let line = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_type":"local_bash"},{"task_type":"local_agent","description":"x"},{"task_type":"local_workflow"}]}"#
+        #expect(MindStream.events(in: line) == [.backgroundAgents(2)])
+    }
+
+    /// Its words are given once, so a save the disk refused is made again when it can be.
+    @Test func wordsTheDiskRefusedAreSavedAtALaterPass() async throws {
+        let rig = try Rig()
+        let person = turn("mac", 1, .person, "AGENT")
+        let brain = rig.brain()
+        _ = try await brain.answer(request(person))
+        await brain.landed(turn("mac", 2, .assistant, "echo: AGENT", parents: [person.ref]), nonce: request(person).nonce)
+        let files = FileManager.default
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: rig.config.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rig.config.path) }
+        try Data().write(to: rig.log.appending(path: "agent-done"))
+        #expect(await eventually { await brain.unasked() != nil })
+        let ledger = rig.config.appending(path: "mind.json")
+        #expect(try MindLedger.load(ledger).unasked?.isEmpty != false, "the disk took it, so this shows nothing")
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rig.config.path)
+        #expect(await brain.unasked() != nil)
+        #expect(try MindLedger.load(ledger).unasked?.map(\.text) == ["Your tracker is ready."])
+        await brain.shutdown()
     }
 
     /// Through the runner, as the hub's passes run it: the report is in the log once, with nobody
@@ -121,6 +184,7 @@ import TopoTurn
         #expect(await brain.isWorking)
         try Data().write(to: rig.log.appending(path: "agent-done"))
         #expect(await eventually { await brain.unasked() != nil })
+        #expect(await eventually { !(await brain.isWorking) })
         try await ask("three")
         #expect(rig.launches.count == 2)
         #expect(await brain.unasked()?.text == "Your tracker is ready.")
