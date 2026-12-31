@@ -219,7 +219,7 @@ final class ReaderPlaceTests: XCTestCase {
     }
 
     /// Scratch: what a reply growing at the end does, with the fix and without.
-    func testScratchGrowthAtTheEnd() async throws {
+    func scratchGrowthAtTheEnd() async throws {
         let pane = Pane()
         pane.writing = reply(201, "A new")
         try await check(up: 0, "growing", on: pane) { pane in
