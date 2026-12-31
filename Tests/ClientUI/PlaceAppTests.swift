@@ -8,7 +8,7 @@ final class PlaceAppTests: XCTestCase {
             file.write(Data("\(String(format: "%.3f", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000))) == \(off ? "main" : "fix") \(what)\n".utf8))
         }
         func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
-        for up in [0, 1, 4] {
+        for up in [0, 0, 0, 1, 4] {
             XCUIDevice.shared.orientation = .portrait
             let app = ChatReading.launch(transcript: "place", tuning: "", softwareKeyboard: true,
                                          environment: ["PLACE_LOG": path, "PLACE_OFF": off ? "1" : "0"])
