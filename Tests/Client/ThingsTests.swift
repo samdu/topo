@@ -36,7 +36,7 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(read.map(\.trouble), [nil, nil])
         XCTAssertEqual(read[0].address?.absoluteString, "https://example.com/map/")
         XCTAssertEqual(read[1].symbol, "suitcase")
-        XCTAssertEqual(Set(read[1].files.keys), ["index.html", "thing.json"])
+        XCTAssertEqual(Set(read[1].files.keys), ["index.html", "thing.json", "deep/x.js"])
     }
 
     func testAThingThatCannotBeShownSaysWhy() throws {
@@ -58,10 +58,11 @@ final class ThingsTests: XCTestCase {
     // MARK: The page
 
     func testAPageIsServedItsOwnFilesAndNoOthers() throws {
-        let thing = try thing(["index.html": "home", "app.js": "1"])
+        let thing = try thing(["index.html": "home", "app.js": "1", "css/deep/a.css": "p {}"])
         func name(_ url: String) -> String? { ThingHost.file(for: URL(string: url)!, of: thing)?.name }
         XCTAssertEqual(name("topo-thing://a/"), "index.html")
         XCTAssertEqual(name("topo-thing://a/app.js?v=2"), "app.js")
+        XCTAssertEqual(name("topo-thing://a/css/deep/a.css"), "css/deep/a.css")
         for url in ["topo-thing://b/", "topo-thing://a/../look.json", "topo-thing://a/%2e%2e/look.json", "topo-thing://a/data.json", "https://a/index.html"] {
             XCTAssertNil(name(url), url)
         }
@@ -133,6 +134,109 @@ final class ThingsTests: XCTestCase {
         let second = await keep("[1,2]", over: "[1]", in: memory)
         XCTAssertEqual(second, .kept)
         XCTAssertEqual(data(in: vault), "[1,2]")
+    }
+
+    /// A page draws a picture from a folder of its own, is given its bytes, and is loaded again
+    /// when the picture changes.
+    func testAPageHasItsPicturesAndFolders() async throws {
+        let vault = try folder(["things/a/index.html": "<script type=module src=js/a.js></script>", "things/a/js/a.js": "window.ran = true"])
+        func picture(_ side: CGFloat) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: { let one = UIGraphicsImageRendererFormat(); one.scale = 1; return one }())
+                .pngData { UIColor.red.setFill(); $0.fill(CGRect(x: 0, y: 0, width: side, height: side)) }
+        }
+        let url = vault.appending(path: "things/a/img/one.png")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try picture(7).write(to: url)
+        let memory = memory(vault)
+        await memory.sync()
+        let thing = try XCTUnwrap(memory.things.first), host = ThingHost(thing)
+        XCTAssertEqual(Array(thing.others.keys), ["img/one.png"])
+        host.other = { await memory.file($0, of: $1) }
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 300, height: 300), configuration: host.configuration())
+        web.navigationDelegate = host
+        host.web = web
+        let loaded = expectation(description: "loaded")
+        host.failed = { if $0 == nil { loaded.fulfill() } }
+        host.follow(thing, attempt: 0)
+        await fulfillment(of: [loaded], timeout: 30)
+        host.failed = { _ in }
+        let drawn = try await web.callAsyncJavaScript("""
+        const size = src => new Promise(done => { const i = new Image(); i.onload = () => done(i.naturalWidth); i.onerror = () => done(0); i.src = src; });
+        const bytes = (await (await fetch('img/one.png')).arrayBuffer()).byteLength;
+        return [await size('img/one.png'), await size('img/none.png'), bytes, window.ran === true].join(' ');
+        """, arguments: [:], in: nil, contentWorld: .page) as? String
+        XCTAssertEqual(drawn, "7 0 \(picture(7).count) true")
+        try picture(9).write(to: url)
+        await memory.sync()
+        XCTAssertNotEqual(memory.things.first?.source, thing.source, "a page is loaded again when its picture changes")
+    }
+
+    /// A picture written over an empty file of its name is the picture. Mutant: the text carried over.
+    func testAFileThatStopsBeingTextIsNotServedAsItWas() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/one.png": ""]), memory = memory(vault)
+        await memory.sync()
+        XCTAssertEqual(memory.things.first?.files["one.png"], "")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0xFF]).write(to: vault.appending(path: "things/a/one.png"))
+        await memory.sync()
+        XCTAssertNil(memory.things.first?.files["one.png"])
+        XCTAssertNotNil(memory.things.first?.others["one.png"])
+    }
+
+    /// Mutant: no limit on the reads.
+    func testAPageHasFewFilesReadAtOnce() async throws {
+        var thing = try thing(["index.html": "<p>"])
+        thing.others = ["big.bin": "1"]
+        let host = ThingHost(thing)
+        var out = 0, most = 0, all = 0
+        host.other = { @MainActor _, _ in
+            (out, all) = (out + 1, all + 1)
+            most = max(most, out)
+            try? await Task.sleep(for: .milliseconds(20))
+            out -= 1
+            return Data([0xFF])
+        }
+        let web = try await opened(host)
+        let read = try await run("return (await Promise.all(Array.from({length: 40}, (_, i) => fetch('big.bin?' + i).then(one => one.arrayBuffer())))).map(one => one.byteLength).join('')", in: web)
+        XCTAssertEqual(read, String(repeating: "1", count: 40))
+        XCTAssertEqual(most, ThingHost.readsTogether)
+        // One the page has let go of is not read at all, but for those begun.
+        let before = all
+        _ = try await run("const stop = new AbortController(); const gone = Array.from({length: 40}, (_, i) => fetch('big.bin?' + i, {signal: stop.signal}).catch(() => 0)); await new Promise(done => setTimeout(done, 30)); stop.abort(); await Promise.all(gone); return ''", in: web)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertLessThan(all - before, 20)
+    }
+
+    /// A sound in the folder plays, and a playlist there reaches nothing elsewhere.
+    func testAPagePlaysItsOwnSoundsAndNoPlaylistsOfOthers() async throws {
+        let listener = try NWListener(using: .tcp, on: .any), heard = Flag()
+        listener.newConnectionHandler = { heard.isOn = true; $0.cancel() }
+        let ready = expectation(description: "listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        await fulfillment(of: [ready], timeout: 10)
+        let port = try XCTUnwrap(listener.port).rawValue
+        func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        let samples = 8000
+        var wav = Data("RIFF".utf8) + little(UInt32(36 + samples * 2)) + Data("WAVEfmt ".utf8) + little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1))
+        wav += little(UInt32(8000)) + little(UInt32(16000)) + little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples * 2))
+        wav += Data(repeating: 0xFF, count: samples * 2)
+        var thing = try thing(["index.html": "<p>", "list.m3u8": "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhttp://127.0.0.1:\(port)/a.ts\n#EXT-X-ENDLIST\n"])
+        thing.others = ["one.wav": "1"]
+        let host = ThingHost(thing)
+        host.other = { _, _ in wav }
+        let web = try await opened(host)
+        // A page that is not on the screen loads no media.
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.addSubview(web)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let load = "const a = document.createElement('video'); a.preload = 'auto'; document.body.append(a); const said = new Promise(done => { a.onloadedmetadata = () => done('loaded ' + a.duration); a.onerror = () => done('refused ' + a.error.code); setTimeout(() => done('nothing'), 10000); }); a.src = name; a.load(); return await said;"
+        let sound = try await run("const name = 'one.wav'; " + load, in: web)
+        XCTAssertEqual(sound, "loaded 1")
+        // The list is the page's own and is read. What it names is not, even as it is played.
+        _ = try await run("const name = 'list.m3u8'; " + load.replacingOccurrences(of: "return await said;", with: "await said; a.muted = true; a.play().catch(() => 0); await new Promise(done => setTimeout(done, 3000)); return '';"), in: web)
+        XCTAssertFalse(heard.isOn, "a playlist reached the network")
     }
 
     /// A pass can wait on iCloud for as long as iCloud likes, and a save does not wait with it.
@@ -354,6 +458,7 @@ final class ThingsTests: XCTestCase {
         let read = try XCTUnwrap(Thing.read([:], unreadable: [page]).first)
         XCTAssertEqual(read.trouble, "some of its files are not on this device yet")
         XCTAssertNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/mark.png")!]).first?.trouble)
+        XCTAssertTrue(try XCTUnwrap(Thing.read([VaultPath("things/a/app.js")!: "1"], unreadable: [page], others: [page: "9"]).first?.trouble).contains("is not text"))
         XCTAssertNotNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/data.json")!]).first?.trouble, "an empty page would be taken for one that has kept nothing")
     }
 

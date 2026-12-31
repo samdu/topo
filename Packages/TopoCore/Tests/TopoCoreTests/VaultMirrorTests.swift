@@ -115,6 +115,28 @@ import TopoCoreTesting
             let read = try await mirror.texts(under: VaultPath("things")!)
             #expect(read.files == [VaultPath("things/a/index.html")!: "in"])
             #expect(read.unreadable.contains(VaultPath("things/a/blob")!), "what is there and cannot be read is no absence")
+            let blob = VaultPath("things/a/blob")!, stamp = try #require(read.others[blob])
+            #expect(read.others.keys.sorted() == [blob], "a link is no file")
+            #expect(try await mirror.data(at: blob, most: 3) == Data([0xFF, 0xFE, 0xFD]))
+            #expect(try await mirror.data(at: blob, most: 2) == nil)
+            #expect(try await mirror.data(at: VaultPath("things/a/link.md")!, most: 100) == nil)
+            #expect(try await mirror.data(at: VaultPath("things/a/none")!, most: 100) == nil)
+            try Data([0xFF, 0xFE]).write(to: directory.appendingPathComponent("things/a/blob"))
+            #expect(try await mirror.texts(under: VaultPath("things")!).others[blob] != stamp)
+        }
+    }
+
+    /// A long text is read whole wherever its first piece is cut, and a file that is text only at
+    /// first is not taken for it.
+    @Test func aLongFileIsTextOnlyWhenAllOfItIs() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            let long = "a" + String(repeating: "é🙂", count: 30_000)
+            try write(long, to: "long.md", in: directory)
+            try (Data(long.utf8) + Data([0xFF])).write(to: directory.appendingPathComponent("half.bin"))
+            #expect(try await mirror.contents(at: VaultPath("long.md")!) == .text(long))
+            let report = try await mirror.sync()
+            #expect(report.reasons["half.bin"]?.hasPrefix("is not UTF-8 text") == true)
         }
     }
 

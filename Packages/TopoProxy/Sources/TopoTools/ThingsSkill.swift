@@ -22,7 +22,7 @@ public enum ThingsSkill {
 
     Then it is one of two kinds.
 
-    **A page of its own:** `index.html` beside it, with any `.css`, `.js` or `.svg` text files it uses in the same folder, no folders inside. It loads nothing from any network, so put everything it needs in the folder, and draw pictures as SVG or on a canvas. WebGL, Web Audio and WebAssembly all work. No `alert`, `confirm` or `prompt`. What it keeps is a JSON value of at most 256 KB in `data.json`, through the `topo` object every such page has:
+    **A page of its own:** `index.html` beside it, with whatever files it uses beside it, in folders of their own if you like: scripts, styles, pictures, fonts, sounds, up to 50 MB each. No text file here is over 900 KB, `index.html` and JSON among them: one that is stops the whole memory syncing, so split a long one, and put no picture inside a page's text. It loads nothing from any network, so put everything it needs in the folder. Text files sync to their other devices. Pictures, fonts and anything else that is not text stay on this one for now, and a sign-out, or another phone taking over, takes them away unless the memory is in iCloud Drive, so do not make a Thing the only place a photo of theirs is, and where the page has to look right everywhere use SVG or a canvas. WebGL, Web Audio and WebAssembly all work. No `alert`, `confirm` or `prompt`. What it keeps is a JSON value of at most 256 KB in `data.json`, through the `topo` object every such page has:
 
         const kept = await topo.load()        // what was saved, or null
         await topo.save({items: [...]})       // keep a value; done when it is on the phone, and it syncs
