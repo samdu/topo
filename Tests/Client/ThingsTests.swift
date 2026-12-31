@@ -226,6 +226,11 @@ final class ThingsTests: XCTestCase {
         let host = ThingHost(thing)
         host.other = { _, _ in wav }
         let web = try await opened(host)
+        // A page that is not on the screen loads no media.
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.addSubview(web)
+        window.isHidden = false
+        defer { window.isHidden = true }
         let load = "const a = document.createElement('video'); a.preload = 'auto'; document.body.append(a); const said = new Promise(done => { a.onloadedmetadata = () => done('loaded ' + a.duration); a.onerror = () => done('refused ' + a.error.code); setTimeout(() => done('nothing'), 10000); }); a.src = name; a.load(); return await said;"
         let sound = try await run("const name = 'one.wav'; " + load, in: web)
         XCTAssertEqual(sound, "loaded 1")
