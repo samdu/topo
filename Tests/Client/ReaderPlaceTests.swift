@@ -248,99 +248,48 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
-    /// Scratch: turned and back with the fix off, as it is, and with nobody put back while the width
-    /// changes. What is drawn is judged by the made rows and by the pixels, never by the content's size.
+    /// Scratch.
     func testScratchTurnedAndBack() async throws {
-        struct Count { var runs = 0, bad = 0, blank = 0, phantom = 0, wrong = 0, worst = 0, slow = 0, traced = 0 }
-        var counts: [String: Count] = [:]
-        defer { (PlaceLog.off, PlaceLog.held) = (false, false) }
-        let last = AnyHashable(TurnRef(device: DeviceID("phone"), sequence: 200))
+        var bad = 0
         for round in 1...100 {
-            for up in round <= 40 ? [0.0, 800] : [0.0] {
-                for arm in ["off", "now", "held"] {
-                    (PlaceLog.off, PlaceLog.held) = (arm == "off", arm == "held")
-                    let key = "\(arm)/\(Int(up))"
-                    var count = counts[key] ?? Count()
-                    let pane = Pane(), made = pane.made
-                    Trace.lines = []; Trace.start = Date()
-                    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-                    let window = UIWindow(windowScene: scene)
-                    window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
-                    window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
-                    window.isHidden = false
-                    defer { window.isHidden = true; window.rootViewController = nil }
-                    try await pause(600)
-                    let scroll = try scrollView(in: window)
-                    if up > 0 {
-                        scroll.delegate?.scrollViewWillBeginDragging?(scroll)
-                        for _ in 0..<4 { scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 200), animated: false); try await pause(30) }
-                        scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
-                        try await pause(300)
-                    }
-                    let was = made.place
-                    func isMade(_ id: AnyHashable) -> Bool { (id.base as? TurnRef).map { made.turns.contains($0) } ?? false }
-                    func off() -> CGFloat? {
-                        switch was {
-                        case .end: isMade(last) ? made.frames[last].map { $0.maxY - made.seen.size.height } : nil
-                        case .row(let id, let down): isMade(id) ? made.frames[id].map { $0.minY + down * $0.height - made.seen.size.height * ReaderPlace.line } : nil
-                        }
-                    }
-                    func right() -> Bool { off().map { abs($0) < ReaderPlace.near } ?? false }
-                    func picture() -> UIImage {
-                        UIGraphicsImageRenderer(size: CGSize(width: 500, height: 800)).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: false) }
-                    }
-                    /// Whether no dark pixel is drawn in the pane.
-                    func isBlank() -> Bool {
-                        var pixels = [UInt8](repeating: 255, count: 250 * 400)
-                        pixels.withUnsafeMutableBytes { bytes in
-                            let context = CGContext(data: bytes.baseAddress, width: 250, height: 400, bitsPerComponent: 8, bytesPerRow: 250,
-                                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
-                            context?.draw(picture().cgImage!, in: CGRect(x: 0, y: 0, width: 250, height: 400))
-                        }
-                        let light = pixels.reduce(0) { $0 + Int($1) } / pixels.count
-                        return !pixels.contains { abs(Int($0) - light) > 60 }
-                    }
-                    func state() -> String { "off \(off().map { "\(Int($0))" } ?? "not made") blank \(isBlank()) place \(made.place) below \(Int(made.seen.below)) frames \(made.frames.count) turns \(made.turns.count) settle \(made.settle != nil) phase \(made.phase) offset \(Int(scroll.contentOffset.y)) of \(Int(scroll.contentSize.height))" }
-                    if round == 1 { print("[bad] \(key) at rest: \(state())") }
-                    var wrong = 0
-                    func watch(_ ms: Int) async throws {
-                        let start = Date(); var at = start
-                        while Date().timeIntervalSince(start) * 1000 < Double(ms) {
-                            try await pause(15)
-                            let now = Date()
-                            if !right() { wrong += Int(now.timeIntervalSince(at) * 1000) }
-                            at = now
-                        }
-                    }
-                    Trace.add("== turn"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
-                    try await watch(1100)
-                    Trace.add("== back"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
-                    try await watch(1300)
-                    let blank = isBlank()
-                    count.runs += 1; count.wrong += wrong; count.worst = max(count.worst, wrong)
-                    if wrong > 200 { count.slow += 1 }
-                    if blank { count.blank += 1 }
-                    if right(), abs(made.seen.below) > ReaderPlace.near, up == 0 { count.phantom += 1 }
-                    if blank || !right() {
-                        count.bad += 1
-                        if arm != "off" || blank {
-                            print("[bad] \(key) round \(round) wrong \(wrong) ms: \(state())")
-                            if let folder = ProcessInfo.processInfo.environment["PLACE_SHOTS"] {
-                                try picture().pngData()?.write(to: URL(fileURLWithPath: "\(folder)/bad-\(arm)-\(Int(up))-\(round).png"))
-                            }
-                            let trace = Trace.lines
-                            try await pause(1000); print("[bad]   1 s later: \(state())")
-                            pane.jumps += 1
-                            try await pause(1200); print("[bad]   after the way back: \(state())")
-                            pane.size.width = 501
-                            try await pause(1200); print("[bad]   after a point wider: \(state())")
-                            if count.traced < 3 { count.traced += 1; for line in trace { print("[trace \(key) \(round)] \(line)") } }
-                        }
-                    }
-                    counts[key] = count
+            for up in [0.0, 800] {
+                let pane = Pane()
+                Trace.lines = []; Trace.start = Date()
+                let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+                window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
+                window.isHidden = false
+                defer { window.isHidden = true }
+                try await pause(600)
+                let scroll = try scrollView(in: window)
+                if up > 0 {
+                    scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+                    for _ in 0..<4 { scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 200), animated: false); try await pause(30) }
+                    scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+                    try await pause(300)
                 }
+                Trace.add("== turn"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
+                try await pause(900)
+                Trace.add("== back"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
+                try await pause(900)
+                let made = pane.made
+                func state() -> String { "isBack \(made.isBack) place \(made.place) below \(Int(made.seen.below)) frames \(made.frames.count) turns \(made.turns.count) settle \(made.settle != nil) phase \(made.phase) offset \(Int(scroll.contentOffset.y)) of \(Int(scroll.contentSize.height)) bounds \(scroll.bounds.size) insets \(scroll.adjustedContentInset) anims \(scroll.layer.animationKeys() ?? [])" }
+                guard !made.isBack else { continue }
+                bad += 1
+                print("[bad] round \(round) up \(up) at 900: \(state())")
+                func shot(_ name: String) throws {
+                    guard let folder = ProcessInfo.processInfo.environment["PLACE_SHOTS"] else { return }
+                    let image = UIGraphicsImageRenderer(size: CGSize(width: 500, height: 800)).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: false) }
+                    try image.pngData()?.write(to: URL(fileURLWithPath: "\(folder)/bad-\(round)-\(Int(up))-\(name).png"))
+                }
+                try shot("a")
+                let trace = Trace.lines
+                try await pause(1500)
+                print("[bad] 1500 later: \(state())"); try shot("b")
+                if bad <= 8 { for line in trace { print("[trace \(round)/\(Int(up))] \(line)") }; print("[trace] ----") }
             }
-            if round.isMultiple(of: 10) { for (key, count) in counts.sorted(by: { $0.key < $1.key }) { print("[count] \(round) \(key) \(count)") } }
         }
+        print("[bad] \(bad) of 200")
     }
 }
