@@ -430,6 +430,8 @@ struct TranscriptView: View {
         #if os(iOS)
         if made.top.id != nil { made.top.id = nil }
         made.place = .end
+        // To this end: one put in place in a pass before a turn landed knows only the turns before it.
+        if made.settle != nil { made.settle = { put(proxy) } }
         made.toEnd = animated ? .now + 1 : .distantPast
         #endif
         if animated {
