@@ -206,13 +206,14 @@ public actor TurnRunner {
     /// one again after a failure gets the turn already in the log rather than a second copy.
     /// `progress` is called at each step, on no particular actor. `known` is the log as the
     /// caller last read it, nil when it has not: with it the brain hears the words before
-    /// anything is asked of CloudKit (`hear`).
-    public func run(_ text: String, model: ClaudeModel, nonce: String = UUID().uuidString, known: [Turn]? = nil,
+    /// anything is asked of CloudKit (`hear`). Nothing is claimed once the lease has been abandoned
+    /// since `mark` (`leaseMark`); nil takes one as the call begins.
+    public func run(_ text: String, model: ClaudeModel, nonce: String = UUID().uuidString, known: [Turn]? = nil, since mark: Int? = nil,
                     progress: (@Sendable (Progress) async -> Void)? = nil) async throws -> Result {
         Perf.mark("turn.begin")
         // Every claim of this turn's is made since this mark: a login that ends while the lease is
         // asked abandons it, and a claim that lands after that would be renewed by nobody's login.
-        let mark = await lease.abandons
+        let mark = if let mark { mark } else { await lease.abandons }
         yieldedRead = nil
         // The brain hears the words in a task of its own, so the lease and the save do not wait
         // for it to be ready, nor it for them.
@@ -509,6 +510,14 @@ public actor TurnRunner {
     }
 
     private var skipsMacs: Bool { now() < macsSkippedUntil }
+
+    /// A mark of the lease's `abandons` for a caller whose claims belong to a login: it takes the
+    /// mark, checks that the login still stands, and hands the mark to `run` or `answerPending`,
+    /// so a login that ends at any moment after the check leaves them nothing to claim.
+    public var leaseMark: Int { get async { await lease.abandons } }
+
+    /// How long the Macs have for a turn sent from this device.
+    public var placeAfterMacs: TimeInterval { order.wait(for: writer.device, sentBy: writer.device) }
 
     /// What one read of the lease says before it is asked for, where that could send the turn under
     /// `nonce` to a Mac first: `vacant` when nobody runs the mind, `held` when another device is
