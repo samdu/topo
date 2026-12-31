@@ -20,7 +20,10 @@ struct MindOwnTurns: Sendable {
     /// What it has said since this was last taken, oldest first.
     private(set) var said: [Said] = []
     private var speaking = false
-    private var agents = 0
+    /// The agents at work, one that waits on a command of its own among them, and those that are done:
+    /// a server such a one left running keeps nothing waiting.
+    private var agents: Set<String> = []
+    private var over: Set<String> = []
     /// Whether a report may be coming, and when the wait for it last began. One that may be as the
     /// person's turn begins comes after that turn.
     private var reportDue = false
@@ -32,7 +35,7 @@ struct MindOwnTurns: Sendable {
 
     /// Whether ending the process now would end an agent, or lose what is about to be said of one.
     func isWorking(at now: ContinuousClock.Instant) -> Bool {
-        agents > 0 || speaking || (reportDue && isAwaited(at: now))
+        !agents.isEmpty || speaking || (reportDue && isAwaited(at: now))
     }
 
     private func isAwaited(at now: ContinuousClock.Instant) -> Bool {
@@ -42,9 +45,13 @@ struct MindOwnTurns: Sendable {
     /// `answering` is whether the line is of the person's turn, from its input's echo to its result.
     mutating func hear(_ event: MindEvent, answering: Bool, at now: ContinuousClock.Instant) {
         if !speaking, !inPersonsTurn, !isAwaited(at: now) { reportDue = false }
-        if case .backgroundAgents(let count) = event {
-            if count < agents { (reportDue, waitBegan) = (true, now) }
-            agents = count
+        if case .taskOver(let id) = event { over.insert(id) }
+        if case .background(let listed, let owners) = event {
+            // One listed again is at work again.
+            over.subtract(listed)
+            let working = listed.union(owners.subtracting(over))
+            if !agents.isSubset(of: working) { (reportDue, waitBegan) = (true, now) }
+            agents = working
         }
         if answering {
             inPersonsTurn = true
