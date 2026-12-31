@@ -2738,10 +2738,15 @@ final class HarnessIntegrationTests: XCTestCase {
 
     /// A login begins over the chat: the next chat's loop starts while the last one's is still in
     /// its pass, and then that one ends. Mutant: the old loop's end taken for the end of the loop,
-    /// so a push wakes nothing.
+    /// so a push wakes nothing; the old loop's pause put over the next one's, so a wake cuts short
+    /// a pause already over.
     func testALoopThatEndsLateLeavesTheNextOneToWake() async throws {
+        let pauses = Passes()
         let phone = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(),
-                            pause: { _ in try await Task.sleep(for: .seconds(3600)) })
+                            pause: { _ in
+                                await MainActor.run { pauses.count += 1 }
+                                try await Task.sleep(for: .seconds(3600))
+                            })
         let door = Door()
         let passes = Passes()
         phone.onPass = {
@@ -2753,11 +2758,38 @@ final class HarnessIntegrationTests: XCTestCase {
         last.cancel()
         let next = Task { await phone.answering(every: .seconds(5)) }
         defer { next.cancel() }
-        try await eventually("the next loop's pass") { passes.count == 2 }
+        try await eventually("the next loop's pause") { passes.count == 2 && pauses.count == 1 }
         await door.open()
         await last.value
-        await phone.wake()
-        XCTAssertEqual(passes.count, 3, "the wake ran no pass")
+        let push = Task { await phone.wake() }
+        defer { push.cancel() }
+        try await eventually("the wake's pass") { passes.count == 3 }
+        await push.value
+    }
+
+    /// A push's wake is told its pass is over when the login ends during that pass. Mutant: a loop
+    /// that returns without resuming the wakes it took.
+    func testAWakeIsLetGoWhenTheLoginEndsDuringItsPass() async throws {
+        let pauses = Passes(), passes = Passes(), done = Passes()
+        let phone = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(),
+                            pause: { _ in
+                                await MainActor.run { pauses.count += 1 }
+                                try await Task.sleep(for: .seconds(3600))
+                            })
+        let door = Door()
+        phone.onPass = {
+            passes.count += 1
+            if passes.count == 2 { await door.pass() }
+        }
+        let loop = Task { await phone.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        try await eventually("the loop's pause") { pauses.count == 1 }
+        let push = Task { await phone.wake(); done.count = 1 }
+        defer { push.cancel() }
+        try await eventually("the wake's pass") { await door.waiting }
+        await phone.becomeClient()
+        await door.open()
+        try await eventually("the wake's return") { done.count == 1 }
     }
 
     func testTheAnsweringLoopAnswersWhileRunningAndNothingOnceStopped() async throws {

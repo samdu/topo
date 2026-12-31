@@ -2092,18 +2092,24 @@ final class Harness {
     func answering(every interval: Duration) async {
         let login = self.login, epoch = life.epoch
         loops += 1
+        // The wakes this loop's pass is serving.
+        var served: [CheckedContinuation<Void, Never>] = []
         defer {
             loops -= 1
-            let left = wakers
-            wakers = []
-            left.forEach { $0.resume() }
+            served.forEach { $0.resume() }
+            // A wake no pass has taken up is the other loop's to serve, while there is one.
+            if loops == 0 {
+                let left = wakers
+                wakers = []
+                left.forEach { $0.resume() }
+            }
         }
         // The login's end ends the loop: whatever answers next is the next login's.
         while !Task.isCancelled, self.login == login, goesOn(epoch) {
             // A wake asked for before this pass began is served by it; one asked for during it
             // may have missed what this pass read, so it gets the next.
             woken = false
-            let served = wakers
+            served = wakers
             wakers = []
             await onPass?()
             let read = await refresh()
@@ -2137,6 +2143,10 @@ final class Harness {
                 await refreshUnfinished()
             }
             served.forEach { $0.resume() }
+            served = []
+            // One that ended during its pass takes no pause: the one in progress may be the next
+            // loop's, which is the one a wake cuts short.
+            guard !Task.isCancelled, self.login == login, goesOn(epoch) else { return }
             if woken { continue }
             let pausing = Task { [pause, next] in try await pause(next) }
             sleeping = pausing
