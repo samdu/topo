@@ -139,6 +139,26 @@ final class ThingAgentsTests: XCTestCase {
         XCTAssertEqual(hide("user: me"), "user: me")
     }
 
+    /// `$(topo secret get …)` drops the line's end. Mutant: looked for only as it was answered.
+    func testAnAnswerIsHiddenWithoutItsLinesEnd() {
+        for answer in ["hunter2-hunter\n", "hunter2-hunter \r\n"] { XCTAssertEqual(ThingAgents.hiding([answer])("curl -u me:hunter2-hunter x"), "curl -u me:[redacted] x") }
+    }
+
+    /// With the values that hide what is in one gone, the next login keeps none of the last one's. Mutant:
+    /// the copy in the older session left.
+    func testASignOutTakesTheThingsAgentsAway() async throws {
+        let mirror = mirror()
+        for name in ["S1", "S2"] { try write("a1", in: name, for: "things/packing: a list", #"{"said":"hunter2-hunter2"}"#, at: then) }
+        try write("w", for: "look up the weather", "one", at: then)
+        try agents.forget()
+        XCTAssertEqual(agents.working(), [])
+        await agents.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
+        let kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(kept, [])
+        for name in ["S1", "S2"] { XCTAssertFalse(FileManager.default.fileExists(atPath: session(name).appending(path: "agent-a1.jsonl").path(percentEncoded: false))) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: session("S1").appending(path: "agent-w.jsonl").path(percentEncoded: false)))
+    }
+
     /// What `topo secret` answered is hidden wherever a command took it. Mutant: the runner not telling.
     func testAnAnsweredValueIsRememberedAndHidden() async throws {
         struct Op: OnePasswordRunning {
@@ -164,12 +184,22 @@ final class ThingAgentsTests: XCTestCase {
         XCTAssertEqual(try AnsweredSecrets(item: item).held(), [])
     }
 
+    /// A sign-out while the keys are being read. Mutant: what was read before it kept with the keys gone.
+    func testNothingIsKeptThatASignOutTookMeanwhile() async throws {
+        let mirror = mirror(), home = agents.home
+        try write("a1", for: "things/packing: a list", #"{"said":"hunter2-hunter2"}"#, at: then)
+        let leaving = ThingAgents(home: home, secrets: { try? ThingAgents(home: home, secrets: { nil }).forget(); return [] })
+        await leaving.keep(for: ["packing"], in: mirror, now: then.addingTimeInterval(61))
+        let kept = try await mirror.agents(of: "packing")
+        XCTAssertEqual(kept, [])
+    }
+
     func testTheOldestAnswersAreLetGoPastTheMost() throws {
         let item = KeychainItem(service: "zone.hexagon.topo.tests.answered", account: UUID().uuidString)
         addTeardownBlock { try? item.delete() }
         let answered = AnsweredSecrets(item: item)
         for name in ["a", "b", "c"] { answered.remember(String(repeating: name, count: AnsweredSecrets.most * 2 / 5)) }
-        XCTAssertEqual(try answered.held().map { $0.prefix(1) }, ["b", "c"])
+        XCTAssertEqual(try AnsweredSecrets(item: item).held().map { $0.prefix(1) }, ["b", "c"])
     }
 
     /// The guest's own copy in another session, with words the kept one has not. Mutant: the kept one put

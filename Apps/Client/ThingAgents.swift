@@ -34,9 +34,8 @@ struct ThingAgents: Sendable {
         var found: [String: Working] = [:]
         for session in folders(in: Self.projects).flatMap(folders(in:)) {
             let folder = session + ["subagents"]
-            for name in HomeFile.entries(in: folder, under: home).map(\.name) {
-                guard let id = ThingAgent.id(ofAbout: name), let about = HomeFile.read(named: name, in: folder, under: home).map({ String(decoding: $0, as: UTF8.self) }),
-                      let facts = HomeFile.facts(named: ThingAgent.transcript(id), in: folder, under: home),
+            for (id, about) in Self.said(in: folder, under: home) {
+                guard let facts = HomeFile.facts(named: ThingAgent.transcript(id), in: folder, under: home),
                       let agent = ThingAgent(id: id, about: about, changed: facts.changed, bytes: facts.bytes) else { continue }
                 if let other = found[id], other.agent.changed >= agent.changed { continue }
                 let isDone = ((try? JSONSerialization.jsonObject(with: Data(about.utf8))) as? [String: Any])?["finished"] as? Bool ?? false
@@ -57,11 +56,14 @@ struct ThingAgents: Sendable {
             do {
                 if kept[slug] == nil { kept[slug] = try await mirror.agents(of: slug) }
                 if let old = kept[slug]?.first(where: { $0.id == one.agent.id }), old.changed >= one.agent.changed { continue }
-                // Read for each, so one given while an earlier transcript was read is known.
+                // The transcript first, so a value answered meanwhile is not in it and unknown.
+                let read = HomeFile.read(named: ThingAgent.transcript(one.agent.id), in: one.folder, under: home)
                 guard let secrets = await secrets() else { return refused + ["the keys to leave out cannot be read"] }
+                // A sign-out takes the transcripts away before it forgets a key, so with this one there still
+                // what was read is every key it can have in it.
+                guard HomeFile.facts(named: ThingAgent.transcript(one.agent.id), in: one.folder, under: home) != nil else { continue }
                 let hide = Self.hiding(secrets)
-                guard let transcript = HomeFile.read(named: ThingAgent.transcript(one.agent.id), in: one.folder, under: home),
-                      let agent = one.agent.withoutSecrets(hide: hide),
+                guard let transcript = read, let agent = one.agent.withoutSecrets(hide: hide),
                       try await mirror.keep(agent, transcript: ThingAgent.withoutSecrets(transcript, hide: hide)) else {
                     refused.append(one.agent.id)
                     continue
@@ -73,12 +75,15 @@ struct ThingAgents: Sendable {
         return refused
     }
 
-    /// Hides each of `secrets` wherever it is, and then every credential of a known form. One of several
-    /// lines is hidden by each long one too, which is how a file it is part of has it.
+    /// Hides each of `secrets` wherever it is, and then every credential of a known form. A shell takes
+    /// the line's end off one, so it is looked for without; and one of several lines is hidden by each
+    /// long one too, which is how a file it is part of has it, but for a file too long to be keys.
     static func hiding(_ secrets: [String]) -> @Sendable (String) -> String {
         // One too short to be a key would take words with it.
         let secrets = Set(secrets.flatMap { secret in
-            [secret] + secret.split(whereSeparator: \.isNewline).map(String.init).filter { $0.count >= 16 }
+            let lines = secret.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            return [secret, secret.trimmingCharacters(in: .whitespacesAndNewlines)]
+                + (lines.count > 200 ? [] : lines.filter { $0.count >= 16 && $0.count(where: { $0.isLetter || $0.isNumber }) >= 8 })
         }.filter { $0.count >= 6 })
         // The longest first, so none is left in part by one inside it.
         let written = Set(secrets.flatMap { secret -> [String] in
@@ -155,7 +160,30 @@ struct ThingAgents: Sendable {
     /// What an address leaves as it is (RFC 3986).
     private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
-    enum Trouble: Error { case noSession }
+    enum Trouble: Error { case noSession, leftBehind }
+
+    /// Takes away every Thing's agent from the guest's home, in every session: at a sign-out, when what
+    /// hides the secrets in one goes too, and it would be kept again with them for the next login. Throws
+    /// when one is left.
+    func forget() throws {
+        for session in folders(in: Self.projects).flatMap(folders(in:)) {
+            let folder = session + ["subagents"]
+            for (id, _) in Self.said(in: folder, under: home) {
+                // The transcript first: without it the other names no agent.
+                for name in [ThingAgent.transcript(id), ThingAgent.about(id)] { HomeFile.remove(named: name, in: folder, under: home) }
+            }
+        }
+        guard working().isEmpty else { throw Trouble.leftBehind }
+    }
+
+    /// What is said of each agent of a Thing in `folder`, by its id.
+    private static func said(in folder: [String], under home: URL) -> [(id: String, about: String)] {
+        HomeFile.entries(in: folder, under: home).compactMap { entry in
+            guard let id = ThingAgent.id(ofAbout: entry.name), let about = HomeFile.read(named: entry.name, in: folder, under: home).map({ String(decoding: $0, as: UTF8.self) }),
+                  ThingAgent(id: id, about: about, changed: .distantPast, bytes: 0) != nil else { return nil }
+            return (id, about)
+        }
+    }
 
     /// Puts an agent's transcript where `session` finds it: the one kept, or the guest's own of another
     /// session where that is as new or newer, which has what was said since. One the session has

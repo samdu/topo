@@ -1,5 +1,6 @@
 import Foundation
 import TopoAuth
+import TopoCore
 import TopoTools
 
 /// The values the guest was handed or gave the app that are secrets of the person's: what `topo secret`
@@ -52,7 +53,10 @@ final class AnsweredSecrets: @unchecked Sendable {
         var all = kept.filter { !waiting.contains($0) } + waiting
         var bytes = all.reduce(0) { $0 + $1.utf8.count }
         while bytes > Self.most, all.count > 1 { bytes -= all.removeFirst().utf8.count }
-        if let data = try? JSONEncoder().encode(all), (try? item.write(data)) != nil { (values, waiting) = (all, []) }
+        do {
+            try item.write(JSONEncoder().encode(all))
+            (values, waiting) = (all, [])
+        } catch { TopoLog(.cloud).notice("answered secrets: not in the keychain yet: \(error)") }
         return all
     }
 }

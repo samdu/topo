@@ -95,16 +95,36 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
                 note(filesIn: second)
                 entry["toolUseResult"] = ThingAgent.leftOut
             }
-            return cleaned(entry) as? [String: Any] ?? [:]
+            return cleaned(entry, at: .entry) as? [String: Any] ?? [:]
         }
 
         private func results(in entry: [String: Any]) -> [String] {
             ((entry["message"] as? [String: Any])?["content"] as? [Any] ?? []).compactMap { ($0 as? [String: Any])?["tool_use_id"] as? String }
         }
 
-        private mutating func cleaned(_ value: Any) -> Any {
+        /// Where Claude Code's own words are, and not what anyone said: what it goes on with an agent by.
+        private enum Place {
+            case entry, message, block, other
+            var own: Set<String> {
+                switch self {
+                case .entry: ["type", "uuid", "parentUuid", "sessionId", "agentId", "timestamp", "version", "requestId"]
+                case .message: ["id", "type", "role", "model"]
+                case .block: ["id", "type", "tool_use_id", "name"]
+                case .other: []
+                }
+            }
+            func inside(_ key: String) -> Place {
+                switch (self, key) {
+                case (.entry, "message"): .message
+                case (.message, "content"): .block
+                default: .other
+                }
+            }
+        }
+
+        private mutating func cleaned(_ value: Any, at place: Place = .other) -> Any {
             if let text = value as? String { return hide(text) }
-            if let list = value as? [Any] { return list.map { cleaned($0) } }
+            if let list = value as? [Any] { return list.map { cleaned($0, at: place) } }
             guard var object = value as? [String: Any] else { return value }
             if object["type"] as? String == "tool_use", let id = object["id"] as? String, let input = object["input"] {
                 let said = strings(in: input)
@@ -121,7 +141,7 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             }
             var clean: [String: Any] = [:]
             // The model's own signature is checked when it is sent back, and holds no words.
-            for (key, value) in object { clean[key] = key == "signature" ? value : cleaned(value) }
+            for (key, value) in object { clean[key] = key == "signature" || (place.own.contains(key) && value is String) ? value : cleaned(value, at: place.inside(key)) }
             return clean
         }
 

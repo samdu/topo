@@ -67,6 +67,18 @@ import TopoCoreTesting
         #expect(read.count == 3 && read.allSatisfy { (try? JSONSerialization.jsonObject(with: Data($0))) != nil })
     }
 
+    /// A secret that is a common word leaves what Claude Code goes on with an agent by, and nothing a
+    /// call was given under the same names.
+    @Test func whatClaudeCodeReadsStays() throws {
+        let line = #"{"type":"assistant","uuid":"claude-1","message":{"id":"claude-2","role":"assistant","model":"claude-opus","content":[{"type":"text","text":"claude it is"},{"type":"tool_use","id":"t1","name":"Bash","input":{"type":"claude","model":"claude"}}]}}"#
+        let kept = ThingAgent.withoutSecrets(Data(line.utf8)) { $0.replacingOccurrences(of: "claude", with: "[hidden]") }
+        let entry = try #require(JSONSerialization.jsonObject(with: kept) as? [String: Any])
+        let message = try #require(entry["message"] as? [String: Any]), content = try #require(message["content"] as? [[String: Any]])
+        #expect(entry["uuid"] as? String == "claude-1" && message["id"] as? String == "claude-2" && message["model"] as? String == "claude-opus")
+        #expect(content[0]["text"] as? String == "[hidden] it is")
+        #expect(content[1]["input"] as? [String: String] == ["type": "[hidden]", "model": "[hidden]"])
+    }
+
     /// A Thing whose folder has gone is not made again by its agent's transcript.
     @Test func aTranscriptMakesNoThing() async throws {
         try await inVault { url, mirror, _ in
