@@ -96,7 +96,7 @@ struct Thing: Identifiable, Equatable, Sendable {
             for one in list {
                 guard let reach = ThingReach(one), !thing.reaches.contains(where: { $0.address == reach.address }) else {
                     thing.reaches = []
-                    thing.trouble = "an address in connects is not {\"to\": \"https://host\", \"for\": \"what for\"} alone and once, with a key's name and header if it takes one"
+                    thing.trouble = "an address in connects is not {\"to\": \"https://host\", \"for\": \"what for\"} alone and once, with a key's name and header if it takes one, and its item as op://VAULT-ID/ITEM-ID/FIELD, by the ids topo secret gives, if 1Password has it"
                     return thing
                 }
                 thing.reaches.append(reach)
@@ -131,6 +131,15 @@ struct ThingReach: Equatable, Sendable {
         var name: String
         var header: String
         var prefix: String
+        /// Where it is in the person's 1Password, `op://VAULT-ID/ITEM-ID/FIELD`, for one they do not paste.
+        var item: String?
+
+        /// A vault and an item by their ids, since another can take a name, then the field, or its
+        /// section and it.
+        static func isItem(_ text: String) -> Bool {
+            text.count <= 300 && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }
+                && text.wholeMatch(of: /op:\/\/[a-z0-9]{26}\/[a-z0-9]{26}(\/[^\/]*[^\/ ][^\/]*){1,2}/) != nil
+        }
     }
     static let most = 20
 
@@ -149,7 +158,9 @@ struct ThingReach: Equatable, Sendable {
               !["host", "cookie", "content-length", "connection", "transfer-encoding", "proxy-authorization"].contains(header.lowercased()) else { return nil }
         let prefix = key["prefix"] as? String ?? ""
         guard prefix.wholeMatch(of: /[A-Za-z0-9 =:_-]{0,32}/) != nil else { return nil }
-        self.key = Key(name: name, header: header, prefix: prefix)
+        let item = key["item"].flatMap { $0 is NSNull ? nil : $0 }
+        if let item { guard let item = item as? String, Key.isItem(item) else { return nil } }
+        self.key = Key(name: name, header: header, prefix: prefix, item: item as? String)
     }
 
     /// One line of plain text, since the person is shown it beside a question.

@@ -87,6 +87,16 @@ struct TopoApp: App {
         memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
             await GuestResident.shared.secrets(connections: store)
         })
+        let onePassword = GuestOnePassword(installBound: GuestOnePassword.toolBound)
+        let secrets = SecretTool(store: connections.store, onePassword: RememberingOnePassword(inner: onePassword),
+                                 leftBehind: connections.leftBehind, requests: connections.secrets)
+        // A Thing's key is handed to neither the guest nor the page, so no transcript has it, and it is not remembered.
+        let forThings = SecretTool(store: connections.store, onePassword: onePassword,
+                                   leftBehind: connections.leftBehind, requests: connections.secrets)
+        Task { [store = connections.store, leftBehind = connections.leftBehind, requests = connections.secrets] in
+            await ThingSecrets.shared.use(connection: { leftBehind.words == nil ? (try? store.load(.onePassword)).map { "\(requests.clears) \($0.token)" } : nil },
+                                          secret: { await forThings.run($0) })
+        }
         let broker = PermissionBroker()
         let eventKit = EventKitStore()
         let location = LocationPermission()
@@ -107,8 +117,7 @@ struct TopoApp: App {
             notify,
             ContactsTool(directory: ContactStoreDirectory(), authorizer: ContactsAuthorizer(), broker: broker),
             GitHubTool(store: connections.store, leftBehind: connections.leftBehind),
-            SecretTool(store: connections.store, onePassword: RememberingOnePassword(inner: GuestOnePassword(installBound: GuestOnePassword.toolBound)), leftBehind: connections.leftBehind,
-                       requests: connections.secrets),
+            secrets,
             LocationTool(locator: CoreLocationLocator(permission: location), authorizer: LocationAuthorizer(permission: location),
                          broker: broker, places: { memory.places }),
             MapsTool.standard(permission: location, broker: broker),
