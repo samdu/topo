@@ -192,6 +192,43 @@ import TopoTurn
         await brain.shutdown()
     }
 
+    /// An update asks with no pass to read for it: a report being said, and an agent of a Mac that
+    /// sleeps, are waited for, and the end of either is heard, its words kept.
+    @Test func anUpdateHearsWhatNoPassHasRead() async throws {
+        let h = try HubRig()
+        let hub = h.hub(still: StillClock())
+        await hub.turnOn()
+        #expect(await eventually { await hub.snapshot().phase == .answering })
+        #expect(await eventually { await hub.rests })
+        try await h.phoneSays("AGENT LONG")
+        await hub.trigger(.push)
+        #expect(await eventually { try await h.replies().count == 1 })
+        #expect(await eventually { await hub.snapshot().lastPass?.trigger == .push })
+        #expect(!(await hub.rests), "an agent is at work")
+        await hub.willSleep()
+        #expect(await hub.snapshot().phase == .asleep)
+        #expect(!(await hub.rests), "the agent outlives the sleep")
+        try Data().write(to: h.rig.log.appending(path: "agent-done"))
+        // Longer than the wait for a report to begin: only its first lines, read, say it is being said.
+        try await Task.sleep(for: MindOwnTurns.reportGrace + .milliseconds(500))
+        #expect(!(await hub.rests), "the report is being said")
+        try Data().write(to: h.rig.log.appending(path: "report-done"))
+        #expect(await eventually(10) { await hub.rests }, "the report's end was not heard")
+        #expect(await h.brain.unasked()?.text == "Your tracker is ready.")
+        await hub.turnOff()
+    }
+
+    /// A command the person put in the note's own group stays, with whatever else the group says.
+    @Test func aPersonsCommandInTheNotesGroupStays() throws {
+        let made = try #require(MindHome.hooks(nil))
+        var group = try #require((made["SessionStart"] as? [[String: Any]])?.first)
+        let own = try #require(group["hooks"] as? [[String: Any]]), theirs = ["type": "command", "command": "echo hi"]
+        group["matcher"] = "startup"
+        group["hooks"] = own + [theirs]
+        let starts = try #require(MindHome.hooks(["SessionStart": [group]])?["SessionStart"] as? [[String: Any]])
+        #expect((starts as NSArray).isEqual(to: [["matcher": "startup", "hooks": [theirs]], ["hooks": own]] as [[String: Any]]))
+    }
+
     /// The person's own hooks stand, an older hub's note goes, and hooks of another shape are left.
     @Test func theNoteIsOneHookBesideThePersons() throws {
         let theirs: [String: Any] = ["matcher": "startup", "hooks": [["type": "command", "command": "echo hi"]]]

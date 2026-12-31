@@ -377,12 +377,13 @@ public actor HubMind {
     /// replaces the hub (`HubUpdates`); a pass that begins after the answer ends as a quit ends it.
     public var rests: Bool {
         get async {
-            let working = await brain.isWorking
+            let working = await brain.isAtWork()
             guard !passing, requested == nil, coming == nil else { return false }
             switch phase {
             case .fetching, .starting, .deferring: return false
-            case .answering: return !working
-            case .off, .asleep, .stopped: return true
+            // The process, and an agent in it, outlive a sleep.
+            case .answering, .asleep: return !working
+            case .off, .stopped: return true
             }
         }
     }

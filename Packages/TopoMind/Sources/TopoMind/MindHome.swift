@@ -66,8 +66,15 @@ public enum MindHome {
               let starts = (hooks["SessionStart"] ?? [[String: Any]]()) as? [[String: Any]] else { return nil }
         let quoted = unaskedNote.replacingOccurrences(of: "'", with: #"'\''"#)
         let own: [String: Any] = ["hooks": [["type": "command", "command": "\(hookMark) echo '\(quoted)'"]]]
-        hooks["SessionStart"] = starts.filter { start in
-            !((start["hooks"] as? [[String: Any]])?.contains { ($0["command"] as? String)?.hasPrefix(hookMark) == true } ?? false)
+        // A group can hold the person's commands beside the hub's: only the hub's own is taken out.
+        hooks["SessionStart"] = starts.compactMap { start -> [String: Any]? in
+            guard let commands = start["hooks"] as? [[String: Any]] else { return start }
+            let theirs = commands.filter { ($0["command"] as? String)?.hasPrefix(hookMark) != true }
+            guard theirs.count < commands.count else { return start }
+            guard !theirs.isEmpty else { return nil }
+            var start = start
+            start["hooks"] = theirs
+            return start
         } + [own]
         return hooks
     }
