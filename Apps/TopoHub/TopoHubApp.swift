@@ -24,6 +24,7 @@ struct TopoHubApp: App {
         HubKeeping.answer(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
         HubUpdates.handBack(environment: ProcessInfo.processInfo.environment)
         HubSingle.settle()
+        HubMemory.bringsWhatIsOpened()
         LoginMigration.run { item, error in
             Logger(subsystem: "zone.hexagon.topo.hub", category: "auth")
                 .error("login migration: the keychain kept \(item.account, privacy: .public) (\(String(describing: error), privacy: .public)); tried again next launch")

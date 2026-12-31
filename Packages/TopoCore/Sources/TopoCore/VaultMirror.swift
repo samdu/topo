@@ -774,10 +774,18 @@ public actor VaultMirror {
     /// something this could not read, which are not absences, among them those that are files but
     /// not text (`others`), each with a stamp that changes as it does. Hidden names are left out,
     /// and a folder that is not there holds nothing. `changed` is when each file was last written on
-    /// this device, which for one that was synced is when it came.
+    /// this device, which for one that was synced is when it came. A file iCloud Drive has taken off
+    /// this device is one it cannot read: coordinating the folder brings none of them
+    /// (`VaultDownloads` does).
     public func texts(under folder: VaultPath) async throws
         -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], changed: [VaultPath: Date]) {
         try await coordinatedRead(url(of: folder)) { _ in
+            #if os(macOS)
+            // In a process that brings what it opens, each such file would be waited for in turn,
+            // for as long as the network takes.
+            setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+            defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT) }
+            #endif
             let scan = try self.walkTree(under: folder)
             var changed: [VaultPath: Date] = [:]
             for path in [scan.files.keys.map { $0 }, scan.others.keys.map { $0 }].joined() {
