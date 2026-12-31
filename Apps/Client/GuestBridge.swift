@@ -42,10 +42,6 @@ protocol GuestConversation: Sendable {
     func status() async -> String
 }
 
-extension GuestConversation {
-    func takeOwnWords() async -> [GuestSession.OwnWords] { [] }
-}
-
 enum GuestBridgeError: Error, Equatable, CustomStringConvertible {
     /// The guest cannot take a turn yet: the userland's own status line says why.
     case notReady(String)
@@ -292,7 +288,7 @@ enum Reconciliation: Equatable {
 /// words, after any turns of the log it has not been given (a limb's turn, another primary's
 /// reply) as a "meanwhile" block — or, for a session with nothing seen, the last `contextLimit`
 /// turns of the log. What it has seen is `GuestLedger.seen`, advanced only once the reply to an
-/// input is in the log.
+/// input, or what it said unasked, is in the log.
 ///
 /// Before an input goes, the ledger records it (`pending`), with the uuid it carries. After any
 /// crash, exit or teardown the bridge reads the guest's own transcript for that uuid
@@ -342,6 +338,8 @@ actor GuestBridge: Brain {
     /// it records nothing, sends nothing and hands no reply back, wherever it was waiting when the
     /// count moved — the guest's own turn included — and neither does `owed`.
     private var login = 0
+    /// Whether the last save of the ledger failed, so that the one on disk is behind.
+    private var ledgerBehind = false
     /// Whether a sign-out is under way (`forget`).
     private var forgetting = false
     /// The guest's turns on inputs given ahead of their turn, by input: each is listened to by a
@@ -758,7 +756,8 @@ actor GuestBridge: Brain {
 
     /// The words are the guest's from a turn of its own, kept in the ledger from here, since the
     /// session gives them once. While the guest holds words of the person's that the log does not
-    /// have yet they wait, since they came after those.
+    /// have yet they wait, so that the log has both in the order they were said. A save that fails
+    /// is tried again each time this is asked, on every pass of the chat's loop.
     func unasked() async -> UnaskedWords? {
         guard !forgetting, readLedger() else { return nil }
         let login = self.login
@@ -767,8 +766,8 @@ actor GuestBridge: Brain {
         guard self.login == login else { return nil }
         if !said.isEmpty {
             ledger.unasked = (ledger.unasked ?? []) + said.map { .init(nonce: "unasked/\($0.id)", text: $0.text, session: $0.session) }
-            try? save()
         }
+        if !said.isEmpty || (ledgerBehind && ledger.unasked?.isEmpty == false) { try? save() }
         guard ledger.early?.contains(where: { $0.bound == nil }) != true else { return nil }
         return ledger.unasked?.first.map { UnaskedWords(nonce: $0.nonce, text: $0.text) }
     }
@@ -1358,7 +1357,11 @@ actor GuestBridge: Brain {
         try save()
     }
 
-    private func save() throws { try ledger.save(file) }
+    private func save() throws {
+        ledgerBehind = true
+        try ledger.save(file)
+        ledgerBehind = false
+    }
 
     /// Where the bridge's failures are told: at `notice`, which the phone keeps, so a run read
     /// afterwards says why a reply failed. A line names the place the request stopped and the
