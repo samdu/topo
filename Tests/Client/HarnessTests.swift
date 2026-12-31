@@ -2694,7 +2694,12 @@ final class HarnessIntegrationTests: XCTestCase {
     func testADeviceSignedOutGoesOnReadingAndSendingAndClaimsNothing() async throws {
         let db = InMemoryRecordDatabase(), beats = Beats(), life = LoginLife()
         let transport = ScriptedTransport((200, reply("never")))
-        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: transport, pause: { try await beats.pause($0) }, life: life)
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: transport, pause: { interval in
+            // The loop's own pauses alone: the send's timer (`answerIfNobodyDoes`) waits beside
+            // them, and `Beats` holds one waiter.
+            guard interval == .seconds(5) else { throw CancellationError() }
+            try await beats.pause(interval)
+        }, life: life)
         life.onEnd(awaiting: { await pad.letLeaseGo() })
         await SigningOut.now(life)
         pad.runsMind = { false }
