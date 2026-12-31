@@ -137,6 +137,9 @@ final class ThingAgentsTests: XCTestCase {
         let hide = ThingAgents.hiding(["user: me\npassword: correct-horse-battery\n"])
         XCTAssertEqual(hide("  2\tpassword: correct-horse-battery"), "  2\t[redacted]")
         XCTAssertEqual(hide("user: me"), "user: me")
+        let odd = ThingAgents.hiding(["a note\n#9$!&*@^%(!)_+=?{x}2\n--------------------\n"])
+        XCTAssertEqual(odd("#9$!&*@^%(!)_+=?{x}2"), "[redacted]")
+        XCTAssertEqual(odd("--------------------"), "--------------------")
     }
 
     /// `$(topo secret get …)` drops the line's end. Mutant: looked for only as it was answered.
@@ -182,6 +185,13 @@ final class ThingAgentsTests: XCTestCase {
         XCTAssertFalse(String(decoding: kept, as: UTF8.self).contains("hunter2"))
         try answered.forget()
         XCTAssertEqual(try AnsweredSecrets(item: item).held(), [])
+    }
+
+    /// Mutant: the agents left out of what a sign-out clears.
+    func testWhatASignOutClearsHasTheAgentsInIt() throws {
+        try write("a1", for: "things/packing: a list", "{}", at: then)
+        try Connections.clearGiven(home: agents.home)
+        XCTAssertEqual(agents.working(), [])
     }
 
     /// A sign-out while the keys are being read. Mutant: what was read before it kept with the keys gone.

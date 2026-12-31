@@ -107,7 +107,8 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             case entry, message, block, other
             var own: Set<String> {
                 switch self {
-                case .entry: ["type", "uuid", "parentUuid", "sessionId", "agentId", "timestamp", "version", "requestId"]
+                // What is said about an agent is one too, and names the model it goes on with.
+                case .entry: ["type", "uuid", "parentUuid", "sessionId", "agentId", "timestamp", "version", "requestId", "model"]
                 case .message: ["id", "type", "role", "model"]
                 case .block: ["id", "type", "tool_use_id", "name"]
                 case .other: []

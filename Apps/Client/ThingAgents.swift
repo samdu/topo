@@ -59,8 +59,9 @@ struct ThingAgents: Sendable {
                 // The transcript first, so a value answered meanwhile is not in it and unknown.
                 let read = HomeFile.read(named: ThingAgent.transcript(one.agent.id), in: one.folder, under: home)
                 guard let secrets = await secrets() else { return refused + ["the keys to leave out cannot be read"] }
-                // A sign-out takes the transcripts away before it forgets a key, so with this one there still
-                // what was read is every key it can have in it.
+                // A sign-out takes the transcripts away before it forgets what was answered or given, so with
+                // this one there still, those were read whole. The connections' tokens go first, by when the
+                // pass this is in has been cancelled, which `VaultMirror.keep` looks at.
                 guard HomeFile.facts(named: ThingAgent.transcript(one.agent.id), in: one.folder, under: home) != nil else { continue }
                 let hide = Self.hiding(secrets)
                 guard let transcript = read, let agent = one.agent.withoutSecrets(hide: hide),
@@ -83,7 +84,7 @@ struct ThingAgents: Sendable {
         let secrets = Set(secrets.flatMap { secret in
             let lines = secret.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             return [secret, secret.trimmingCharacters(in: .whitespacesAndNewlines)]
-                + (lines.count > 200 ? [] : lines.filter { $0.count >= 16 && $0.count(where: { $0.isLetter || $0.isNumber }) >= 8 })
+                + (lines.count > 200 ? [] : lines.filter { $0.count >= 16 && Set($0).count >= 8 })
         }.filter { $0.count >= 6 })
         // The longest first, so none is left in part by one inside it.
         let written = Set(secrets.flatMap { secret -> [String] in

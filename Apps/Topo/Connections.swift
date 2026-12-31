@@ -95,22 +95,21 @@ final class Connections {
     private var onePasswordGeneration = 0
     private var onePasswordTask: Task<Void, Never>?
 
+    /// What the person or the guest gave the app under this login, gone from this device, each tried
+    /// whatever the others answered. The transcripts go first: nothing keeps one with what is in it no
+    /// longer known (`ThingAgents.keep`).
+    nonisolated static func clearGiven(home: URL = GuestResident.homeDirectory) throws {
+        let all = [Result { try ThingAgents(home: home, secrets: { nil }).forget() }, Result { try ThingKeys.clearHere() },
+                   Result { try AnsweredSecrets.shared.forget() }, Result { try ControlSecrets().clearAll() }]
+        for one in all { try one.get() }
+    }
+
     init(store: ConnectionStore = KeychainConnectionStore(), flow: GitHubConnecting = GitHubDeviceFlow(),
          onePassword: OnePasswordRunning = GuestOnePassword(), pasteboard: Pasteboard = SystemPasteboard(),
          copy: @escaping @MainActor (String) -> Void = { UIPasteboard.general.string = $0 },
          browser: Browser = WebAuthBrowser(), leftBehind: ConnectionsLeftBehind = ConnectionsLeftBehind(),
          secrets: SecretRequests = SecretRequests(),
-         clearControlSecrets: @escaping @Sendable () throws -> Void = {
-             // Each is tried whatever the other answered.
-             // The transcripts first: nothing keeps one with the keys in it no longer known (`ThingAgents.keep`).
-             let agents = Result { try ThingAgents(home: GuestResident.homeDirectory, secrets: { nil }).forget() }
-             let things = Result { try ThingKeys.clearHere() }
-             let answered = Result { try AnsweredSecrets.shared.forget() }
-             try ControlSecrets().clearAll()
-             try things.get()
-             try answered.get()
-             try agents.get()
-         }) {
+         clearControlSecrets: @escaping @Sendable () throws -> Void = { try Connections.clearGiven() }) {
         self.store = store
         self.flow = flow
         self.op = onePassword
@@ -427,7 +426,7 @@ final class Connections {
             try clearControlSecrets()
             leftBehind.controlSecrets = nil
         } catch {
-            leftBehind.controlSecrets = "the controls' secrets, the Things' keys or what Topo read from 1Password could not be removed from this phone: \(error)"
+            leftBehind.controlSecrets = "the controls' secrets, the Things' keys, their agents' transcripts or what Topo read from 1Password could not be removed from this phone: \(error)"
         }
         sayUnforgotten()
     }
