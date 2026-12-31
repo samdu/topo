@@ -307,10 +307,12 @@ enum ThingCamera {
       if (style.visibility === 'hidden') continue;
       // A list left no height at all is the one most worth saying.
       if (!box.height && !(/auto|scroll/.test(style.overflowY) && e.scrollHeight > 1)) continue;
-      // What stays put over the page: a fixed box, or a sticky one held at its own edge. One as tall as the view is its ground.
-      const held = style.position === 'fixed' || style.position === 'sticky'
-        && (Math.abs(box.top - parseFloat(style.top)) < 1 || Math.abs(innerHeight - box.bottom - parseFloat(style.bottom)) < 1);
-      if (held && box.width > innerWidth / 2 && box.height < innerHeight * 0.9 && box.bottom > 0 && box.top < innerHeight) bars.push(box);
+      // What stays put over the page: a fixed box, or a sticky one at its own edge, which counts as
+      // still held there while the end of its section pushes it off. One as tall as the view is its ground.
+      const sticky = style.position === 'sticky', top = parseFloat(style.top), bottom = parseFloat(style.bottom);
+      const high = sticky && box.top - top < 1, low = sticky && innerHeight - box.bottom - bottom < 1;
+      if ((style.position === 'fixed' || high || low) && style.opacity !== '0' && box.width > innerWidth / 2 && box.height < innerHeight * 0.9 && box.bottom > 0 && box.top < innerHeight)
+        bars.push(high ? {top, bottom: top + box.height} : low ? {top: innerHeight - bottom - box.height, bottom: innerHeight - bottom} : box);
       if (/auto|scroll/.test(style.overflowY)) {
         if (e.scrollHeight > e.clientHeight + 1) {
           left.set(e, e.scrollHeight - e.clientHeight);
@@ -348,7 +350,7 @@ enum ThingCamera {
     if (above + below > innerHeight * 0.85) { also.push('what stays put leaves almost none of the page to see, and some of it is behind that in these'); above = below = 0; }
     const [rootY, bodyY] = [root, body].map(e => e ? getComputedStyle(e).overflowY : 'visible');
     // By the page as it was opened: made taller, it may have nothing to scroll.
-    if (innerHeight === camera.start) camera.locked = over > 1 && /hidden|clip/.test(own ? bodyY : rootY !== 'visible' ? rootY : bodyY);
+    if (!camera.high || innerHeight === camera.start) camera.locked = over > 1 && /hidden|clip/.test(own ? bodyY : rootY !== 'visible' ? rootY : bodyY);
     if (camera.locked) also.push('the page is longer than its view and its overflow is hidden, so the person cannot scroll to what is past their screen');
     const moving = document.getAnimations().filter(a => a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime)).length;
     const need = camera.stop ? 0 : Math.max(camera.page || over <= 1 ? 0 : over, ...[...left].filter(([e]) => !camera.shut.has(e)).map(([, hidden]) => hidden));

@@ -110,6 +110,7 @@ final class ThingCameraTests: XCTestCase {
         let pinned = "<div style='position:sticky;top:0;height:40vh;background:#000'></div>"
         let floating = "<div style='position:fixed;top:12px;left:16px;right:16px;height:48px;background:#000'></div><div style='position:fixed;bottom:20px;left:16px;right:16px;height:60px;background:#000'></div>"
         for (name, page) in [("pinned", pinned + rows(0..<60)),
+                             ("pushed", map + "<section><div style='position:sticky;top:0;height:280px;background:#000'></div>\(rows(0..<4))</section>" + rows(4..<60)),
                              ("floating", floating + map + rows(0..<60) + "<div style='height:100px'></div>"),
                              ("bars", bars + map + rows(0..<60) + "<div style='height:64px'></div>"),
                              ("the body scrolls", "<style>html,body{height:100%;overflow-x:hidden}</style>" + first + rows(0..<40)),
