@@ -76,6 +76,8 @@ import TopoCoreTesting
         let message = try #require(entry["message"] as? [String: Any]), content = try #require(message["content"] as? [[String: Any]])
         #expect(entry["uuid"] as? String == "claude-1" && message["id"] as? String == "claude-2" && message["model"] as? String == "claude-opus")
         #expect(content[0]["text"] as? String == "[hidden] it is")
+        let agent = try #require(ThingAgent(id: "a1", about: #"{"description":"things/packing: ask claude","model":"claude-opus"}"#, changed: then, bytes: 1))
+        #expect(agent.withoutSecrets { $0.replacingOccurrences(of: "claude", with: "[hidden]") }?.about == #"{"description":"things/packing: ask [hidden]","model":"claude-opus"}"#)
         #expect(content[1]["input"] as? [String: String] == ["type": "[hidden]", "model": "[hidden]"])
     }
 
