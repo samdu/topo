@@ -231,6 +231,60 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         #expect(again.heads == [TurnRef(device: hub, sequence: 300)])
     }
 
+    /// A screen reads the end again with every turn, and keeps what it has: the turns of the first
+    /// read are in every one after it. A mind, which reads only to answer, moves on.
+    @Test(arguments: [true, false]) func aReadUntilWholeLosesNoneOfWhatItGave(untilWhole: Bool) async throws {
+        var last = try await history()
+        let zone = Unwalked(db)
+        defer { zone.open() }
+        let log = TurnLog(database: zone, tail: TurnTail(patience: .milliseconds(50), limit: 40, untilWhole: untilWhole))
+        let first = try await log.read()
+        #expect(first.turns.count == 40)
+        for n in Int64(0)..<5 {
+            let asked = turn(phone, 301 + n, .person, parents: [last], minute: 700 + Double(n))
+            let reply = turn(hub, 300 + n, .assistant, parents: [asked.ref], minute: 700.5 + Double(n))
+            _ = try await db.save([asked.record, reply.record])
+            last = reply.ref
+            let read = try await log.read()
+            #expect(read.isComplete)
+            #expect(read.heads == [last])
+            #expect(read.turns.count == (untilWhole ? 42 + Int(n) * 2 : 40))
+            #expect(!untilWhole || Set(first.turns.keys).isSubset(of: read.turns.keys))
+        }
+    }
+
+    /// A phone's words are said once over what it read, so a read that is not sure is waited past:
+    /// until a turn settles it, or the feed is in.
+    @Test(arguments: [true, false]) func aReadUntilWholeIsNotAnsweredWithAnUnsureEnd(settled: Bool) async throws {
+        let last = try await history()
+        let late = turn(old, 31, .person, parents: [TurnRef(device: old, sequence: 30)], minute: -9000)
+        _ = try await db.save([late.record])
+        let zone = Unwalked(db)
+        defer { zone.open() }
+        let log = TurnLog(database: zone, tail: TurnTail(patience: .milliseconds(50), limit: 40, untilWhole: true))
+        let answered = Flag()
+        let reading = Task {
+            defer { _ = answered.set() }
+            return try await log.read()
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!answered.isSet)
+        if settled {
+            let reply = turn(hub, 300, .assistant, parents: [last, late.ref].sorted(), minute: 601)
+            _ = try await db.save([reply.record])
+            let read = try await reading.value
+            #expect(read.isComplete)
+            #expect(read.heads == [reply.ref])
+            #expect(read.turns.count < 100)
+        } else {
+            zone.open()
+            let read = try await reading.value
+            #expect(read.isComplete)
+            #expect(read.heads == [late.ref, last].sorted())
+            #expect(read.turns.count == 630)
+        }
+    }
+
     /// A reply of a device whose clock is a month behind is after what it answers all the same.
     @Test func aReplyDatedLongBeforeWhatItAnswersIsTheHead() async throws {
         let last = try await history()
@@ -241,6 +295,199 @@ private final class Unwalked: ForwardingDatabase, @unchecked Sendable {
         let read = try await TurnLog(database: store, tail: tail()).read()
         #expect(read.isComplete)
         #expect(read.heads == [reply.ref])
+    }
+
+    /// A device whose clock is a month behind continued the phone's last turn, and then wrote a
+    /// thousand more: its clock puts them all before that turn, and is not believed.
+    @Test func aTurnContinuedByAClockAMonthBehindIsNoHead() async throws {
+        let asked = TurnRef(device: phone, sequence: 1)
+        var turns: [Turn] = []
+        for n in 1...Int64(1007) {
+            var parents = n == 1 ? [] : [TurnRef(device: hub, sequence: n - 1)]
+            if n == 7 { parents.append(asked) }
+            turns.append(turn(hub, n, .assistant, parents: parents.sorted(), minute: Double(n) - 45_000))
+        }
+        turns.append(turn(phone, 1, .person, parents: [TurnRef(device: hub, sequence: 6)], minute: 0))
+        _ = try await db.save(turns.map(\.record))
+        let store = Unwalked(db)
+        let log = TurnLog(database: store, tail: tail())
+        let read = try await log.read()
+        #expect(!read.isComplete)
+        #expect(read.missing.contains(asked))
+        store.open()
+        #expect(try await eventuallyWhole(log).heads == [TurnRef(device: hub, sequence: 1007)])
+    }
+
+    /// A clock an hour behind puts the replies outside the window; they are read all the same.
+    @Test func repliesAnHourBehindAreReadUntilEveryTurnIsSettled() async throws {
+        let last = try await history(behind: 60)
+        for limit in 38...44 {
+            let store = Unwalked(db)
+            defer { store.open() }
+            let read = try await TurnLog(database: store, tail: tail(limit)).read()
+            #expect(read.isComplete)
+            #expect(read.heads == [last])
+        }
+    }
+
+    /// Typed while the phone was answering the one before: the answer continues that one alone,
+    /// and what was typed waits though its device has written since.
+    @Test func aTurnItsOwnDeviceWrotePastIsStillAHead() async throws {
+        let last = try await history()
+        let typed = turn(phone, 301, .person, parents: [last], minute: 601)
+        let answer = turn(phone, 302, .assistant, parents: [last], minute: 602)
+        _ = try await db.save([typed.record, answer.record])
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [typed.ref, answer.ref])
+    }
+
+    /// The same with the phone's clock set back, which puts both long before the window.
+    @Test func aTurnItsOwnDeviceWrotePastIsAHeadWithItsClockSetBack() async throws {
+        let last = try await history()
+        let typed = turn(phone, 301, .person, parents: [last], minute: -40_000)
+        let answer = turn(phone, 302, .assistant, parents: [last], minute: -39_999)
+        _ = try await db.save([typed.record, answer.record])
+        let store = Unwalked(db)
+        defer { store.open() }
+        let read = try await TurnLog(database: store, tail: tail()).read()
+        #expect(read.isComplete)
+        #expect(read.heads == [typed.ref, answer.ref])
+    }
+
+    /// A read of the end that says it is complete has the heads the whole log has, whatever the
+    /// clocks said, whoever was offline and whatever was answered out of turn.
+    /// One batch at a time: many at once keep the pool's threads from tests that go by the clock.
+    @Test(.serialized, arguments: 0..<4) func aCompleteEndHasTheWholeLogsHeads(batch: Int) async throws {
+        var complete = 0
+        for seed in (batch * 25)..<(batch * 25 + 25) {
+            var chance = Chance(seed: UInt64(seed))
+            let turns = madeUp(&chance)
+            let db = InMemoryRecordDatabase()
+            for start in stride(from: 0, to: turns.count, by: 200) {
+                _ = try await db.save(turns[start..<min(start + 200, turns.count)].map(\.record))
+            }
+            let store = Unwalked(db)
+            defer { store.open() }
+            let limit = [5, 20, 45].randomElement(using: &chance)!
+            let read = try await TurnLog(database: store, tail: TurnTail(patience: .milliseconds(1), limit: limit)).read()
+            guard read.isComplete else { continue }
+            complete += 1
+            let whole = Transcript(turns: turns)
+            #expect(read.heads == whole.heads, "seed \(seed)")
+        }
+        // Most are: a read that gave up on every log would hold the rest of this for nothing.
+        #expect(complete > 15)
+    }
+
+    /// Every device here has only ever read the end of the log, as a hub or a phone with no copy
+    /// has, and some write from a read made a while ago. What each writes over is still all that
+    /// was unanswered where it read, so a read of the end after it has the heads the whole log has.
+    @Test(.serialized, arguments: 0..<4) func logsWrittenFromShortReadsAreSettledLikeAnyOther(batch: Int) async throws {
+        var complete = 0, wrote = 0
+        for seed in (batch * 25)..<(batch * 25 + 25) {
+            var chance = Chance(seed: UInt64(1000 + seed))
+            let db = InMemoryRecordDatabase()
+            let store = Unwalked(db)
+            defer { store.open() }
+            let limit = chance.one(of: [3, 5, 20])
+            func short() -> TurnLog { TurnLog(database: store, tail: TurnTail(patience: .milliseconds(1), limit: limit)) }
+            let devices = (0..<chance.one(of: [2, 3, 5])).map { DeviceID("d\($0)") }
+            var logs: [DeviceID: TurnLog] = [:], writers: [DeviceID: TurnWriter] = [:]
+            var known: [DeviceID: Transcript] = [:], clock: [DeviceID: Double] = [:]
+            for device in devices {
+                let log = short()
+                logs[device] = log
+                writers[device] = try await log.writer(for: device)
+                clock[device] = chance.one(of: [0, 0, -60, 30, -40_000])
+            }
+            for minute in 0..<80 {
+                let device = chance.one(of: devices)
+                if known[device] == nil || !chance.happens(0.2) { known[device] = try await logs[device]!.read() }
+                let role: TurnRole = chance.happens(0.6) ? .person : .assistant
+                let at = start.addingTimeInterval((Double(minute) + clock[device]!) * 60)
+                do {
+                    _ = try await writers[device]!.append(role, "turn \(minute)", continuing: known[device]!, at: at)
+                    wrote += 1
+                } catch TurnLogError.incompleteTranscript { continue }
+            }
+            let read = try await short().read()
+            guard read.isComplete else { continue }
+            complete += 1
+            let whole = Transcript(turns: try await db.records(ofType: Turn.recordType).compactMap(Turn.init(record:)))
+            #expect(whole.isComplete)
+            #expect(read.heads == whole.heads, "seed \(seed)")
+        }
+        // Most are written and read: a rule that refused them all would hold the rest for nothing.
+        #expect(complete > 10)
+        #expect(wrote > 1000)
+    }
+
+    /// Numbers that come out the same for a seed (splitmix64).
+    private struct Chance: RandomNumberGenerator {
+        var state: UInt64
+        init(seed: UInt64) { state = seed }
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+        mutating func happens(_ share: Double) -> Bool { Double.random(in: 0..<1, using: &self) < share }
+        mutating func one<T>(of some: [T]) -> T { some.randomElement(using: &self)! }
+    }
+
+    /// A log written by a few devices as the app writes one: a person's turn continues the heads its
+    /// device knew, a reply those or the one turn it answers. Their clocks are off or set back, some
+    /// are away for a month, some write without having seen the others, and some turns are saved
+    /// long after they were said.
+    private func madeUp(_ chance: inout Chance) -> [Turn] {
+        let devices = (0..<chance.one(of: [2, 3, 4, 6])).map { DeviceID("d\($0)") }
+        let offsets: [Double] = chance.happens(0.3) ? [0] : [0, 0, 0, -8, -60, 30, -40_000, 40_000]
+        var clock: [DeviceID: Double] = [:]
+        for device in devices { clock[device] = chance.one(of: offsets) }
+        let stale: Double = chance.one(of: [0, 0.02, 0.2])
+        var all: [Turn] = [], known: [DeviceID: Set<TurnRef>] = [:], wrote: [DeviceID: Int64] = [:]
+        var minute = 0.0, active = devices
+        var parents: [TurnRef: [TurnRef]] = [:]
+        func heads(_ device: DeviceID) -> [TurnRef] {
+            let seen = known[device, default: []]
+            return seen.subtracting(seen.flatMap { parents[$0] ?? [] }).sorted()
+        }
+        func put(_ device: DeviceID, _ role: TurnRole, _ after: [TurnRef], late: Double = 0) -> TurnRef {
+            wrote[device, default: 0] += 1
+            let new = turn(device, wrote[device]!, role, parents: after, minute: minute + clock[device]! - late)
+            all.append(new)
+            parents[new.ref] = after
+            known[device, default: []].insert(new.ref)
+            return new.ref
+        }
+        for _ in 0..<chance.one(of: [30, 120, 300]) {
+            minute += chance.one(of: [0.0, 1, 1, 10])
+            if chance.happens(0.01) {
+                minute += 43_200
+                let count = Int.random(in: 1...devices.count, using: &chance)
+                active = Array(devices.shuffled(using: &chance).prefix(count))
+            }
+            let device = chance.one(of: active)
+            if !chance.happens(stale) { known[device] = Set(all.map(\.ref)) }
+            if chance.happens(0.5) {
+                let late: Double = chance.happens(0.2) ? chance.one(of: [60, 14_400]) : 0
+                let asked = put(device, .person, heads(device), late: late)
+                if chance.happens(0.5) {
+                    // Sometimes more is typed while the first is being answered.
+                    if chance.happens(0.2) { _ = put(device, .person, heads(device)) }
+                    _ = put(device, .assistant, [asked])
+                }
+            } else {
+                _ = put(device, .assistant, heads(device))
+            }
+            if chance.happens(0.02) { clock[device]! += chance.one(of: [-120.0, 120, -14_400]) }
+        }
+        return all
     }
 
     /// Fifteen devices over years: two that answer, one after the other, and thirteen that ask,
