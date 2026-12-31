@@ -173,4 +173,17 @@ final class ReaderPlaceTests: XCTestCase {
             }
         }
     }
+
+    /// Scratch: what a reply growing at the end does, with the fix and without.
+    func testScratchGrowthAtTheEnd() async throws {
+        let pane = Pane()
+        pane.writing = reply(201, "A new")
+        try await check(up: 0, "growing", on: pane) { pane in
+            for count in stride(from: 10, through: 200, by: 10) {
+                pane.writing = self.reply(201, String(repeating: "A new reply. ", count: count))
+                try await self.pause(30)
+                print("[grow] off \(PlaceLog.off) \(count) below \(Int(pane.made.seen.below)) \(pane.made.place)")
+            }
+        }
+    }
 }
