@@ -4,6 +4,28 @@ import TopoCore
 /// The transcript, read-only, on whatever screen it is given. The phone, the
 /// watch and the TV all show the same turns in the same order; what changes
 /// between them is the `Look` each platform defaults to.
+@MainActor enum PlaceProbe {
+    static var frames: [TurnRef: CGRect] = [:]
+    static var variant = 0
+    static var log: [String] = []
+}
+
+struct ProbeSettled: ViewModifier {
+    @State private var at: TurnRef?
+    @State private var any: AnyHashable?
+    @ViewBuilder func body(content: Content) -> some View {
+        #if os(iOS)
+        switch PlaceProbe.variant {
+        case 2: content.scrollPosition(id: $at, anchor: .top).onChange(of: at) { PlaceProbe.log.append("at \($1?.sequence ?? -1)") }
+        case 3: content.scrollPosition(id: $any, anchor: .top).onChange(of: any) { PlaceProbe.log.append("any \(($1?.base as? TurnRef)?.sequence ?? -1)") }
+        default: content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
 struct TranscriptView: View {
     let turns: [Turn]
     /// The reply being written, drawn as the newest turn: apart from the log's, so that a piece of
@@ -82,8 +104,15 @@ struct TranscriptView: View {
     final class MadeRows {
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
-        /// Whether the reader is at the end (`ReaderAtEnd`).
-        var atEnd = true
+        #if os(iOS)
+        /// Where the reader is, which only a scroll changes: a layout moves the turns under them.
+        var place = ReaderPlace.end
+        /// Where each made turn is on what is seen of the transcript, and how much of that there is.
+        var frames: [TurnRef: CGRect] = [:]
+        var seen = ReaderPlace.Seen(height: 0, below: 0)
+        /// A finger has the transcript, or it is running on from one.
+        var held = false
+        #endif
     }
 
     var body: some View {
@@ -91,13 +120,20 @@ struct TranscriptView: View {
         return ScrollViewReader { proxy in
             scrolled(drawing)
             #if os(iOS)
-            .onScrollGeometryChange(for: ReaderAtEnd.self) { ReaderAtEnd($0) } action: { was, now in
-                made.atEnd = now.holds(after: was, held: made.atEnd)
+            .onScrollGeometryChange(for: ReaderPlace.Seen.self) { .init($0) } action: { was, now in
+                made.seen = now
+                if now.size != was.size { keep(proxy) }
+            }
+            .onScrollPhaseChange { was, now in
+                made.held = now == .interacting || now == .tracking || now == .decelerating
+                // A scroll to the end is to the end wherever the heights it was aimed by had it stop.
+                guard now == .idle, was != .animating || made.place != .end else { return }
+                made.place = .of(made.frames, seen: made.seen) ?? made.place
             }
             // The control takes its room from the inset, which moves no turn, so the last would be
             // behind it. After the pass that lays it out; a reader further up is left there.
             .onChange(of: lineStands) { _, stands in
-                guard stands, made.atEnd else { return }
+                guard stands, made.place == .end else { return }
                 DispatchQueue.main.async { scroll(proxy, animated: false) }
             }
             #endif
@@ -168,6 +204,7 @@ struct TranscriptView: View {
                         VStack(alignment: .leading, spacing: 0) { drawing.drawn(row) }
                     }
                 }
+                .scrollTargetLayout(isEnabled: PlaceProbe.variant == 2 || PlaceProbe.variant == 3)
                 ForEach(queued.before) { queued($0, drawing) }
                 if let draft, draft.drawer == .row {
                     DraftRow(draft: draft).id(Self.draftID)
@@ -184,6 +221,7 @@ struct TranscriptView: View {
             .background(alignment: .top) { lowering }
             #endif
         }
+        .modifier(ProbeSettled())
         #if os(iOS)
         // A drag down the transcript takes the keyboard down with the finger.
         .scrollDismissesKeyboard(.interactively)
@@ -280,8 +318,30 @@ struct TranscriptView: View {
         turn.reply.map { AnyHashable($0.ref) } ?? workEnd(turn.nonce) ?? AnyHashable(turn.id)
     }
 
+    #if os(iOS)
+    /// Puts the reader back where they were, after the transcript is laid out at another size.
+    private func keep(_ proxy: ScrollViewProxy) {
+        guard !made.held else { return }
+        let put: @MainActor () -> Void = {
+            switch made.place {
+            case .end: scroll(proxy, animated: false)
+            case .turn(let ref, let along): proxy.scrollTo(ref, anchor: UnitPoint(x: 0, y: along))
+            }
+        }
+        switch PlaceProbe.variant {
+        case 5: DispatchQueue.main.async { put() }
+        case 6: put(); DispatchQueue.main.async { put() }
+        case 7: withTransaction(\.disablesAnimations, true) { put() }; DispatchQueue.main.async { put() }
+        default: break
+        }
+    }
+    #endif
+
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
+        #if os(iOS)
+        made.place = .end
+        #endif
         if animated {
             withAnimation { proxy.scrollTo(end, anchor: .bottom) }
         } else {
@@ -290,26 +350,42 @@ struct TranscriptView: View {
     }
 }
 
-/// Whether the reader is at the transcript's end, from one look at the scroll to the next. Only a
-/// scroll takes them from it: room taken under the turns, by the keyboard or a control over the
-/// pane, puts the end further down with nobody having moved, and it is brought back to them.
-struct ReaderAtEnd: Equatable {
-    /// How much of the content is below what is seen.
-    var below: CGFloat
-    var offset: CGFloat
+/// Where the reader is in the transcript: at its end, or so far along a turn.
+enum ReaderPlace: Equatable {
+    case end
+    /// The point this share of the way down the turn is the same share of the way down the screen: one
+    /// number that still says where the turn was when both have another height.
+    case turn(TurnRef, along: CGFloat)
 
     /// How far the end can be under the screen's edge, in points, with the reader still at it.
     static let near: CGFloat = 40
 
-    func holds(after was: ReaderAtEnd, held: Bool) -> Bool {
-        below < Self.near || (held && offset == was.offset)
+    struct Seen: Equatable {
+        var size = CGSize.zero
+        /// How much of the content is below what is seen.
+        var below: CGFloat
+        var height: CGFloat { size.height }
+
+        init(height: CGFloat, below: CGFloat) { (size, self.below) = (CGSize(width: 0, height: height), below) }
+    }
+
+    /// The end where that is near, or the turn that is on the screen whole or fills it, or the one nearest to either.
+    static func of(_ frames: [TurnRef: CGRect], seen: Seen) -> ReaderPlace? {
+        if seen.below < near { return .end }
+        let along = frames.compactMap { ref, frame -> (TurnRef, CGFloat)? in
+            guard frame.maxY > 0, frame.minY < seen.height, abs(seen.height - frame.height) >= 1 else { return nil }
+            return (ref, frame.minY / (seen.height - frame.height))
+        }
+        return along.min { abs($0.1 - 0.5) < abs($1.1 - 0.5) }.map { .turn($0.0, along: min(max($0.1, -1), 2)) }
     }
 }
 
 #if os(iOS)
-extension ReaderAtEnd {
+extension ReaderPlace.Seen {
     init(_ geometry: ScrollGeometry) {
-        self.init(below: geometry.contentSize.height - geometry.visibleRect.maxY, offset: geometry.contentOffset.y)
+        size = CGSize(width: geometry.containerSize.width,
+                      height: geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
+        below = geometry.contentSize.height - geometry.contentOffset.y - geometry.contentInsets.top - size.height
     }
 }
 #endif
@@ -609,7 +685,12 @@ struct RowDrawing {
             TurnRow(turn: turn, replay: replay, actions: actions, cue: cue?.reply == turn.ref ? cue : nil,
                     askAgain: askAgain(turn), between: between(turn)).equatable()
                 .onAppear { made.turns.insert(turn.ref) }
+                #if os(iOS)
+                .onDisappear { made.turns.remove(turn.ref); made.frames[turn.ref] = nil; PlaceProbe.frames[turn.ref] = nil }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[turn.ref] = $0; PlaceProbe.frames[turn.ref] = $0 }
+                #else
                 .onDisappear { made.turns.remove(turn.ref) }
+                #endif
         case .work(let nonce):
             workRow(nonce)
         }
