@@ -45,8 +45,8 @@ import TopoCoreTesting
         #expect(Self.ran(Self.macA, Self.phone).wait(for: Self.phone, sentBy: Self.phone, skippingMacs: true) == 0)
     }
 
-    /// Mutant: a read of the log's end alone forgetting the Mac that last answered before it.
-    @Test func aReadOfTheLogsEndKeepsWhoRanBeforeIt() {
+    /// Mutant: a read of a part of the log forgetting the Mac whose replies are outside it.
+    @Test func aReadOfAPartKeepsWhoRanOutsideIt() {
         var order = Self.ran(Self.macA, Self.phone)
         order.note([Self.turn(Self.pad, 9, .assistant, at: 50), Self.turn(Self.phone, 9, .person, at: 60)])
         #expect(order.ran == [Self.pad, Self.macA, Self.phone])

@@ -22,7 +22,7 @@ public struct ClaimOrder: Sendable, Equatable {
     public init() {}
     public init(_ turns: some Sequence<Turn>) { note(turns) }
 
-    /// Takes in the replies of `turns`, a read of the log or of its end.
+    /// Takes in the replies of `turns`, a read of the whole log or of a part of it.
     public mutating func note(_ turns: some Sequence<Turn>) {
         var newest: [DeviceID: Date] = [:]
         for turn in turns where turn.role == .assistant {
@@ -30,7 +30,7 @@ public struct ClaimOrder: Sendable, Equatable {
         }
         guard !newest.isEmpty else { return }
         let read = newest.sorted { ($0.value, $1.key.rawValue) > ($1.value, $0.key.rawValue) }.map(\.key)
-        // A read of the log's end alone says nothing of a device that last answered before it.
+        // A read of a part says nothing of a device whose replies are all outside it.
         ran = read + ran.filter { newest[$0] == nil }
     }
 
