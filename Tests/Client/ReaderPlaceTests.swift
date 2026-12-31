@@ -14,6 +14,8 @@ final class ReaderPlaceTests: XCTestCase {
         var inset: CGFloat = 100
         var landed: [Turn] = []
         var writing: Turn?
+        var jumps = 0
+        var draft: Draft?
         @ObservationIgnored let made = TranscriptView.MadeRows()
     }
 
@@ -22,7 +24,7 @@ final class ReaderPlaceTests: XCTestCase {
         let turns: [Turn]
 
         var body: some View {
-            TranscriptView(turns: turns + pane.landed, writing: pane.writing, made: pane.made)
+            TranscriptView(turns: turns + pane.landed, writing: pane.writing, draft: pane.draft, jumps: pane.jumps, made: pane.made)
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: pane.inset) }
                 .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 60) }
                 .frame(width: pane.size.width, height: pane.size.height)
@@ -54,7 +56,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// Opens at the end, scrolls `up` from it as a finger does, changes the pane, and says where the
     /// words that were on the line are from it: nothing for a reader who was at the end and is.
-    private func check(up: CGFloat, _ name: String, on pane: Pane = Pane(), _ change: (Pane) async throws -> Void) async throws {
+    private func check(up: CGFloat, _ name: String, on pane: Pane = Pane(), endsAtTheEnd: Bool = false, _ change: (Pane) async throws -> Void) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
@@ -77,6 +79,7 @@ final class ReaderPlaceTests: XCTestCase {
         try await change(pane)
         try await pause(900)
         let at = "up \(Int(up)), \(name)"
+        if endsAtTheEnd { return XCTAssertLessThan(abs(made.seen.below), ReaderPlace.near, "\(at): the end is not on the screen") }
         switch try XCTUnwrap(was, at) {
         case .end:
             XCTAssertEqual(up, 0, "\(at): the scroll up did not leave the end")
@@ -157,6 +160,47 @@ final class ReaderPlaceTests: XCTestCase {
             pane.size.width = 400
             try await self.pause(100)
             pane.landed = [self.reply(201, String(repeating: "A new reply. ", count: 80))]
+        }
+    }
+
+    /// Back at the end by the way back, the row they were reading has no hold on the next layout.
+    func testTheWayBackThenALayoutIsStillTheEnd() async throws {
+        for up in places.dropFirst() {
+            let pane = Pane()
+            try await check(up: up, "then the way back", on: pane, endsAtTheEnd: true) { pane in
+                pane.jumps += 1
+                try await self.pause(1200)
+                pane.inset = 400
+                try await self.pause(700)
+                pane.size.width = 420
+                try await self.pause(700)
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 600) }
+            }
+        }
+    }
+
+    /// The keyboard has the words from the row and gives them back: a reader further up is left there,
+    /// and one at the end is kept at it. A turn sent takes either to it.
+    func testTheKeyboardLeavesAReaderFurtherUpAndASentTurnDoesNot() async throws {
+        func draft(_ text: String, typing: Bool, sending: Bool = false) -> Draft {
+            Draft(text: .constant(text), typing: .constant(typing), sending: sending, row: typing)
+        }
+        for up in places {
+            try await check(up: up, "typed and left") { pane in
+                pane.draft = draft("", typing: false)
+                try await self.pause(300)
+                (pane.inset, pane.draft) = (400, draft("", typing: true))
+                try await self.pause(500)
+                pane.draft = draft("bins", typing: true)
+                try await self.pause(300)
+                (pane.inset, pane.draft) = (100, draft("bins", typing: false))
+                try await self.pause(500)
+            }
+        }
+        try await check(up: 3000, "sent", endsAtTheEnd: true) { pane in
+            pane.draft = draft("bins", typing: true)
+            try await self.pause(300)
+            pane.draft = draft("bins", typing: false, sending: true)
         }
     }
 
