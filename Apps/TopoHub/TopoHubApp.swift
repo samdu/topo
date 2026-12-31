@@ -142,7 +142,7 @@ struct MindSection: View {
                 .toggleStyle(.switch)
                 .help("This Mac answers your turns while it is awake. Off, the phone answers.")
             if hub.mindOn {
-                Picker("Model", selection: Binding(get: { hub.model }, set: { hub.choose($0) })) {
+                Picker("Model", selection: $hub.model) {
                     ForEach(ClaudeModel.allCases) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)

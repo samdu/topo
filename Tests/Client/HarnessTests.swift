@@ -1,5 +1,6 @@
 import AVFoundation
 import CloudKit
+import Observation
 import TopoAuth
 import TopoCore
 import TopoCoreTesting
@@ -1431,8 +1432,12 @@ final class HarnessIntegrationTests: XCTestCase {
         await phone.send("bins?")
         let said = try await ModelChoice.read(from: db)
         XCTAssertEqual(said, .fable)
+        // The head and the slider are drawn from `model`, so they are told of the pad's choice.
+        let redrawn = expectation(description: "the model's views told")
+        withObservationTracking { _ = phone.model } onChange: { redrawn.fulfill() }
         await phone.refresh()
         XCTAssertEqual(phone.model, .fable)
+        await fulfillment(of: [redrawn], timeout: 1)
     }
 
     /// A choice the zone could not be given is given it by a later read of the log.

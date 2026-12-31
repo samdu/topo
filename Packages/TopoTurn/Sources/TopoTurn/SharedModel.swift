@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import TopoCore
 
 /// The conversation's model as this device holds it: a copy of the choice in the zone
@@ -8,7 +9,10 @@ import TopoCore
 /// stands over the record only while it holds a choice made here, later than the record's, that
 /// the record has not been given yet (`isUnsaid`, kept between launches with when it was made).
 /// So a device whose copy is behind takes the record's and never writes its own over it.
+///
+/// `model` is observed: a view that draws it is drawn again when another device's choice is taken.
 @MainActor
+@Observable
 public final class SharedModel {
     /// Where the copy is kept, as the family's alias (`ClaudeModel.rawValue`).
     public nonisolated static let key = "model"
@@ -23,11 +27,14 @@ public final class SharedModel {
     private let uptime: () -> TimeInterval
     /// Counts what makes a read of the record begun earlier older than the copy: a choice made
     /// here, one that has landed in the record, and one taken from it.
-    public private(set) var changes = 0
+    @ObservationIgnored public private(set) var changes = 0
     /// The save under way, which goes on to say whatever is chosen while it is out.
-    private var saying: Task<Void, Never>?
-    private var failures = 0
-    private var notBefore: TimeInterval = -.infinity
+    @ObservationIgnored private var saying: Task<Void, Never>?
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var notBefore: TimeInterval = -.infinity
+    /// The copy, nil where no choice was ever made or taken: read from the defaults once, and
+    /// written to them at each change (`keep`).
+    private var kept: ClaudeModel?
 
     /// `now` is when a choice is made, set against other devices' choices; `uptime` is what the
     /// wait between tries is measured on. Tests move both.
@@ -37,11 +44,15 @@ public final class SharedModel {
         self.database = database
         self.now = now
         self.uptime = uptime
+        kept = defaults.string(forKey: Self.key).flatMap(ClaudeModel.init(setting:))
     }
 
     public var model: ClaudeModel { kept ?? .default }
 
-    private var kept: ClaudeModel? { defaults.string(forKey: Self.key).flatMap(ClaudeModel.init(setting:)) }
+    private func keep(_ model: ClaudeModel) {
+        kept = model
+        defaults.set(model.rawValue, forKey: Self.key)
+    }
 
     private var unsaidSince: Date? {
         get { defaults.object(forKey: Self.unsaidKey) as? Date }
@@ -59,7 +70,7 @@ public final class SharedModel {
     public func choose(_ model: ClaudeModel) {
         changes += 1
         unsaidSince = now()
-        defaults.set(model.rawValue, forKey: Self.key)
+        keep(model)
         (failures, notBefore) = (0, -.infinity)
     }
 
@@ -84,8 +95,17 @@ public final class SharedModel {
         guard let said = ModelChoice.said(by: record), said != kept else { return false }
         let was = model
         changes += 1
-        defaults.set(said.rawValue, forKey: Self.key)
+        keep(said)
         return said != was
+    }
+
+    /// One read of the record for a device that reads no log with it (the Mac's menu): its choice
+    /// taken, and one made here that waits to be said, said by `device`. A read that fails changes
+    /// nothing.
+    public func follow(by device: DeviceID) async {
+        let since = changes
+        if let read = try? await database.fetch([ModelChoice.recordID]) { take(read[ModelChoice.recordID], since: since) }
+        if needsSaying { await say(by: device) }
     }
 
     /// Makes the record say, by `device`, a choice made here, if there is one it has not been

@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import Testing
+import os
 import TopoCore
 import TopoCoreTesting
 @testable import TopoTurn
@@ -32,6 +34,40 @@ import TopoCoreTesting
         #expect(other.model == .fable)
         #expect(!other.isUnsaid)
         #expect(try await follow(other, db) == false)
+    }
+
+    /// What draws the model is told when it changes: by a choice made here, and by another device's.
+    /// Mutant: `model` read from the defaults, which tells nobody.
+    @Test func aViewOfTheModelIsToldOfAChoiceMadeHereAndOfOneTaken() async throws {
+        let db = InMemoryRecordDatabase()
+        let menu = SharedModel(defaults: defaults(), database: db), other = SharedModel(defaults: defaults(), database: db)
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        func watch() { withObservationTracking { _ = menu.model } onChange: { told.withLock { $0 += 1 } } }
+        watch()
+        menu.choose(.opus)
+        #expect(told.withLock { $0 } == 1)
+        await menu.say(by: phone)
+        other.choose(.fable)
+        await other.say(by: pad)
+        watch()
+        await menu.follow(by: phone)
+        #expect(told.withLock { $0 } == 2)
+        #expect(menu.model == .fable)
+    }
+
+    /// The Mac's menu, which reads no log: one round takes another device's choice, and says one
+    /// made here that waits.
+    @Test func aRoundOfFollowingTakesTheZonesChoiceAndSaysOneMadeHere() async throws {
+        let db = InMemoryRecordDatabase()
+        try await ModelChoice.say(.opus, at: Date(timeIntervalSinceNow: -60), by: pad, to: db)
+        let menu = SharedModel(defaults: defaults(), database: db)
+        await menu.follow(by: phone)
+        #expect(menu.model == .opus)
+        menu.choose(.fable)
+        await menu.follow(by: phone)
+        #expect(menu.model == .fable)
+        #expect(!menu.isUnsaid)
+        #expect(try await ModelChoice.read(from: db) == .fable)
     }
 
     /// Mutant: a device whose copy is behind saying it, which undoes the newer choice.
