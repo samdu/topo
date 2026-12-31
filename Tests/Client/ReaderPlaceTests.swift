@@ -256,8 +256,8 @@ final class ReaderPlaceTests: XCTestCase {
         defer { (PlaceLog.off, PlaceLog.held, PlaceLog.wakes) = (false, false, false) }
         let last = AnyHashable(TurnRef(device: DeviceID("phone"), sequence: 200))
         for round in 1...200 {
-            for up in round <= 80 ? [0.0, 800] : [0.0] {
-                for arm in round <= 80 ? ["heldwake", "nowwake"] : ["nowwake"] {
+            for up in [0.0] {
+                for arm in round <= 80 ? ["held", "heldwake", "nowwake"] : ["nowwake"] {
                     (PlaceLog.off, PlaceLog.held, PlaceLog.wakes) = (false, arm.hasPrefix("held"), arm.hasSuffix("wake"))
                     let key = "\(arm)/\(Int(up))"
                     var count = counts[key] ?? Count()
@@ -315,17 +315,13 @@ final class ReaderPlaceTests: XCTestCase {
                     Trace.add("== turn"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
                     try await watch(1100)
                     Trace.add("== back"); withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
-                    try await watch(1600)
+                    try await watch(1300)
                     let blank = isBlank()
                     count.woken += made.woken
                     count.runs += 1; count.wrong += wrong; count.worst = max(count.worst, wrong)
                     if wrong > 200 { count.slow += 1 }
                     if blank { count.blank += 1 }
                     if right(), abs(made.seen.below) > ReaderPlace.near, up == 0 { count.phantom += 1 }
-                    if made.woken > 0 {
-                        print("[woken] \(key) round \(round) times \(made.woken) right \(right()) blank \(blank): \(state())")
-                        if count.traced < 3 { count.traced += 1; for line in Trace.lines.suffix(80) { print("[trace \(key) \(round)] \(line)") } }
-                    }
                     if blank || !right() {
                         count.bad += 1
                         if arm != "off" || blank {

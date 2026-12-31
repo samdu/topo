@@ -113,7 +113,6 @@ struct TranscriptView: View {
     @State var made = MadeRows()
     /// Scratch.
     @State private var redraws = 0
-    @State private var rebuilt = 0
     @State private var redrawsAndScrolls = 0
     @State private var redrawsAndScrollsSlowly = 0
     @State private var nudge: CGFloat = 0
@@ -220,8 +219,8 @@ struct TranscriptView: View {
             }
             #endif
             .onAppear {
+                scroll(proxy, animated: false)
                 #if os(iOS)
-                if made.place == .end { scroll(proxy, animated: false) } else { put(proxy) }
                 PlaceLog.shared.start(made)
                 made.tryout = { wake(proxy, $0) }
                 #endif
@@ -278,7 +277,7 @@ struct TranscriptView: View {
             // The chat is drawn before the log is read. The scroll view the log's turns arrive in is
             // a new one, which opens at their end: a scroll to the end of an old one is aimed by the
             // heights the lazy stack guesses for rows it has not made, and can stop short.
-            .id([newest == nil ? 0 : 1, rebuilt])
+            .id(newest == nil)
         }
     }
 
@@ -435,7 +434,7 @@ struct TranscriptView: View {
                 try? await Task.sleep(for: .milliseconds(wait))
                 if Task.isCancelled || made.settle == nil { return }
                 if made.isBack { break }
-                if PlaceLog.wakes, made.turns.isEmpty, made.phase == .idle { made.woken += 1; made.frames = [:]; rebuilt += 1; Trace.add("#\(made.tag) rebuilt") } else { made.settle?() }
+                if PlaceLog.wakes, made.turns.isEmpty, made.phase == .idle { made.woken += 1; wake(proxy, 1) } else { made.settle?() }
             }
             made.settle = nil
         }
