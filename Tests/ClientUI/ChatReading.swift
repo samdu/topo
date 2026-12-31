@@ -17,6 +17,8 @@ enum ChatReading {
         var presence: Double?
         var contentBottom: Double?
         var jumpCrossings: Int?
+        /// How many times the chat, then any turn's row, has been run.
+        var runs: [Int]?
         /// The addresses taps on a reply's links asked to be opened, in order.
         var opened: [String]?
         /// Whether the guest's home is mounted in this launch.
@@ -209,6 +211,14 @@ enum ChatReading {
     static func poll(_ app: TopoApplication, timeout: TimeInterval, _ wanted: (Chat, Topo) -> Bool) -> (Chat, Topo)? {
         var seen: Chat?
         return poll(app, timeout: timeout, seen: &seen, wanted)
+    }
+
+    /// Waits, bounded, for the guest's home to be mounted, which is after everything the guest runs
+    /// from has downloaded and it has booted. Answers whether it was.
+    static func guestUp(_ app: TopoApplication, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while chat(app)?.guestHome != true, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.5)) }
+        return chat(app)?.guestHome == true
     }
 
     /// The field in the glass. A vertically growing `TextField` is a text view to XCUITest, and a

@@ -56,8 +56,8 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// it, and what a command that answers a secret answered left out, with what was answered later
     /// by a call that names a file the answer was put in, by the command or by Claude Code. It works line by line on what the JSON holds
     /// and not on its text, so what is kept is JSON still; a line that is not, the last of an
-    /// agent cut off, is left out. A secret `hide` does not know that a command printed some
-    /// other way stays.
+    /// agent cut off, is left out. What the app answered itself
+    /// `hide` knows, wherever it went; the calls are followed as well for one it has let go.
     public static func withoutSecrets(_ transcript: Data, hide: @escaping (String) -> String) -> Data {
         var cleaning = Cleaning(hide: hide)
         var kept = Data()
@@ -95,16 +95,37 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
                 note(filesIn: second)
                 entry["toolUseResult"] = ThingAgent.leftOut
             }
-            return cleaned(entry) as? [String: Any] ?? [:]
+            return cleaned(entry, at: .entry) as? [String: Any] ?? [:]
         }
 
         private func results(in entry: [String: Any]) -> [String] {
             ((entry["message"] as? [String: Any])?["content"] as? [Any] ?? []).compactMap { ($0 as? [String: Any])?["tool_use_id"] as? String }
         }
 
-        private mutating func cleaned(_ value: Any) -> Any {
+        /// Where Claude Code's own words are, and not what anyone said: what it goes on with an agent by.
+        private enum Place {
+            case entry, message, block, other
+            var own: Set<String> {
+                switch self {
+                // What is said about an agent is one too, and names the model it goes on with.
+                case .entry: ["type", "uuid", "parentUuid", "sessionId", "agentId", "timestamp", "version", "requestId", "model"]
+                case .message: ["id", "type", "role", "model"]
+                case .block: ["id", "type", "tool_use_id", "name"]
+                case .other: []
+                }
+            }
+            func inside(_ key: String) -> Place {
+                switch (self, key) {
+                case (.entry, "message"): .message
+                case (.message, "content"): .block
+                default: .other
+                }
+            }
+        }
+
+        private mutating func cleaned(_ value: Any, at place: Place = .other) -> Any {
             if let text = value as? String { return hide(text) }
-            if let list = value as? [Any] { return list.map { cleaned($0) } }
+            if let list = value as? [Any] { return list.map { cleaned($0, at: place) } }
             guard var object = value as? [String: Any] else { return value }
             if object["type"] as? String == "tool_use", let id = object["id"] as? String, let input = object["input"] {
                 let said = strings(in: input)
@@ -121,7 +142,7 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             }
             var clean: [String: Any] = [:]
             // The model's own signature is checked when it is sent back, and holds no words.
-            for (key, value) in object { clean[key] = key == "signature" ? value : cleaned(value) }
+            for (key, value) in object { clean[key] = key == "signature" || (place.own.contains(key) && value is String) ? value : cleaned(value, at: place.inside(key)) }
             return clean
         }
 

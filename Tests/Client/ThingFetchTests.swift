@@ -451,6 +451,74 @@ final class ThingFetchTests: XCTestCase {
         XCTAssertEqual(vault.reads.count, 2)
     }
 
+    /// `op` for `ThingSecrets` alone: it counts, and holds its answer back while it is shut.
+    private actor Slow {
+        private(set) var runs = 0
+        private var shut: Bool, reply: ToolReply, waiting: [CheckedContinuation<Void, Never>] = []
+        init(shut: Bool = false, _ reply: ToolReply) { (self.shut, self.reply) = (shut, reply) }
+        func open() { shut = false; waiting.forEach { $0.resume() }; waiting = [] }
+        func run() async -> ToolReply {
+            runs += 1
+            if shut { await withCheckedContinuation { waiting.append($0) } }
+            return reply
+        }
+    }
+    private final class Clock: @unchecked Sendable { nonisolated(unsafe) var now = Date(timeIntervalSince1970: 0) }
+    private static let shown = "item | \(itemID) | One | LOGIN | Home\n"
+
+    /// A page that gives up before `op` answers is let go at once, and the next is answered by what
+    /// that run found. Mutants: a wait that ends only with the run; a name looked up each time.
+    func testARequestCalledOffLeavesAndTheRunGoesOn() async throws {
+        let op = Slow(shut: true, .ok(Self.shown))
+        let secrets = ThingSecrets(connection: { "one" }, secret: { _ in await op.run() })
+        let first = Task { [item] in try await secrets.names(of: item) }
+        while await op.runs == 0 { await Task.yield() }
+        first.cancel()
+        do {
+            _ = try await first.value
+            XCTFail("answered though it was called off")
+        } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        await op.open()
+        for _ in 0..<5 {
+            let names = try await secrets.names(of: item)
+            XCTAssertEqual(names, .init(vault: "Home", item: "One", field: "credential"))
+        }
+        let runs = await op.runs
+        XCTAssertEqual(runs, 1)
+    }
+
+    /// What is no key is a refusal like another, and each one stands twice as long, to ten minutes:
+    /// asked every second for an hour. Mutants: only what `op` refuses kept; a wait that does not grow.
+    func testARefusalStandsLongerEachTime() async throws {
+        for reply in [ToolReply.ok("two\nlines"), .failed("no such field")] {
+            let op = Slow(reply), clock = Clock()
+            let secrets = ThingSecrets(now: { clock.now }, connection: { "one" }, secret: { _ in await op.run() })
+            for _ in 0..<3600 {
+                do {
+                    _ = try await secrets.value(of: item)
+                    XCTFail("answered")
+                } catch { XCTAssertTrue(error is ThingRefusal) }
+                clock.now += 1
+            }
+            // At 0, 30, 90, 210, 450 and 930 seconds, and every ten minutes from there.
+            let runs = await op.runs
+            XCTAssertEqual(runs, 10)
+        }
+    }
+
+    /// The same for a key its address goes on refusing.
+    func testAKeyItsAddressRefusesIsReadLessOften() async throws {
+        let op = Slow(.ok("s3cret")), clock = Clock()
+        let secrets = ThingSecrets(now: { clock.now }, connection: { "one" }, secret: { _ in await op.run() })
+        for _ in 0..<3600 {
+            _ = try await secrets.value(of: item)
+            await secrets.forget(item)
+            clock.now += 1
+        }
+        let runs = await op.runs
+        XCTAssertEqual(runs, 10)
+    }
+
     func testAPastedReferenceIsNoKeyAndAllowsNothing() throws {
         let pasted = ThingQuestion(slug: "a", title: "Mine", reach: try thing(keyed).reaches[0], keys: kept.keys)
         XCTAssertThrowsError(try pasted.give(item))
@@ -463,6 +531,74 @@ final class ThingFetchTests: XCTestCase {
         vault.set(shown: OnePasswordExit(status: 0, output: #"{"id":"\#(Self.itemID)","title":"One","category":"LOGIN","vault":{"id":"\#(Self.vaultID)","name":"Work | Mine"}}"#, errors: ""))
         let names = try await secrets.names(of: item)
         XCTAssertEqual(names, .init(vault: Self.vaultID, item: "One | LOGIN | Work | Mine", field: "credential"))
+    }
+
+    /// A page that loads itself again, as one may every minute, does not bring back a question the
+    /// person said no to.
+    func testAPageThatLoadsItselfAgainDoesNotAskAgain() async throws {
+        let host = ThingHost(try thing(keyed), fetch: fetch)
+        var put = 0
+        host.ask = { if let question = $0 { put += 1; Task { question.answer(nil) } } }
+        let web = try await opened(host)
+        let once = "try { await topo.fetch('https://one.example/'); return 'sent'; } catch (error) { return String(error); }"
+        _ = try await run(once, in: web)
+        XCTAssertEqual(put, 1)
+        let again = expectation(description: "loaded again")
+        host.failed = { if $0 == nil { again.fulfill() } }
+        _ = try? await run("location.reload()", in: web)
+        await fulfillment(of: [again], timeout: 30)
+        let refused = try await run(once, in: web)
+        XCTAssertTrue(refused?.contains("no key has been given") == true, refused ?? "nil")
+        XCTAssertEqual(put, 1)
+        XCTAssertTrue(StubServer.seen.isEmpty)
+    }
+
+    /// One called off while its key is asked for is not sent when the key comes, which is kept for
+    /// the next; and it holds no place.
+    func testARequestCalledOffIsNotSent() async throws {
+        let host = ThingHost(try thing(keyed), fetch: fetch)
+        var put: [ThingQuestion] = []
+        host.ask = { if let question = $0 { put.append(question) } }
+        let web = try await opened(host)
+        let ended = try await run("""
+        const said = [];
+        const gone = AbortSignal.abort();
+        await topo.fetch('https://two.example/', {signal: gone}).catch(error => said.push(error.name));
+        const stop = new AbortController();
+        const out = Array.from({length: 8}, () => topo.fetch('https://one.example/', {method: 'POST', body: 'x', signal: stop.signal}).catch(error => error.name));
+        await new Promise(done => setTimeout(done, 500));
+        stop.abort();
+        said.push(...new Set(await Promise.all(out)));
+        await new Promise(done => setTimeout(done, 300));
+        said.push((await topo.fetch('https://two.example/free')).status);
+        return said.join(' ');
+        """, in: web)
+        XCTAssertEqual(ended, "AbortError AbortError 200")
+        XCTAssertEqual(put.count, 1)
+        try XCTUnwrap(put.first).give("secret")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(StubServer.seen.map(\.url), ["https://two.example/free"])
+        let next = try await run("return String((await topo.fetch('https://one.example/next')).status)", in: web)
+        XCTAssertEqual(next, "200")
+        XCTAssertEqual(put.count, 1)
+        XCTAssertEqual(StubServer.seen.last?.headers["X-Key"], "k secret")
+    }
+
+    /// Five megabytes each way, to the byte.
+    func testABodyIsAtMostFiveMegabytesEachWay() async throws {
+        let most = 5 * 1024 * 1024
+        func ask(_ count: Int) -> ThingAsk? {
+            ThingAsk(["url": "https://one.example/", "method": "POST", "body": Data(count: count).base64EncodedString()])
+        }
+        XCTAssertEqual(ask(most)?.body?.count, most)
+        for over in 1...4 { XCTAssertNil(ask(most + over), "\(over) over") }
+        StubServer.reset(["https://one.example/most": (200, [:], Data(count: most)), "https://one.example/over": (200, [:], Data(count: most + 1)),
+                          "https://one.example/said": (200, ["Content-Length": "\(most + 1)"], Data())])
+        let thing = try thing(plain)
+        let got = try await answer("https://one.example/most", thing)
+        XCTAssertEqual(got.body.count, most)
+        await refused("https://one.example/over", thing)
+        await refused("https://one.example/said", thing)
     }
 
     func testAQuestionsTitleIsOneShortLine() throws {
