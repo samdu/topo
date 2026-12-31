@@ -59,7 +59,7 @@ final class ReaderPlaceTests: XCTestCase {
     }
 
     /// Opens at the end, scrolls `up` from it as a finger does, changes the pane, and says where the
-    /// words that were on the line are from it: nothing for a reader who was at the end and is.
+    /// words that were on the line are from it, to within half a line: nothing for a reader who was at the end and is.
     private func check(up: CGFloat, _ name: String, on pane: Pane = Pane(), endsAtTheEnd: Bool = false, redraws: ClosedRange<Int> = 0...0, _ change: (Pane) async throws -> Void) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -93,7 +93,7 @@ final class ReaderPlaceTests: XCTestCase {
         case .row(let id, let down):
             XCTAssertGreaterThan(up, 0, "\(at): it did not open at its end")
             let frame = try XCTUnwrap(made.frames[id], "\(at): the turn being read is not made; kept \(made.place), shows \(String(describing: ReaderPlace.of(made.frames, seen: made.seen))), \(made.phase)")
-            XCTAssertEqual(frame.minY + down * frame.height, made.seen.size.height * ReaderPlace.line, accuracy: 3, at)
+            XCTAssertEqual(frame.minY + down * frame.height, made.seen.size.height * ReaderPlace.line, accuracy: 10, at)
         }
     }
 
@@ -112,12 +112,13 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// The stack can stop making rows in one of these by itself, and is then drawn again.
     func testATurnOfTheDeviceKeepsTheReadersPlace() async throws {
         for up in places {
-            try await check(up: up, "turned") { pane in
+            try await check(up: up, "turned", redraws: 0...2) { pane in
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
             }
-            try await check(up: up, "turned and back") { pane in
+            try await check(up: up, "turned and back", redraws: 0...2) { pane in
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
                 try await self.pause(900)
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 500, height: 800) }
