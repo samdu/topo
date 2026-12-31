@@ -77,13 +77,13 @@ actor ThingSecrets {
             named[asked] = nil
             try await once(asked) { await self.look(parts, asked) }
         }
-        guard var names = named[asked]?.names else { throw ThingRefusal(words: "1Password was disconnected") }
+        guard var names = named[asked]?.names, asked.connection == connection() else { throw ThingRefusal(words: "1Password was disconnected") }
         names.field = parts[2].replacingOccurrences(of: "/", with: " › ")
         return names
     }
 
     private func look(_ parts: [String], _ asked: Asked) async {
-        guard let said = await answer(asked) else { return }
+        guard let said = await answer(asked), asked.connection != nil, asked.connection == connection() else { return }
         // `item`, its id, its title, its category and its vault (`SecretTool.Item.lines`).
         let line = said.split(whereSeparator: \.isNewline).first.map { String($0).components(separatedBy: " | ") } ?? []
         guard line.count >= 4, line[0] == "item", line[1] == parts[1] else { return refuse(asked, "1Password answered something unreadable") }
