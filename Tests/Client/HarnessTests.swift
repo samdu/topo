@@ -2728,7 +2728,8 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertFalse(took)
         let holder = await db.current(Lease.recordID).flatMap(Lease.init(record:))?.holder
         XCTAssertEqual(holder, DeviceID("ios-other"))
-        // Control: pressed under the login that stands, it is taken.
+        // Control: pressed under the next login, it is taken.
+        life.began()
         let again = await pad.runHere()
         XCTAssertTrue(again)
         await other.abandon()
