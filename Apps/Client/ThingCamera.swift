@@ -330,9 +330,12 @@ enum ThingCamera {
       // One that makes its elements again has none of those marked: there is as much to scroll as before.
       if (!shut && total > camera.all - 1) camera.stop = shut = true;
     }
-    const scrollers = [document.scrollingElement ?? root, body].filter(e => e);
-    if (asking === 'place' && to >= 0) for (const e of scrollers) { e.scrollTo({top: to, behavior: 'instant'}); if (Math.abs(e.scrollTop - to) < 2) break; }
-    const at = Math.max(...scrollers.map(e => e.scrollTop));
+    // Where the page is, by what has the most to scroll. WebKit can answer with a place past the end,
+    // which is not where it is shown.
+    const outer = document.scrollingElement ?? root, room = e => Math.max(0, e.scrollHeight - (e === outer ? innerHeight : e.clientHeight));
+    const scroller = own && room(body) > room(outer) ? body : outer;
+    if (asking === 'place' && to >= 0) scroller.scrollTo({top: Math.min(to, room(scroller)), behavior: 'instant'});
+    const at = Math.min(scroller.scrollTop, room(scroller));
     // Bars one under another at either edge, each beginning where the last ends.
     let above = 0, below = 0;
     for (const box of bars.sort((a, b) => a.top - b.top)) if (box.top <= above + 1 && box.bottom > above) above = box.bottom;
