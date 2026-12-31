@@ -86,7 +86,7 @@ final class ReaderPlaceTests: XCTestCase {
             XCTAssertLessThan(abs(made.seen.below), ReaderPlace.near, "\(at): the end is not on the screen")
         case .row(let id, let down):
             XCTAssertGreaterThan(up, 0, "\(at): it did not open at its end")
-            let frame = try XCTUnwrap(made.frames[id], "\(at): the turn being read is not made")
+            let frame = try XCTUnwrap(made.frames[id], "\(at): the turn being read is not made; kept \(made.place), shows \(String(describing: ReaderPlace.of(made.frames, seen: made.seen))), \(made.phase)")
             XCTAssertEqual(frame.minY + down * frame.height, made.seen.size.height * ReaderPlace.line, accuracy: 3, at)
         }
     }
