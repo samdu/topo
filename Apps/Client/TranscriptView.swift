@@ -162,11 +162,18 @@ struct TranscriptView: View {
             .onScrollPhaseChange { was, now in
                 made.phase = now
                 guard now == .idle else { return }
-                // One to the end can stop short of it, by the heights guessed for rows not made.
                 let toEnd = was == .animating && made.toEnd > .now
                 made.toEnd = .distantPast
-                guard toEnd else { return made.look() }
-                if made.seen.below >= ReaderPlace.near { DispatchQueue.main.async { put(proxy) } }
+                if toEnd {
+                    // It can stop short, by the heights guessed for rows not made.
+                    if made.seen.below >= ReaderPlace.near { DispatchQueue.main.async { put(proxy) } }
+                } else if was == .animating {
+                    // The system animates its own layouts, a turn of the device with the keyboard up,
+                    // and those take nobody anywhere: after the pass, which says whether it was one.
+                    DispatchQueue.main.async { if made.settle == nil { made.look() } }
+                } else {
+                    made.look()
+                }
             }
             // The control takes its room from the inset, which moves no turn, so the last would be
             // behind it. After the pass that lays it out; a reader further up is left there.
