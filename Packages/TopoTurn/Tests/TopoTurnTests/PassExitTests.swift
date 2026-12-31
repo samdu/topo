@@ -297,10 +297,11 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         await pad.abandon()
     }
 
-    /// This device was the last to answer as the pass asked, and then a pad claims and lapses before
-    /// the pass claims: the mind has moved there, and unasked words do not bring it back.
-    /// Mutant: the claim made without `ifFree`.
-    @Test func wordsSaidUnaskedClaimNothingFromADeviceThatRanTheMindSinceTheyAsked() async throws {
+    /// This device was the last to answer as the pass asked, and then a pad claims before the pass
+    /// does, and is still there or has lapsed: the mind has moved there, and unasked words do not
+    /// bring it back. Mutant: the claim made without `ifFree`.
+    @Test(arguments: [true, false])
+    func wordsSaidUnaskedClaimNothingFromADeviceThatRanTheMindSinceTheyAsked(lapsed: Bool) async throws {
         let inner = InMemoryRecordDatabase(), store = Meanwhile(inner), clock = Elapsed()
         let log = TurnLog(database: inner)
         let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
@@ -310,7 +311,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let (runner, lease) = try await makeRunner(database: store, brain: brain, clock: clock)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         clock.advance(60)
-        store.afterTheNextLookAtTheLease { try await padRuns(inner, clock) }
+        store.afterTheNextLookAtTheLease { try await padRuns(inner, clock, lapses: lapsed) }
         #expect(try await runner.answerPending(model: .sonnet) == nil)
         #expect(store.ran, "control: the pad claimed inside the pass")
         #expect(try await inner.fetch(Lease.recordID).flatMap(Lease.init(record:))?.holder == DeviceID("pad"))
@@ -319,13 +320,13 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         await lease.abandon()
     }
 
-    /// A pad takes the lease and stops, and the lease lapses.
-    private func padRuns(_ store: InMemoryRecordDatabase, _ clock: Elapsed) async throws {
+    /// A pad takes the lease and stops, and the lease lapses when it `lapses`.
+    private func padRuns(_ store: InMemoryRecordDatabase, _ clock: Elapsed, lapses: Bool) async throws {
         let pad = PrimaryLease(database: store, device: DeviceID("pad"), endpoint: nil, probe: NoSocketProbe(),
                                now: clock.now, monotonic: clock.uptime, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         guard case .primary = try await pad.takeOver() else { Issue.record("the pad should claim"); return }
         await pad.abandon()
-        clock.advance(60)
+        if lapses { clock.advance(60) }
     }
 
     /// Does something once, after a fetch of the lease was answered and before its caller has the
