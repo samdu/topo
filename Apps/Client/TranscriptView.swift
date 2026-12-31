@@ -9,6 +9,7 @@ import TopoCore
 @MainActor final class PlaceLog: NSObject {
     static let shared = PlaceLog()
     static let off = ProcessInfo.processInfo.environment["PLACE_OFF"] == "1"
+    static let force = ProcessInfo.processInfo.environment["PLACE_FORCE"] == "1"
     private var link: CADisplayLink?, made: TranscriptView.MadeRows?, last = "", file: FileHandle?
     func start(_ made: TranscriptView.MadeRows) {
         self.made = made
@@ -134,6 +135,11 @@ struct TranscriptView: View {
         /// When the transcript last asked for an animated scroll to its end, which one that stops within a
         /// second of it is taken for.
         var askedToEnd = Date.distantPast
+        /// How many times it has been drawn again, ever and since the reader was last where they are
+        /// (`drawAgain`), and whether the scroll view appearing is one that was.
+        var redraws = 0
+        var redrawsInVain = 0
+        var isRedrawn = false
 
         /// After the pass that is measuring them, which one of the calls in it stands for.
         func measured() {
@@ -182,7 +188,7 @@ struct TranscriptView: View {
                         DispatchQueue.main.async { if made.settle == nil { made.look() } }
                     }
                 } else if [.tracking, .interacting, .decelerating].contains(made.phase) {
-                    (made.settle, made.askedToEnd) = (nil, .distantPast)
+                    (made.settle, made.askedToEnd, made.redrawsInVain) = (nil, .distantPast, 0)
                     made.look()
                 }
                 made.measured()
@@ -212,9 +218,11 @@ struct TranscriptView: View {
             #endif
             .onAppear {
                 #if os(iOS)
-                // One drawn again under a reader further up (`drawAgain`).
                 PlaceLog.shared.start(made)
-                if made.place != .end { return put(proxy) }
+                // Drawn again under a reader further up.
+                let isRedrawn = made.isRedrawn
+                made.isRedrawn = false
+                if isRedrawn, made.place != .end { return put(proxy) }
                 #endif
                 scroll(proxy, animated: false)
             }
@@ -433,15 +441,18 @@ struct TranscriptView: View {
             for tenth in 1...11 {
                 try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled || made.settle == nil { return }
+                if PlaceLog.force, tenth == 3, made.redraws == 0, made.seen.size.width < 450 { made.drawn = [:]; PlaceLog.shared.note("FORCED") }
                 if made.isBack {
-                    misses = 0
+                    (misses, made.redrawsInVain) = (0, 0)
                     if tenth >= 6 { break }
                     continue
                 }
+                // One of its own scrolls to the end has not missed it until it stops.
+                if !made.isBlank, made.phase == .animating, Date.now.timeIntervalSince(made.askedToEnd) < 1 { continue }
                 misses += 1
                 // No scroll brings back rows that are not made, and one to the end that has not got
-                // there twice does not get there.
-                if newest != nil, made.isBlank ? misses > 1 : made.place == .end && made.seen.below > -ReaderPlace.near && misses > 2 {
+                // there twice does not get there. Nor may another scroll view, so two are the most.
+                if newest != nil, made.redrawsInVain < 2, made.isBlank ? misses > 1 : made.place == .end && made.seen.below > -ReaderPlace.near && misses > 2 {
                     misses = 0
                     drawAgain()
                 } else {
@@ -452,8 +463,10 @@ struct TranscriptView: View {
         }
     }
 
-    /// A new scroll view for one that draws nothing or is stuck short of its end, which puts the reader back as it appears.
+    /// A new scroll view for one that draws nothing or is stuck short of its end, which puts the
+    /// reader back as it appears.
     private func drawAgain() {
+        (made.redraws, made.redrawsInVain, made.isRedrawn) = (made.redraws + 1, made.redrawsInVain + 1, true)
         (made.frames, made.phase, made.askedToEnd) = ([:], .idle, .distantPast)
         rebuilt += 1; PlaceLog.shared.note("DRAWN AGAIN")
     }

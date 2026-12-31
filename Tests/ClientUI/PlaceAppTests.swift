@@ -54,7 +54,7 @@ final class PlaceAppTests: XCTestCase {
         func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
         for round in 1...20 {
             XCUIDevice.shared.orientation = .landscapeLeft
-            let app = ChatReading.launch(transcript: "place", tuning: "", softwareKeyboard: true, environment: ["PLACE_LOG": path])
+            let app = ChatReading.launch(transcript: "place", tuning: "", softwareKeyboard: true, environment: ["PLACE_LOG": path, "PLACE_FORCE": round > 15 ? "1" : "0"])
             wait(3)
             mark("round \(round) keyboard up"); app.buttons["Type instead"].tap(); wait(2)
             mark("keyboard \(app.keyboards.element.exists ? "is up" : "never came")")
