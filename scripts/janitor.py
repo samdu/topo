@@ -52,7 +52,8 @@ judgement:
      its engineer's: it is reported only for a ticked device box and a
      verdict that blocked its head. A ticked draft, and a blocking verdict
      on any PR, are said once per `REPEAT` whatever changes on the PR, the
-     draft by its number and the verdict by its head. Any open PR, a draft
+     draft by its number and the verdict by its head, but that a verdict is
+     said again as a device box ticked since makes it lead. Any open PR, a draft
      included, whose head has had a validate run for
      `UNVALIDATED` with `test` not green and no `local/*` status is said
      once for that head: no suite has run on it;
