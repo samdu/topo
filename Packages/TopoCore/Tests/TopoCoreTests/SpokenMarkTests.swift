@@ -75,15 +75,21 @@ import Testing
         let thing = try #require(OpenThing(slug: "packing", title: "Packing, for Rome")), words = try #require(json["openWords"])
         #expect(SpokenMark.typed(words, open: thing) == json["openText"])
         #expect(SpokenMark.marked(words, open: thing) == json["openSpokenText"])
+        let marks = try #require(OpenThing(slug: "packing", title: json["openMarkTitle"] ?? "")), begins = try #require(json["openMarkWords"])
+        #expect(SpokenMark.typed(begins, open: marks) == json["openMarkText"])
+        #expect(SpokenMark.words(in: SpokenMark.typed(begins, open: marks)) == begins)
+        for name in ["notOpenLine", "notOpenTab", "notOpenBracket"] {
+            let words = try #require(json[name])
+            #expect(SpokenMark.typed(words) == words && SpokenMark.words(in: words) == words, "\(name)")
+        }
     }
 
     @Test func everyStringRoundTripsWithAThingOpen() throws {
-        let thing = try #require(OpenThing(slug: "a", title: "One] \n\n[two"))
-        #expect(!thing.title.contains("\n"))
+        let things = try ["One] \n\n[two", "\u{301}One", "\u{FE0F}", "One\u{2028}, two", "", "👩‍👩‍👧"].map { try #require(OpenThing(slug: "a", title: $0)) }
         let form = SpokenMark.typed("", open: OpenThing(slug: "b", title: "B")), said = SpokenMark.marker + "\n\n"
         for words in ["look at this", "", form, form + "x", "\\" + form, "\\\\" + form + "x", said + form, said, "\\" + said, form + said,
-                      "[Open: things/]\n\n", "[Open: things/B, x]\n\ny", "\\x"] {
-            for open in [thing, nil] {
+                      "[Open: things/]\n\n", "[Open: things/B, x]\n\ny", "\\x", "\u{301}x", "\u{200C}x", "[Open: things/a, b\u{2028}c]\n\nx", "[Open: things/a, \u{301}]\n\n\u{301}"] {
+            for open in things + [nil] {
                 let typed = SpokenMark.typed(words, open: open), marked = SpokenMark.marked(words, open: open)
                 #expect(!SpokenMark.isSpoken(typed), "\(words.debugDescription)")
                 #expect(SpokenMark.isSpoken(marked))
