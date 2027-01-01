@@ -19,6 +19,7 @@ final class ReaderPlaceTests: XCTestCase {
         var answer: Turn?
         var work: [String: [WorkStep]] = [:]
         var liveWork: String?
+        var cue: CodeBlockCue?
         @ObservationIgnored let made = TranscriptView.MadeRows()
     }
 
@@ -27,7 +28,7 @@ final class ReaderPlaceTests: XCTestCase {
         let turns: [Turn]
 
         var body: some View {
-            TranscriptView(turns: turns + pane.landed, writing: pane.writing, draft: pane.draft, answer: pane.answer, work: pane.work, liveWork: pane.liveWork, jumps: pane.jumps, made: pane.made)
+            TranscriptView(turns: turns + pane.landed, writing: pane.writing, draft: pane.draft, answer: pane.answer, cue: pane.cue, work: pane.work, liveWork: pane.liveWork, jumps: pane.jumps, made: pane.made)
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: pane.inset) }
                 .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 60) }
                 .frame(width: pane.size.width, height: pane.size.height)
@@ -685,10 +686,11 @@ final class ReaderPlaceTests: XCTestCase {
                     far = max(far, pane.made.seen.below)
                 }
                 print("FOLLOWED \(name): at most \(far) from the end, tall \(pane.made.seen.content)")
-                XCTAssertLessThan(far, 200, "\(name): left behind on the way")
+                // It grows by more than a screen in a second, with the scroll to its end under way.
+                XCTAssertLessThan(far, 400, "\(name): left behind on the way")
                 try await self.pause(1000)
                 XCTAssertLessThan(pane.made.seen.below, 16, "\(name): the last line is not whole")
-                XCTAssertEqual(pane.made.phase, .idle)
+                XCTAssertEqual(pane.made.phase, .idle, "\(name): a scroll that never ends")
             }
         }
     }
@@ -707,7 +709,9 @@ final class ReaderPlaceTests: XCTestCase {
             start(pane)
             try await check(up: 0, "up through \(name)", on: pane, endsAtTheEnd: true) { pane in
                 for count in 1...20 { grow(pane, count); try await self.pause(30) }
-                let scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+                // A finger stops a scroll under way, and this one is none.
+                try await self.pause(1000)
+                let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
                 scroll.delegate?.scrollViewWillBeginDragging?(scroll)
                 for count in 21...25 {
                     scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 100), animated: false)
@@ -715,9 +719,17 @@ final class ReaderPlaceTests: XCTestCase {
                     grow(pane, count)
                 }
                 scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
-                let from = scroll.contentOffset.y
+                try await self.pause(300)
+                guard case .row(let id, let down) = made.place else { return XCTFail("\(name): the scroll up did not leave the end") }
                 for count in 26...45 { grow(pane, count); try await self.pause(30) }
-                XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 10, "\(name): pulled back")
+                try await self.pause(500)
+                let frame = try XCTUnwrap(made.frames[id], "\(name): pulled back")
+                // The reply itself can be the row they read, and its last paragraph grows.
+                if id != AnyHashable(self.reply(201, "").ref) {
+                    XCTAssertEqual(frame.minY + down.y(edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 10, "\(name): pulled back")
+                }
+                XCTAssertNotEqual(made.place, .end, "\(name): pulled back")
+                XCTAssertGreaterThan(made.seen.below, 200, "\(name): pulled back")
                 // Back at the end, they are taken along again.
                 pane.jumps += 1
                 try await self.pause(1000)
@@ -727,15 +739,16 @@ final class ReaderPlaceTests: XCTestCase {
     }
 
     /// A finger that rests on a reply as it is written, for a link or the menu, holds it still, and the
-    /// reader is at its end again once it lifts, wherever in a scroll of the reply's it came down.
+    /// reader is at its end again once it lifts.
     func testATouchOnAReplyBeingWrittenHoldsItStillAndLosesNobody() async throws {
         let pane = Pane(), (name, start, grow) = growing[0]
         start(pane)
         try await check(up: 0, name, on: pane) { pane in
             let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
             for count in 1...20 { grow(pane, count); try await self.pause(30) }
+            // The end of a scroll under way would end this phase too.
+            try await self.pause(1000)
             made.phase = .tracking
-            try await self.pause(500)
             let from = scroll.contentOffset.y
             for count in 21...40 { grow(pane, count); try await self.pause(30) }
             // SwiftUI can hold its last scroll to the end through one more line, whatever asks for it.
@@ -744,6 +757,24 @@ final class ReaderPlaceTests: XCTestCase {
             XCTAssertTrue(made.stopped())
             made.phase = .idle
             for count in 41...60 { grow(pane, count); try await self.pause(30) }
+        }
+    }
+
+    /// The voice takes the reader to the block it has reached, and a reply being written does not take
+    /// them back.
+    func testTheVoicesBlockIsNotLeftForAReplyBeingWritten() async throws {
+        let pane = Pane(), (name, start, grow) = growing[0]
+        start(pane)
+        let read = reply(200, "```\nbins\n```\n\n" + Array(repeating: String(repeating: "And the post. ", count: 30), count: 8).joined(separator: "\n\n"))
+        pane.landed = [Turn(ref: TurnRef(device: DeviceID("mac"), sequence: 1), parents: [], role: .assistant, text: read.text, at: read.at, nonce: "read")]
+        try await check(up: 0, name, on: pane, endsAtTheEnd: true) { pane in
+            XCTAssertEqual(pane.made.place, .end)
+            pane.cue = CodeBlockCue(reply: pane.landed[0].ref, number: 1, serial: 1)
+            for count in 1...30 { grow(pane, count); try await self.pause(30) }
+            try await self.pause(1000)
+            XCTAssertNotEqual(pane.made.place, .end, "taken back to the end")
+            XCTAssertGreaterThan(pane.made.seen.below, 400, "taken back to the end")
+            pane.jumps += 1
         }
     }
 

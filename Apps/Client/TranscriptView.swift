@@ -105,6 +105,9 @@ struct TranscriptView: View {
         /// When the transcript last asked for an animated scroll to its end, which one that stops within a
         /// second of it is taken for.
         var askedToEnd = Date.distantPast
+        /// When the voice last reached a block, which it takes the reader to: where that is, is known once
+        /// the scroll to it stops.
+        var cued = Date.distantPast
         /// How many times it has been drawn again, ever and since the reader was last where they are
         /// (`drawAgain`), and whether the scroll view appearing is one that was.
         var redraws = 0
@@ -163,7 +166,7 @@ struct TranscriptView: View {
         /// Whether the end takes the reader with it as it goes further down: one who is there, with no
         /// finger on the transcript, and not on the way to a block the voice has reached.
         var followsEnd: Bool {
-            place == .end && !isInHand && !(phase == .animating && askedToEnd == .distantPast && settle == nil)
+            place == .end && !isInHand && Date.now.timeIntervalSince(cued) > 1
         }
         #endif
     }
@@ -244,12 +247,12 @@ struct TranscriptView: View {
                 let isDraft = [was, now].contains(AnyHashable(Self.draftID))
                 if !isDraft || followsDraft { scroll(proxy, animated: true) }
             }
-            .onChange(of: unsavedWords) { _, _ in if followsEnd { scroll(proxy, animated: true) } }
+            .onChange(of: unsavedWords) { _, _ in follow(proxy) }
             #if os(iOS)
-            .onChange(of: writing?.text) { _, _ in if followsEnd { scroll(proxy, animated: true) } }
+            .onChange(of: writing?.text) { _, _ in follow(proxy) }
             #endif
             // The live turn's work grows under the newest turn before any word of the reply.
-            .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in if followsEnd { scroll(proxy, animated: true) } }
+            .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in follow(proxy) }
             // The way back pressed: to the end, at once where motion is reduced.
             .onChange(of: jumps) { _, _ in scroll(proxy, animated: JumpToLatest.moves(reduceMotion: reduceMotion)) }
             // A block the voice reaches is brought into view, by as little as shows it whole: one
@@ -259,7 +262,7 @@ struct TranscriptView: View {
             .onChange(of: cue?.serial) { _, _ in
                 guard let cue else { return }
                 #if os(iOS)
-                (made.top.id, made.settle) = (nil, nil)
+                (made.top.id, made.settle, made.cued) = (nil, nil, .now)
                 #endif
                 guard made.turns.contains(cue.reply) else {
                     made.pending = cue.place
@@ -527,6 +530,19 @@ struct TranscriptView: View {
         made.followsEnd
         #else
         true
+        #endif
+    }
+
+    /// Takes the reader along as what is at the end grows (`followsEnd`), after the pass that lays it out
+    /// and only where that put some of it below the screen: an animated scroll that moves nothing never
+    /// ends.
+    private func follow(_ proxy: ScrollViewProxy) {
+        #if os(iOS)
+        DispatchQueue.main.async {
+            if followsEnd, made.seen.below > look.transcript.spacing + 1 { scroll(proxy, animated: true) }
+        }
+        #else
+        scroll(proxy, animated: true)
         #endif
     }
 
