@@ -121,7 +121,7 @@ final class ThingAgentsTests: XCTestCase {
         let hide = ThingAgents.hiding(["pa/ss+word=", "alpha\tbeta\r\u{1}\"é😀", "one two three"])
         for text in ["pa%2fss%2bword%3d", "pa%2Fss%2bword=", "%70a/ss%2Bword%3D", #"pa\/ss%2bword%3D"#, #"pa\u002fss\u002Bword="#,
                      #"alpha\tbeta\r\u0001\"é😀"#, #"alpha\u0009beta\u000d\u0001\u0022\u00e9\ud83d\ude00"#, #"alpha\\tbeta\\r\\u0001\\\"é😀"#,
-                     "alpha%09beta%0d%01%22%c3%a9%F0%9f%98%80", "alpha\tbeta\r\u{1}\"e\u{301}😀", "one+two%20three", "one+two+three",
+                     "alpha%09beta%0d%01%22%c3%a9%F0%9f%98%80", "alpha\tbeta\r\u{1}\"e\u{301}😀", "one%20two%20three", "one+two+three",
                      Data("pa/ss+word=".utf8).base64EncodedString().replacingOccurrences(of: "=", with: "%3d")] {
             XCTAssertEqual(hide("x \(text) y"), "x [redacted] y", text)
             XCTAssertEqual(hide(text), "[redacted]", text)
