@@ -94,11 +94,7 @@ struct TranscriptView: View {
         var stackBottom: CGFloat = 0
         var last: AnyHashable?
         var seen = ReaderPlace.Seen(size: .zero, content: 0, below: 0)
-        var phase = ScrollPhase.idle {
-            didSet { if phase == .tracking, oldValue != .tracking { restsAtEnd = place == .end && seen.below < ReaderPlace.near } }
-        }
-        /// Whether the finger on the transcript came down with its end on the screen.
-        private var restsAtEnd = false
+        var phase = ScrollPhase.idle
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
         /// finger's, which it would undo at the next layout.
         let top = TopRow()
@@ -148,20 +144,27 @@ struct TranscriptView: View {
 
         func look() { place = .of(frames, edges: edges, seen: seen) ?? place }
 
-        /// The rows have moved under a finger: by it, or with it at rest and its reader still at the end.
-        func moved() { if phase != .tracking || !restsAtEnd { look() } }
+        /// What is seen has changed under a finger, or as its scroll runs on. Only the scroll moves the
+        /// reader: not the end going further down as words come there, nor anything under a finger at rest.
+        func moved(from was: ReaderPlace.Seen) {
+            if phase != .tracking, abs(seen.top - was.top) > 0.5 { look() }
+        }
 
-        /// After a finger's scroll has stopped: whether the reader is to be put back. One that rested on
-        /// the end and scrolled nothing leaves them there, and words that came under it are caught up
-        /// with. One that came down with the end already gone from under the screen, as a reply grows,
-        /// takes them nowhere.
-        func stopped(_ was: ScrollPhase) -> Bool {
-            guard was == .tracking, restsAtEnd else { look(); return false }
+        /// After a finger's scroll has stopped: whether the reader is to be put back. One it left at the
+        /// end is there still, and words that came under it are caught up with.
+        func stopped() -> Bool {
+            guard place == .end else { look(); return false }
             return seen.below >= ReaderPlace.near
         }
 
         /// Whether a finger is on the transcript, or its scroll still running.
         var isInHand: Bool { [.tracking, .interacting, .decelerating].contains(phase) }
+
+        /// Whether the end takes the reader with it as it goes further down: one who is there, with no
+        /// finger on the transcript, and not on the way to a block the voice has reached.
+        var followsEnd: Bool {
+            place == .end && !isInHand && !(phase == .animating && askedToEnd == .distantPast && settle == nil)
+        }
         #endif
     }
 
@@ -181,7 +184,7 @@ struct TranscriptView: View {
                     }
                 } else if made.isInHand {
                     (made.settle, made.askedToEnd, made.redrawsInVain) = (nil, .distantPast, 0)
-                    made.moved()
+                    made.moved(from: was)
                 }
                 made.measured()
             }
@@ -197,7 +200,7 @@ struct TranscriptView: View {
                     // The system animates its own layouts, a turn of the device with the keyboard up,
                     // and those take nobody anywhere: after the pass, which says whether it was one.
                     DispatchQueue.main.async { if made.settle == nil { made.look() } }
-                } else if made.stopped(was) {
+                } else if made.stopped() {
                     DispatchQueue.main.async { put(proxy) }
                 }
             }
@@ -241,9 +244,12 @@ struct TranscriptView: View {
                 let isDraft = [was, now].contains(AnyHashable(Self.draftID))
                 if !isDraft || followsDraft { scroll(proxy, animated: true) }
             }
-            .onChange(of: unsavedWords) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: unsavedWords) { _, _ in if followsEnd { scroll(proxy, animated: true) } }
+            #if os(iOS)
+            .onChange(of: writing?.text) { _, _ in if followsEnd { scroll(proxy, animated: true) } }
+            #endif
             // The live turn's work grows under the newest turn before any word of the reply.
-            .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in if followsEnd { scroll(proxy, animated: true) } }
             // The way back pressed: to the end, at once where motion is reduced.
             .onChange(of: jumps) { _, _ in scroll(proxy, animated: JumpToLatest.moves(reduceMotion: reduceMotion)) }
             // A block the voice reaches is brought into view, by as little as shows it whole: one
@@ -416,8 +422,8 @@ struct TranscriptView: View {
     static let writingNonce = "writing"
 
     /// The words of every reply drawn below the log's turns, top to bottom: each grows as the
-    /// guest writes it and moves whatever is drawn under it, so the transcript follows its end
-    /// down on a change to any of them.
+    /// guest writes it and moves whatever is drawn under it, so a change to any of them takes
+    /// along a reader at the end (`followsEnd`).
     var unsavedWords: [String] {
         queued.before.compactMap { $0.reply?.text } + (answer.map { [$0.text] } ?? []) + queued.after.compactMap { $0.reply?.text }
     }
@@ -508,7 +514,17 @@ struct TranscriptView: View {
     /// the way, is left to read.
     private var followsDraft: Bool {
         #if os(iOS)
-        draft?.state == .inFlight || made.place == .end && !made.isInHand
+        draft?.state == .inFlight || followsEnd
+        #else
+        true
+        #endif
+    }
+
+    /// Whether what grows at the end of the transcript takes the reader along: a reply as it is
+    /// written and its work. One further up, or with a finger on the transcript, is left to read.
+    private var followsEnd: Bool {
+        #if os(iOS)
+        made.followsEnd
         #else
         true
         #endif
@@ -571,6 +587,8 @@ enum ReaderPlace: Equatable {
         var content: CGFloat
         /// How much of the content is below what is seen.
         var below: CGFloat
+        /// Where in the content what is seen begins.
+        var top: CGFloat { content - below - size.height }
     }
 
     static func of(_ frames: [AnyHashable: CGRect], edges: (AnyHashable) -> [CGFloat] = { _ in [] }, seen: Seen) -> ReaderPlace? {
