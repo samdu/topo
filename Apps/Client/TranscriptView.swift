@@ -148,10 +148,8 @@ struct TranscriptView: View {
         func look() { place = .of(frames, edges: edges, seen: seen) ?? place }
 
         /// What is seen has changed under a finger, or as its scroll runs on. Only the scroll moves the
-        /// reader: not the end going further down as words come there, nor anything under a finger at rest.
-        func moved(from was: ReaderPlace.Seen) {
-            if phase != .tracking, abs(seen.top - was.top) > 0.5 { look() }
-        }
+        /// reader, and not the end going further down as words come there.
+        func moved(from was: ReaderPlace.Seen) { if abs(seen.top - was.top) > 0.5 { look() } }
 
         /// After a finger's scroll has stopped: whether the reader is to be put back. One it left at the
         /// end is there still, and words that came under it are caught up with.
@@ -247,12 +245,7 @@ struct TranscriptView: View {
                 let isDraft = [was, now].contains(AnyHashable(Self.draftID))
                 if !isDraft || followsDraft { scroll(proxy, animated: true) }
             }
-            .onChange(of: unsavedWords) { _, _ in follow(proxy) }
-            #if os(iOS)
-            .onChange(of: writing?.text) { _, _ in follow(proxy) }
-            #endif
-            // The live turn's work grows under the newest turn before any word of the reply.
-            .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in follow(proxy) }
+            .onChange(of: growing) { _, _ in follow(proxy) }
             // The way back pressed: to the end, at once where motion is reduced.
             .onChange(of: jumps) { _, _ in scroll(proxy, animated: JumpToLatest.moves(reduceMotion: reduceMotion)) }
             // A block the voice reaches is brought into view, by as little as shows it whole: one
@@ -425,10 +418,20 @@ struct TranscriptView: View {
     static let writingNonce = "writing"
 
     /// The words of every reply drawn below the log's turns, top to bottom: each grows as the
-    /// guest writes it and moves whatever is drawn under it, so a change to any of them takes
-    /// along a reader at the end (`followsEnd`).
+    /// guest writes it and moves whatever is drawn under it.
     var unsavedWords: [String] {
         queued.before.compactMap { $0.reply?.text } + (answer.map { [$0.text] } ?? []) + queued.after.compactMap { $0.reply?.text }
+    }
+
+    /// What grows at the end as a reply is written, top to bottom but for the work: the live turn's, which
+    /// grows under the newest turn before any word of the reply.
+    private var growing: [String?] {
+        let steps = liveWork.flatMap { work[$0]?.count }.map { String($0) }
+        #if os(iOS)
+        return [steps, writing?.text] + unsavedWords
+        #else
+        return [steps] + unsavedWords
+        #endif
     }
 
     private func end(of turn: QueuedTurn) -> AnyHashable {
