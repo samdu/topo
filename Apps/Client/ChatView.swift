@@ -195,9 +195,25 @@ struct ChatView: View {
             ChatColumn(keyboard: keyboard) {
                 transcript(draft)
             } over: {
-                wayBack
+                WayBack(shown: jumpShown) { jumps += 1 }
             } line: {
-                line
+                if harness.hasWaiting {
+                    // The line stopped on a failure; what was said is kept and goes again from here.
+                    lineButton(harness.waiting.count == 1 ? "Send \"\(harness.waiting[0])\" again"
+                                                          : "Send \(harness.waiting.count) waiting") {
+                        await harness.retry()
+                    }
+                } else if let unfinished = harness.unfinishedWords, !harness.busy {
+                    // The guest was cut off answering this turn. It may have run tools, so it is
+                    // never asked again by itself: only this, which the person chooses.
+                    lineButton("Unfinished: ask \"\(unfinished)\" again") {
+                        await harness.askAgain()
+                    }
+                } else if asking {
+                    FirstRunLine(denied: voice.denied, unheld: topoNowhere,
+                                 hearsFirst: FirstRun.hearsFirst(earReady: voice.ear.ready, voice: speaker.voice.state,
+                                                                 installing: !standingSetup.isEmpty))
+                }
             } card: {
                 // Once, and only while the memory is still in this app's own folder and has
                 // more than a handful in it. Not now is for good: no nag, no timer.
@@ -396,29 +412,6 @@ struct ChatView: View {
         .onDisappear {
             if conversation.inFront { conversation.stop("the chat went", sending: false) }
             if !conversation.on { voice.cancel(.chat) }
-        }
-    }
-
-    private var wayBack: WayBack { WayBack(press: jumpShown ? { jumps += 1 } : nil) }
-
-    /// What stands over the pane: a turn to send or ask again, or the first-run question's line.
-    @ViewBuilder private var line: some View {
-        if harness.hasWaiting {
-            // The line stopped on a failure; what was said is kept and goes again from here.
-            lineButton(harness.waiting.count == 1 ? "Send \"\(harness.waiting[0])\" again"
-                                                  : "Send \(harness.waiting.count) waiting") {
-                await harness.retry()
-            }
-        } else if let unfinished = harness.unfinishedWords, !harness.busy {
-            // The guest was cut off answering this turn. It may have run tools, so it is
-            // never asked again by itself: only this, which the person chooses.
-            lineButton("Unfinished: ask \"\(unfinished)\" again") {
-                await harness.askAgain()
-            }
-        } else if asking {
-            FirstRunLine(denied: voice.denied, unheld: topoNowhere,
-                         hearsFirst: FirstRun.hearsFirst(earReady: voice.ear.ready, voice: speaker.voice.state,
-                                                         installing: !standingSetup.isEmpty))
         }
     }
 
@@ -1359,15 +1352,15 @@ enum ChatColumnRoom {
 /// of the transcript, drawn as the control that sends a turn again is, pressed to scroll to its end. It
 /// fades in and out, and comes and goes at once where motion is reduced.
 struct WayBack: View {
-    /// Nil draws nothing.
-    var press: (@MainActor () -> Void)?
+    var shown: Bool
+    var press: @MainActor () -> Void
     @Environment(\.look) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // A stack that stays, so that there is something to animate the button's coming and going in.
         VStack(spacing: 0) {
-            if let press {
+            if shown {
                 Button(action: press) { Image(systemName: look.composer.flank.jump) }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.circle)
@@ -1382,7 +1375,7 @@ struct WayBack: View {
             }
         }
         .animation(JumpToLatest.moves(reduceMotion: reduceMotion) ? .easeInOut(duration: look.composer.duration) : nil,
-                   value: press != nil)
+                   value: shown)
     }
 }
 

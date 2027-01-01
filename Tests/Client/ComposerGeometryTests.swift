@@ -609,7 +609,7 @@ final class ComposerGeometryTests: XCTestCase {
         let view = ChatColumn(keyboard: row) {
             Color.clear.background { frame("transcript", drawn) }
         } over: {
-            WayBack(press: jump ? {} : nil).background { frame("way", drawn) }
+            WayBack(shown: jump) {}.background { frame("way", drawn) }
         } line: {
             if line {
                 Button {} label: { Label("Send \"bins on Tuesday\" again", systemImage: "arrow.clockwise").lineLimit(1) }
