@@ -4,6 +4,24 @@ import Foundation
 import TopoIdentity
 #endif
 
+/// A Live Activity's slot, as the store names it: where what its buttons do is kept, for a tap to
+/// be looked up in as a widget's is. The extension draws the activity from its state alone; its
+/// buttons carry this name and the state's revision. It outlives the activity, so a turn tapped as
+/// the activity is taken down is still sent; the next start clears what no activity shows.
+enum ActivitySlot {
+    /// The `_` makes it a store file no widget slot can name.
+    static let prefix = "_activity-"
+
+    static func stored(_ slot: String) -> String { prefix + slot }
+
+    /// The slot a store name holds, or nil when it is not an activity's.
+    static func slot(stored name: String) -> String? {
+        guard name.hasPrefix(prefix) else { return nil }
+        let slot = String(name.dropFirst(prefix.count))
+        return WidgetDocument.isSlot(slot) ? slot : nil
+    }
+}
+
 /// The mind's widgets on disk: the `Surfaces` folder in the app group `group.zone.hexagon.topo`,
 /// which the app writes and the widget extension reads. On the watch the same layout is kept in
 /// the watch's own group, `group.zone.hexagon.topo.watch`, by the watch app from the slots'
@@ -17,6 +35,8 @@ import TopoIdentity
 /// - `<slot>/<name>.png`, a slot's images, re-encoded by `topo widget image`;
 /// - `_control-<slot>.json`, a control slot's document (`ControlDocument`), one for each of the
 ///   twelve while signed in;
+/// - `_activity-<slot>.json`, what a tap on each button of the Live Activity in that slot does, as
+///   a document that is never drawn (`ActivitySlot`);
 /// - `_revisions.json`, the last revision given or kept for each slot, which outlives a slot's
 ///   clearing, and a sign-out as `_floor`, the highest, so no revision this device writes is
 ///   issued twice to any slot of any login and an old timeline's tap never matches a document
@@ -31,7 +51,9 @@ import TopoIdentity
 ///   button, kind and status, and never a title or a body (`NoticeTaps`);
 /// - `_polls.json`, each polled slot's last fetch: its URL, when it was tried, how it ended, and
 ///   the document it last fetched whole with the reader's notes and when and from where it came
-///   (`SlotPoll`). The phone's alone: the extension fetches, and the hub and the watch keep none.
+///   (`SlotPoll`). The phone's alone: the extension fetches, and the hub and the watch keep none;
+/// - `_sizes.json`, the sizes WidgetKit has asked the phone's extension to draw each family at
+///   (`keepSize`), which `topo widget preview` and the layout check lay a document out at.
 ///
 /// Every write is one atomic replace under an `NSFileCoordinator` write, and every read is under a
 /// coordinated read, so the extension never reads half a document. The files are
@@ -66,7 +88,9 @@ struct SurfaceStore: Sendable {
     /// them, and never a path out of the folder.
     func url(slot: String) -> URL { folder.appendingPathComponent("\(slot).json") }
 
-    static func isSlot(_ slot: String) -> Bool { slot == defaultSlot || WidgetDocument.isSlot(slot) }
+    static func isSlot(_ slot: String) -> Bool {
+        slot == defaultSlot || WidgetDocument.isSlot(slot) || ActivitySlot.slot(stored: slot) != nil
+    }
     func images(slot: String) -> URL { folder.appendingPathComponent(slot, isDirectory: true) }
     func image(slot: String, name: String) -> URL { images(slot: slot).appendingPathComponent("\(name).png") }
     var pendingURL: URL { folder.appendingPathComponent("_pending.jsonl") }
@@ -75,6 +99,7 @@ struct SurfaceStore: Sendable {
     var revisionsURL: URL { folder.appendingPathComponent("_revisions.json") }
     var outcomesURL: URL { folder.appendingPathComponent("_outcomes.json") }
     var pollsURL: URL { folder.appendingPathComponent("_polls.json") }
+    var sizesURL: URL { folder.appendingPathComponent("_sizes.json") }
 
     // MARK: Coordination
 
@@ -148,6 +173,41 @@ struct SurfaceStore: Sendable {
         }
         for (name, png) in images.sorted(by: { $0.key < $1.key }) where WidgetDocument.isName(name) {
             if imageData(slot: slot, name: name) != png { try writeImage(png, slot: slot, name: name) }
+        }
+    }
+
+    /// Keeps what the buttons of the activity in `slot` do (`ActivityLayout.taps`), and answers the
+    /// revision their taps carry: the one they have, when nothing a tap does has changed, so a tap
+    /// made as an update of the words lands is not stale, and otherwise the next. A `starting`
+    /// activity's is always the next, so one that ended in the slot and is still shown runs
+    /// nothing of it. With no `document`, an activity that draws no button, the slot's is taken
+    /// away and there is no revision: a tap on an earlier drawing finds nothing to run.
+    func writeButtons(_ document: WidgetDocument?, activity slot: String, starting: Bool) throws -> Int? {
+        let name = ActivitySlot.stored(slot)
+        let held = read(slot: name)?.document
+        guard let document else {
+            if held != nil { try coordinatedWrite(url(slot: name)) { _ in nil } }
+            return nil
+        }
+        if !starting, let held, held.families == document.families { return held.revision }
+        var kept = document
+        kept.revision = try nextRevision(slot: name, above: held?.revision ?? 0)
+        try coordinatedWrite(url(slot: name)) { _ in Data(kept.text.utf8) }
+        return kept.revision
+    }
+
+    /// Puts back what the slot's buttons did before a start the system refused, at the revision they
+    /// had, so an activity that ended there and is still shown keeps its taps.
+    func restoreButtons(_ document: WidgetDocument?, activity slot: String) throws {
+        try coordinatedWrite(url(slot: ActivitySlot.stored(slot))) { _ in document.map { Data($0.text.utf8) } }
+    }
+
+    /// Takes away the buttons of every activity not in `shown`.
+    func removeButtons(except shown: Set<String>) throws {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names.filter({ $0.hasSuffix(".json") }).map({ String($0.dropLast(5)) }) {
+            guard let slot = ActivitySlot.slot(stored: name), !shown.contains(slot) else { continue }
+            try coordinatedWrite(url(slot: name)) { _ in nil }
         }
     }
 
@@ -389,6 +449,59 @@ struct SurfaceStore: Sendable {
         return set
     }
 
+    // MARK: The sizes widgets are drawn at
+
+    /// A size WidgetKit asked for a family at, in points, and when it last did.
+    struct DrawnSize: Codable, Equatable {
+        var width: Double
+        var height: Double
+        var seen: Date
+    }
+
+    /// A size not asked for in this long is another phone's (a restored backup) or another
+    /// setting's, and is used no more; a write of its family's takes it away.
+    static let sizeKept: TimeInterval = 14 * 24 * 60 * 60
+    /// A size already kept is written again, for its time, no more often than this.
+    static let sizeSeenEvery: TimeInterval = 24 * 60 * 60
+
+    /// Keeps `size` as one WidgetKit draws `family` at. A phone may have more than one (a folding
+    /// phone's screens), so each is kept. Answers whether anything was written.
+    @discardableResult
+    func keepSize(_ size: CGSize, family: WidgetFamilyName, now: Date) throws -> Bool {
+        guard size.width > 0, size.height > 0 else { return false }
+        func same(_ each: DrawnSize) -> Bool { each.width == size.width && each.height == size.height }
+        if let kept = sizes()[family.rawValue]?.first(where: same), abs(now.timeIntervalSince(kept.seen)) < Self.sizeSeenEvery { return false }
+        return try coordinatedWrite(sizesURL) { data in
+            // A file that does not read is replaced: each size is told again as its widget is drawn.
+            var all = data.flatMap { try? JSONDecoder().decode([String: [DrawnSize]].self, from: $0) } ?? [:]
+            let others = (all[family.rawValue] ?? []).filter { !same($0) && abs(now.timeIntervalSince($0.seen)) < Self.sizeKept }
+            all[family.rawValue] = others + [DrawnSize(width: size.width, height: size.height, seen: now)]
+            return try JSONEncoder().encode(all)
+        }
+    }
+
+    private func sizes() -> [String: [DrawnSize]] {
+        coordinatedRead(sizesURL).flatMap { try? JSONDecoder().decode([String: [DrawnSize]].self, from: $0) } ?? [:]
+    }
+
+    /// The sizes each family is drawn at on this phone, the smallest first; a family WidgetKit has
+    /// not asked for within `sizeKept` has none. A widget whose slot has no refresh is given
+    /// a `.never` timeline (`SurfaceProvider.timeline`), so WidgetKit may not ask again for one that
+    /// nothing changes: a family in `placed` keeps the sizes asked for within `sizeKept` of its
+    /// newest. One out of date among them can only make the tile smaller, the smallest being used.
+    func drawnSizes(now: Date, placed: Set<WidgetFamilyName>) -> [WidgetFamilyName: [CGSize]] {
+        var found: [WidgetFamilyName: [CGSize]] = [:]
+        for (name, all) in sizes() {
+            guard let family = WidgetFamilyName(rawValue: name), let newest = all.map(\.seen).max() else { continue }
+            let from = placed.contains(family) ? newest : now
+            let sizes = all.filter { abs(from.timeIntervalSince($0.seen)) < Self.sizeKept }
+            guard !sizes.isEmpty else { continue }
+            found[family] = sizes.map { CGSize(width: $0.width, height: $0.height) }
+                .sorted { ($0.width * $0.height, $0.width) < ($1.width * $1.height, $1.width) }
+        }
+        return found
+    }
+
     /// Everything, the default and the pending taps included: what a sign-out leaves.
     /// Removes every slot, image, cue and tap, leaving the counters as their `_floor` alone. A
     /// counter file that cannot be read is left as it is, and writes go on failing closed.
@@ -530,7 +643,7 @@ struct SurfaceStore: Sendable {
     // MARK: Cues
 
     /// A `turn` tap, recorded by the cue intent under a nonce minted there. It names the control
-    /// and carries no words: the turn's words are the slot's document's at that revision
+    /// and takes no words from the tap: the turn's words are the slot's document's at that revision
     /// (`WidgetDocument.turn`), so nothing that can open a `topo://` URL can put words of its own
     /// in the person's name.
     struct Cue: Codable, Equatable, Sendable {
@@ -544,6 +657,9 @@ struct SurfaceStore: Sendable {
         /// A toggle's new state as the app resolved it from the stored one, written before the
         /// toggle is set, so a drain after a crash sets and says the same state.
         var resolved: Bool?
+        /// What a Live Activity's button says, read from its document as the tap was recorded, since
+        /// the activity may be ended or its button changed before the drain. Nil for any other.
+        var words: String?
     }
 
     func appendCue(_ cue: Cue) throws {
@@ -552,9 +668,13 @@ struct SurfaceStore: Sendable {
 
     /// A turn control's tap, kept only when the slot's document is at the cue's revision now: a
     /// tap on a widget still drawn after a sign-out, or on an old timeline, is not kept for a
-    /// drain, which could be the next login's. Answers whether it was kept.
+    /// drain, which could be the next login's. An activity's is kept with its words (`Cue.words`).
+    /// Answers whether it was kept.
     func recordCue(_ cue: Cue) throws -> Bool {
         guard heldRevision(slot: cue.slot) == cue.revision else { return false }
+        var cue = cue
+        cue.words = ActivitySlot.slot(stored: cue.slot) == nil ? nil
+            : read(slot: cue.slot)?.document.turn(slot: cue.slot, control: cue.id, turningOn: nil)
         try appendCue(cue)
         return true
     }

@@ -34,6 +34,6 @@
     {"kind": "button", "id": "scene", "label": [{"kind": "glyph", "symbol": "moon"}, "Night"], "action": {"kind": "run", "topo": ["home", "scene", "9A0B"]}},
     {"kind": "button", "id": "note", "label": "Note", "action": {"kind": "run", "topo": ["notify", "Stretch", "--in", "20m"]}},
     {"kind": "toggle", "id": "fan", "label": "Fan", "on": true, "action": {"kind": "turn", "say": "the fan"}},
-    {"kind": "link", "id": "app", "label": "Open", "action": {"kind": "open"}}
+    {"kind": "link", "id": "app", "label": "Open", "action": {"kind": "url", "url": "https://example.com/dashboard"}}
   ]}
 ]}}}

@@ -1,13 +1,13 @@
 {
-  "originHash" : "74ef902a001068a05424745a6bb555c8cb1d8c95e9d759fc0090e3d57ec2e13c",
+  "originHash" : "570c1126c1f2f21f3eaa8c74fb01b2971db41e710132ca790dac7aff6c246cc6",
   "pins" : [
     {
       "identity" : "fluidaudio",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/FluidInference/FluidAudio",
       "state" : {
-        "revision" : "84f3724aa6fd7b53cb90360270acdf0276665fb4",
-        "version" : "0.18.5"
+        "revision" : "7e73ea3099706a21cf06e478c4440d1e9cdd0830",
+        "version" : "0.18.8"
       }
     },
     {
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
       "state" : {
-        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
-        "version" : "2.10.1"
+        "revision" : "7653e0fd5fedeac1951de8059ca891396f8b808c",
+        "version" : "2.11.1"
       }
     }
   ],

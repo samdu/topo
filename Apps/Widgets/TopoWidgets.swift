@@ -72,14 +72,6 @@ struct SurfaceEntryView: View {
     /// The whole widget's link: its document's `tap`, where it has one a link can carry.
     static func url(_ surface: Surface) -> URL? {
         guard case .drawn(_, let context, _, let tap) = surface else { return nil }
-        return tap.flatMap { url($0, context) }
-    }
-
-    static func url(_ action: WidgetAction, _ context: WidgetContext) -> URL? {
-        switch action {
-        case .open: WidgetURL.open
-        case .turn: WidgetURL.cue(slot: context.slot, control: WidgetDocument.wholeTap, revision: context.revision)
-        case .run, .request, .url: nil
-        }
+        return tap.flatMap { WidgetURL.whole($0, slot: context.slot, revision: context.revision) }
     }
 }

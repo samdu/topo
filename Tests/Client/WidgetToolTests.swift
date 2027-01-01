@@ -145,6 +145,82 @@ final class WidgetToolTests: XCTestCase {
         XCTAssertFalse(good.text.contains("unchecked"), good.text)
     }
 
+    /// The layout check's advice at `set`, kept in the slot's notes (docs/widgets.md, *The layout
+    /// check*). Mutant: the phone's slot edits made with no check (`.skipped`).
+    func testSetSaysWhatDoesNotFit() async throws {
+        var tool = try await tool(loaded: false)
+        tool.phone = { .reference }
+        let tall = #"{"families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 200}]}}}"#
+        let reply = await tool.run(["set", "demo", tall])
+        XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+        let line = "advice: layout: systemSmall: the tree needs 138×200 pt and has 138×138 pt inside the widget's margins; what is past the widget's edge is cut off"
+        XCTAssertTrue(reply.text.contains(line), reply.text)
+        XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
+    }
+
+    /// `set` on the phone does not write a document whose tree draws nothing anywhere: the slot
+    /// keeps what it held, and nothing is reloaded or owed. Mutants: the refusal downgraded to
+    /// advice; the check's empty trees not told.
+    func testSetRefusesATreeThatDrawsNothing() async throws {
+        var tool = try await tool(loaded: false)
+        tool.phone = { .reference }
+        let kept = await tool.run(["set", "demo", #"{"families": {"systemSmall": {"kind": "text", "text": "Kept"}}}"#])
+        XCTAssertEqual(kept.status, ToolReply.ok, kept.text)
+        let before = (try Data(contentsOf: store.url(slot: "demo")), store.notes(slot: "demo"), reloads, scheduled.count)
+        for (slot, there) in [("demo", true), ("new", false)] {
+            let reply = await tool.run(["set", slot, #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#])
+            XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+            XCTAssertEqual(reply.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+            XCTAssertEqual(store.slots().contains(slot), there)
+        }
+        XCTAssertEqual(try Data(contentsOf: store.url(slot: "demo")), before.0)
+        XCTAssertEqual(store.notes(slot: "demo"), before.1)
+        XCTAssertEqual(reloads, before.2)
+        XCTAssertEqual(scheduled.count, before.3)
+    }
+
+    /// A hub's `set`, its layout check a call this phone's `RemoteCallRunner` takes: what the
+    /// phone's own `set` says of the layout, and the same refusal of an empty tree, with nothing
+    /// written on the phone. Mutants: `widget` not a tool a hub may ask for; the hub's `set` not
+    /// taking what the phone found; the empty trees left out of the answer; `check` writing the slot.
+    func testAHubsSetIsCheckedByThePhone() async throws {
+        var phone = try await tool(loaded: false)
+        phone.phone = { .reference }
+        let database = InMemoryRecordDatabase(), device = DeviceID("ios-test")
+        let runner = RemoteCallRunner(login: LoginLife(), device: device)
+        runner.install(tools: [phone], database: database)
+        runner.follow(signedIn: true)
+        let serving = Task { while !Task.isCancelled { await runner.check(via: "push"); try? await Task.sleep(for: .milliseconds(20)) } }
+        defer { serving.cancel() }
+        let hub = SurfaceStore(folder: folder.appendingPathComponent("Hub"))
+        let edits = WidgetSlotEdits(store: hub, expect: { _, _ in }, changed: { _, _ in }, layout: .ask { slot, text in
+            guard let answer = try? await RemoteCalls.call(["widget", "check", slot, text], on: device, from: DeviceID("mac-test"),
+                                                           in: database, interval: 0.05) else { return .unasked("no answer") }
+            return .answered(status: Int32(answer.status ?? -1), text: answer.text ?? "")
+        })
+        let empty = #"{"families": {"systemSmall": {"kind": "vstack", "children": []}}}"#
+        let refused = await edits.set("demo", empty) { @Sendable _ in .ok }
+        XCTAssertEqual(refused.status, ToolReply.refused, refused.text)
+        XCTAssertEqual(refused.text, "topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\n")
+        XCTAssertEqual(hub.slots(), [])
+        let tall = #"{"families": {"systemSmall": {"kind": "shape", "shape": "rectangle", "height": 200}, "default": {"kind": "gauge", "value": 3, "min": 0, "max": 9}}}"#
+        let there = await edits.set("demo", tall) { @Sendable _ in .ok }
+        XCTAssertEqual(store.slots(), [], "the check wrote on the phone")
+        XCTAssertEqual(reloads, [])
+        let here = await phone.run(["set", "demo", tall])
+        XCTAssertTrue(there.text.contains("advice: layout: systemSmall: the tree needs") && there.text.contains("advice: layout: accessoryInline: "), there.text)
+        XCTAssertEqual(there.text, here.text)
+        XCTAssertEqual(hub.notes(slot: "demo"), store.notes(slot: "demo"))
+        // An extra-large tree, an iPad's, is kept by both and checked by the phone at an iPad's size.
+        let wide = #"{"families": {"systemExtraLarge": {"kind": "vstack", "children": [{"kind": "shape", "shape": "rectangle", "height": 400}]}}}"#
+        let hubs = await edits.set("wide", wide) { @Sendable _ in .ok }
+        XCTAssertTrue(hubs.text.contains("advice: layout: systemExtraLarge: at the smallest iPad's size, the tree needs"), hubs.text)
+        XCTAssertNotNil(hub.read(slot: "wide")?.document.families[.systemExtraLarge])
+        let phones = await phone.run(["set", "wide", wide])
+        XCTAssertEqual(hubs.text, phones.text)
+        XCTAssertNotNil(store.read(slot: "wide")?.document.families[.systemExtraLarge])
+    }
+
     func testRunActionUncheckedWithoutHome() async throws {
         let tool = try await tool(loaded: false)
         let reply = await tool.run(["set", "demo", Self.document(Self.button("fan", ["home", "set", "Attic fan", "power", "on"]))])
@@ -303,7 +379,7 @@ final class WidgetToolTests: XCTestCase {
         let reading = WidgetDocument.read(WidgetTool.example)
         XCTAssertEqual(reading.notes, [])
         var kinds: Set<String> = []
-        reading.document.tree(for: .systemMedium)?.walk { kinds.insert($0.kind) }
+        for tree in reading.document.families.values { tree.walk { kinds.insert($0.kind) } }
         XCTAssertEqual(kinds, ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart", "topo",
                                "spacer", "divider", "button", "toggle", "link"])
     }

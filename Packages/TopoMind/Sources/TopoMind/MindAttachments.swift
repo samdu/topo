@@ -89,7 +89,7 @@ public enum MindAttachments {
         return text.replacingCharacters(in: line.range, with: replaced)
     }
 
-    /// Writes `data` at `shared/<nonce>/<name>` under `work`, walking by descriptor with no link
+    /// Writes `data` at `<folder>/<nonce>/<name>` under `work` (`shared` unless told), walking by descriptor with no link
     /// followed: the mind runs as this user and can make links in its home. Written under a hidden
     /// name and renamed into place only where nothing stands at the name, so the mind never reads
     /// half a file and nothing of its own is written over. A file already there with the same bytes
@@ -98,22 +98,23 @@ public enum MindAttachments {
     /// wrote leaves no file under the name. `step` is told each point a suite acts at: the
     /// file written, and renamed into place. The copy is the one written, and a file at the name after the rename that is not it is
     /// refused. The path and the copy, or nil.
-    public static func place(_ data: Data, nonce: String, name: String, under work: URL,
+    public static func place(_ data: Data, nonce: String, name: String, under work: URL, in top: String = folder,
                              cancellation: Cancellation = Cancellation(),
                              step: (PlaceStep) -> Void = { _ in }) throws -> (String, Copy)? {
-        guard AttachmentLine.isNonce(Substring(nonce)), AttachmentLine.isPlain(Substring(name)) else { return nil }
+        guard AttachmentLine.isNonce(Substring(nonce)), AttachmentLine.isPlain(Substring(name)),
+              AttachmentLine.isPlain(Substring(top)) else { return nil }
         try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         var directory = open(work.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard directory >= 0 else { return nil }
         defer { close(directory) }
-        for part in [folder, nonce] {
+        for part in [top, nonce] {
             if mkdirat(directory, part, 0o700) != 0, errno != EEXIST { return nil }
             let next = openat(directory, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard next >= 0 else { return nil }
             close(directory)
             directory = next
         }
-        let path = work.appending(path: folder).appending(path: nonce).appending(path: name).path
+        let path = work.appending(path: top).appending(path: nonce).appending(path: name).path
         if let existing = read(name, in: directory) { return existing.data == data ? (path, existing.copy) : nil }
         let partial = ".\(name).\(UUID().uuidString.lowercased()).partial"
         let file = openat(directory, partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)

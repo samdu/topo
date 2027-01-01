@@ -255,6 +255,31 @@ final class DraftRowTests: XCTestCase {
         shot(app, "resumed")
     }
 
+    /// The control that asks a cut-off turn again comes while the keyboard is up, and the last turn
+    /// of the transcript is still over it, whole. On a simulator's first keyboard the first letters
+    /// typed drop the keyboard and bring it back, after which a scroll view made shorter loses its
+    /// room for it.
+    func testTheControlThatAsksAgainLeavesTheLastTurnOverIt() throws {
+        let app = ChatReading.launch(transcript: "long", tuning: "", softwareKeyboard: true)
+        let last = app.staticTexts["Any time."]
+        XCTAssertTrue(last.waitForExistence(timeout: 60), "the transcript's last turn is not drawn")
+        // Only a guest cuts a turn off, and a fresh simulator's downloads Claude Code first, which
+        // takes as long as the link does.
+        XCTAssertTrue(ChatReading.guestUp(app, timeout: 1200), "the guest did not come up: its download or its boot")
+        ChatReading.raiseKeyboard(app)
+        ChatReading.field(app).typeText("Still here")
+        app.buttons["Send"].tap()
+        // No login answers, so the turn is cut off.
+        let again = app.buttons["Unfinished: ask \"Still here\" again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 120), "the turn did not end")
+        try settled(again)
+        shot(app, "ask-again")
+        XCTAssertTrue(app.keyboards.element.exists, "the keyboard is down, so this holds nothing")
+        XCTAssertTrue(last.exists && last.isHittable, "the last turn is behind the keyboard")
+        // Its time is under it, and shown too.
+        XCTAssertLessThanOrEqual(last.frame.maxY + 20, again.frame.minY, "the control covers the last turn")
+    }
+
     /// The keyboard goes down by a tap on the transcript's own empty space and by a drag down the
     /// transcript, with the pane back at rest each time. A tap on a turn's words is no such tap:
     /// the keyboard stays where it is.

@@ -12,9 +12,11 @@ trap 'rm -rf "$work"' EXIT
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 tree="$work/tree"
-mkdir -p "$tree/scripts" "$work/zip/PhononCore.xcframework"
+mkdir -p "$tree/scripts" "$work/zip/PhononCore.xcframework/ios-arm64/Headers"
 cp "$root/scripts/fetch-phonon.sh" "$tree/scripts/"
 echo stand-in > "$work/zip/PhononCore.xcframework/Info.plist"
+echo '#pragma once' > "$work/zip/PhononCore.xcframework/ios-arm64/Headers/ptts.h"
+touch -t 202001010000 "$work/zip/PhononCore.xcframework/ios-arm64/Headers/ptts.h"
 (cd "$work/zip" && ditto -c -k --keepParent PhononCore.xcframework "$work/core.zip")
 dest="$tree/Packages/PhononTTS/Frameworks"
 
@@ -76,7 +78,11 @@ curled() { grep -c '^curl ' "$CALLS" 2>/dev/null || true; }
 nocache="$work/nocache"
 mkdir -p "$nocache/scripts" && cp "$pinned/scripts/fetch-phonon.sh" "$nocache/scripts/"
 : > "$CALLS"
+touch "$work/before"
 if PHONON_CORE_URL="file://$work/core.zip" run "$nocache/scripts/fetch-phonon.sh" >"$work/out" 2>&1; then
+  header="$nocache/Packages/PhononTTS/Frameworks/PhononCore.xcframework/ios-arm64/Headers/ptts.h"
+  [ -f "$header" ] && [ ! "$header" -ot "$work/before" ] \
+    && ok "a fetched header is dated now, not by its release" || fail "the header keeps the zip's date: $(ls -l "$header" 2>&1)"
   download="$(sed -n 's/^curl .* -o \([^ ]*\) .*/\1/p' "$CALLS")"
   [ -n "$download" ] && [ ! -e "$(dirname "$download")" ] && ok "with no cache named, nothing downloaded outlives the run" \
     || fail "no cache: the download's directory is left: ${download:-no curl -o in $(cat "$CALLS")}"

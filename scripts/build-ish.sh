@@ -34,7 +34,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-pin=c5c264da19148512167aa493d7bd4e50aae1b74e
+pin=8a61cd5d3a6e226d6a56cfd556123b8658225f69
 repo="${ISH_REPO:-https://github.com/OpenMinis/ish-arm64.git}"
 patches_dir="$root/patches/ish"
 glue="$root/Packages/TopoUserland/Guest"

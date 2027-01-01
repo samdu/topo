@@ -13,8 +13,8 @@ import TopoCoreTesting
         let asking = Task {
             try await RemoteCalls.call(["timer", "start", "5m"], on: phone, from: hub, in: database, interval: 0.02, wake: { _ in
                 // Two wakes for one call: one runs it.
-                async let first = RemoteCalls.serve(phone, in: database, evidence: { _ in "via=test" }) { argv in
-                    await ran.add(); return (0, argv.joined(separator: " "))
+                async let first = RemoteCalls.serve(phone, in: database, evidence: { _ in "via=test" }) { call in
+                    await ran.add(); return (0, call.argv.joined(separator: " "))
                 }
                 async let second = RemoteCalls.serve(phone, in: database) { _ in await ran.add(); return (0, "twice") }
                 _ = await (first, second)

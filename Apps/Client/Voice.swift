@@ -229,8 +229,8 @@ final class Voice {
     /// it exists, so what a listener waits for is a frame rather than the sentence.
     /// A sentence of a voice that is not ready is refused, and the engine is not asked: a reply
     /// whose earlier sentence failed the voice says the rest of itself as text. An engine that
-    /// refuses the sentence itself, before any frame, holds no bundle: a reload for a new
-    /// temperature failed. That is a voice that is not ready, so the voice fails, the line says
+    /// refuses the sentence itself, before any frame, holds no bundle: a reload, for a new
+    /// temperature or after a sentence that failed, failed itself. That is a voice that is not ready, so the voice fails, the line says
     /// why, replies are text, and the next `prepare` loads it again.
     func synthesise(_ text: String) async throws -> AsyncThrowingStream<Frame, Error> {
         guard state == .ready else { throw VoiceError.notLoaded }
@@ -301,10 +301,14 @@ protocol PhononSpeaking: AnyObject, Sendable {
 /// Phonon, one instance for the process. An actor so its order is one place: a sentence is
 /// made only once the one before has stopped making samples, its own or a stopped one's, so two
 /// never run at once and a sentence's wait is never another's tail; and the bundle is loaded
-/// again, for a new temperature, only between sentences. Phonon reads its temperature from the
-/// bundle's `bundle.json` when it loads (its runtime has no setter), so a change is written into
-/// the store's copy and the bundle loaded again before the next sentence: about a quarter of a
-/// second warm, once, after the setting moved.
+/// again, for a new temperature, only between sentences. Phonon takes its temperature from the
+/// bundle's `bundle.json` when it loads, and Topo sets it there alone: a change is written into
+/// the store's copy and the bundle loaded again before the next sentence, about a quarter of a
+/// second warm, once, after the setting moved. An instance whose call threw is let go as well, and
+/// the next sentence loads the bundle afresh: after a decode that failed, Phonon 0.10 speaks each
+/// later sentence with the end of the one before it in front, or never returns from one. A
+/// sentence with nothing in it to say, an emoji or a dash alone, throws too, before any decode,
+/// and its instance is kept.
 actor PhononVoiceEngine: VoiceEngine {
     #if canImport(PhononTTS)
     static let shared = PhononVoiceEngine(open: { folder in
@@ -371,6 +375,7 @@ actor PhononVoiceEngine: VoiceEngine {
                     }
                     continuation.finish()
                 } catch {
+                    if !Self.saidNothing(error) { await self.drop() }
                     continuation.finish(throwing: error)
                 }
                 await self.release()
@@ -381,6 +386,19 @@ actor PhononVoiceEngine: VoiceEngine {
             release()
             throw error
         }
+    }
+
+    /// Whether Phonon threw only because the text had nothing to say, which it tells by its words
+    /// alone ("nothing to synthesize: the text is empty").
+    static func saidNothing(_ error: Error) -> Bool {
+        String(describing: error).contains("nothing to synthesize")
+    }
+
+    /// Lets go of an instance whose call threw, so the next sentence, which finds no temperature
+    /// loaded, loads the bundle again. Called while its sentence still holds the engine.
+    private func drop() {
+        phonon = nil
+        temperature = nil
     }
 
     /// Whether a sentence holds the engine: from its ask, through a reload, to its producer's end.

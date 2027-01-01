@@ -90,10 +90,10 @@ enum DebugRun {
     static let look: Look? = lookReading?.look
 
     #if os(iOS)
-    /// `TOPO_DEBUG_NOTICES=<none|busy|busy-long|error|info|busy-info|error-busy>`: the chat's notices
+    /// `TOPO_DEBUG_NOTICES=<none|busy|busy-long|busy-alone|error|info|busy-info|error-busy>`: the chat's notices
     /// (`ChatNotices`) say one of their three things whatever the harness is doing, so a UI suite
     /// can hold each in the bar on any host: a turn in flight with two behind it, the longest
-    /// status the harness sets with eleven behind it, iCloud refusing the read, a turn left in the
+    /// status the harness sets with eleven behind it and with none, iCloud refusing the read, a turn left in the
     /// log for another device's primary, and two of them at once, which the bar says one of;
     /// `none` is nothing to say, which leaves the bar's middle to the setup's bars. The
     /// words are the harness's own. Nil when the variable is absent or names none of them.
@@ -105,6 +105,7 @@ enum DebugRun {
         case "none": ChatNotices.Said()
         case "busy": ChatNotices.Said(busy: true, status: "Reaching iCloud…", waiting: 3)
         case "busy-long": ChatNotices.Said(busy: true, status: "Checking this device is primary…", waiting: 12)
+        case "busy-alone": ChatNotices.Said(busy: true, status: "Checking this device is primary…", waiting: 1)
         case "error": ChatNotices.Said(error: refused)
         case "info": ChatNotices.Said(info: Harness.limbInfo(.contended))
         case "busy-info":
@@ -816,6 +817,9 @@ extension DebugRun {
         /// newest turn is offered at (`JumpToLatest`): once each way, however many frames a scroll
         /// took.
         var jumpCrossings = 0
+        /// How many times the chat, and any turn's row (`TurnRow`), has been run since the launch:
+        /// what a scroll must not add to for each of its frames.
+        var runs: [Int] = []
         /// The addresses a tap on a reply's link asked to be opened, in order, over a fixture
         /// transcript (`TOPO_DEBUG_TRANSCRIPT`), where they are recorded and not opened.
         var opened: [String] = []
@@ -845,21 +849,18 @@ extension DebugRun {
     static let chatReportIdentifier = "topo-debug-chat"
 
     static func chatReport(spoken: String?, turns: [Turn], error: String?, speaker: Speaker.Report,
-                           voice: Voice.State, mascot: MascotRoam.Report? = nil,
+                           voice: Voice.State,
                            facing: MascotFacing = .left, clearance: CGFloat? = nil,
                            placed: Look.Mascot? = nil, overridePlacement: Look.Mascot.Placement? = nil,
-                           overridePin: CGPoint? = nil, presence: Double? = nil,
-                           contentBottom: CGFloat? = nil, jumpCrossings: Int = 0, opened: [URL] = [],
-                           guestHome: Bool = false, model: ClaudeModel? = nil) -> String {
-        var report = ChatReport(spoken: spoken, error: error, speaker: speaker, voice: "\(voice)", mascot: mascot,
+                           overridePin: CGPoint? = nil, jumpCrossings: Int = 0, opened: [URL] = [],
+                           guestHome: Bool = false, model: ClaudeModel? = nil) -> HeldReport {
+        var report = ChatReport(spoken: spoken, error: error, speaker: speaker, voice: "\(voice)", mascot: nil,
                                 facing: facing.rawValue, clearance: clearance.map(Double.init))
         func point(_ point: CGPoint) -> [Double] { [Double(point.x), Double(point.y)] }
         report.placement = placed?.placement.rawValue
         report.pin = placed.map { point($0.pin) }
         report.overridePlacement = overridePlacement?.rawValue
         report.overridePin = overridePin.map(point)
-        report.presence = presence
-        report.contentBottom = contentBottom.map(Double.init)
         report.jumpCrossings = jumpCrossings
         report.opened = opened.map(\.absoluteString)
         report.guestHome = guestHome
@@ -874,6 +875,45 @@ extension DebugRun {
         case .notInLog, nil:
             break
         }
+        return HeldReport(report)
+    }
+
+    /// A report behind a pointer, since a view that holds one keeps it whole on the stack.
+    final class HeldReport {
+        let report: ChatReport
+        init(_ report: ChatReport) { self.report = report }
+    }
+
+    /// Where Topo stands, as his canvas last said.
+    @MainActor @Observable
+    final class MascotReported {
+        var report: MascotRoam.Report?
+    }
+
+    /// How many times the chat and the transcript's rows have been run (`ChatReport.runs`).
+    @MainActor
+    enum Runs {
+        private(set) static var chat = 0
+        private(set) static var rows = 0
+        static func chatRan() { chat += 1 }
+        static func rowRan() { rows += 1 }
+        /// How many rows the transcript has been asked for (`TranscriptView.drawn`), run or not.
+        private(set) static var asked = 0
+        static func rowAsked() { asked += 1 }
+        /// How many times the log's rows have been listed (`LogRows`).
+        private(set) static var listed = 0
+        static func logListed() { listed += 1 }
+    }
+
+    /// `held` as the badge carries it, with what moves at every frame.
+    @MainActor
+    static func encoded(_ held: HeldReport, mascot: MascotRoam.Report? = nil, presence: Double? = nil,
+                        contentBottom: CGFloat? = nil) -> String {
+        var report = held.report
+        report.mascot = mascot
+        report.presence = presence
+        report.contentBottom = contentBottom.map(Double.init)
+        report.runs = [Runs.chat, Runs.rows]
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return (try? encoder.encode(report)).flatMap { String(data: $0, encoding: .utf8) } ?? "unencodable"

@@ -8,9 +8,8 @@ import TopoUserland
 /// hook's calls and asserts the decision.
 ///
 /// A bundle of its own, so a process of its own: a feed puts the kernel in footprint mode for the
-/// life of the process, and a simulator has no jetsam line for the production sampler to renew a
-/// sample from, so any guest run after these in the same process would meet a stale sample
-/// nothing can refresh.
+/// life of the process, and these leave it samples that are stale or near the line, which any guest run
+/// beside or after them would meet.
 final class MemoryBrakeTests: XCTestCase {
     private static let gigabyte: UInt64 = 1 << 30
     /// Past the kernel's two seconds (ISH_MEM_STALE_MS), with a margin.

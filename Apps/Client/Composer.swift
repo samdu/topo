@@ -223,6 +223,9 @@ struct Composer: View {
             if let share = menu.shareScreen {
                 Button("Share your screen", systemImage: look.composer.flank.screen, action: share)
             }
+            if let show = menu.showThings {
+                Button("Show Things", systemImage: ChatBar.thingsMark, action: show)
+            }
         } label: {
             // Laid out in the slot the plan gives it and no larger, so a mark larger than its
             // slot is cut at the slot's edge and stands over nothing.
@@ -969,6 +972,52 @@ enum PanePresence {
     }
 }
 
+/// The edges the pane's presence is worked out from, in the chat's own space, as the chat measures
+/// them: where the transcript stops drawing, down from its own top edge, and where that top edge
+/// and the pane's own are. Each is nil until something has measured it, and the pane is drawn whole
+/// while any of them is.
+///
+/// A scroll moves the first at each of its frames, so none of them is observed. What is observed
+/// is the share they come to (`PanePresence.of`), written only when it is another one: nothing
+/// runs again for a scroll away from the transcript's end, where the share stays 1.
+@MainActor @Observable
+final class PaneEdges {
+    @ObservationIgnored var contentBottom: CGFloat? { didSet { settle() } }
+    @ObservationIgnored var transcriptTop: CGFloat? { didSet { settle() } }
+    @ObservationIgnored var paneTop: CGFloat? { didSet { settle() } }
+    /// `Look.Composer.presenceRise`.
+    @ObservationIgnored var rise: CGFloat = 0 { didSet { settle() } }
+    private(set) var share = 1.0
+    #if DEBUG
+    /// `contentBottom` as the badge's debug report carries it, which is told of every scroll.
+    private(set) var reportedBottom: CGFloat?
+    #endif
+
+    /// What draws the pane whole whatever the geometry (`PanePresence.of`): the microphone open,
+    /// its field holding focus, Topo on the glass.
+    struct Holds: Equatable {
+        var open = false, keyboard = false, topo = false
+    }
+
+    /// How much of a pane the pane is: the share, by the one rule that also says what holds it.
+    func presence(_ holds: Holds) -> Double {
+        PanePresence.of(contentBottom: share, paneTop: 0, rise: 1, open: holds.open, keyboard: holds.keyboard,
+                        holdsTopo: holds.topo)
+    }
+
+    private func settle() {
+        #if DEBUG
+        if reportedBottom != contentBottom { reportedBottom = contentBottom }
+        #endif
+        var now = 1.0
+        if let contentBottom, let transcriptTop, let paneTop {
+            now = PanePresence.of(contentBottom: transcriptTop + contentBottom, paneTop: paneTop, rise: rise,
+                                  open: false, keyboard: false)
+        }
+        if now != share { share = now }
+    }
+}
+
 /// The bore the jewel is set into: a round well cut straight down through the glass. Its floor
 /// is dark, its wall throws a deep shadow from the lip, and the lip itself is a hard line —
 /// dark where the wall faces away from the light, bright where the cut edge catches it.
@@ -1013,6 +1062,8 @@ struct ComposerMenu {
     var takePhoto: (@MainActor () -> Void)?
     /// The way to share the screen with Topo: the sheet holding the system's broadcast button.
     var shareScreen: (@MainActor () -> Void)?
+    /// The way to the Things, where they are not beside the chat.
+    var showThings: (@MainActor () -> Void)?
 }
 
 private struct ComposerMenuKey: EnvironmentKey {

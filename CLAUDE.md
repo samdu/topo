@@ -8,7 +8,7 @@ Swift and SwiftUI. `Topo.xcodeproj` holds the client (`Topo`, `TopoWatch` and `T
 
 - Womble (`Womble/`) is a project of its own because it targets iOS 15: UIKit, completion handlers, no concurrency, no scenes. It reads the same CloudKit records without depending on TopoCore.
 - Only the iOS target can sign in. A device's role (primary, viewer, limb) is decided at first launch from the CloudKit records.
-- An unsigned build has no iCloud entitlement and runs against the in-memory database, as does any build given `TOPO_STORE=memory`.
+- An unsigned hub has no iCloud entitlement and runs against the in-memory database, as does a hub given `TOPO_STORE=memory`. The iPhone app built with `CODE_SIGNING_ALLOWED=NO` crashes in `CKContainer` when it launches on its default store, as the unit tests' host does, so never pass that flag to a build whose tests will run.
 - The phone and watch targets build as two apps, the public Topo and Topo Test, by four settings in `project.yml` (`docs/install.md`, *Topo Test*).
 - Nothing in `TopoProxy` is between Claude Code and Anthropic: it holds the guest's DNS forwarder and HTTP/1.1 reader and, as `TopoTools`, the tool service the phone and the hub both serve.
 - `TopoMascot` is copied unchanged from samdu/experiments, and PhononTTS's `Phonon.swift` is vendored unchanged from Gradium's package.
@@ -49,6 +49,7 @@ Where a doc opens with *Invariants*, those are the rules a change in its area mu
 | Transcript, draft row, badge, settings sheet, composer | `docs/chat.md` |
 | Topo on the glass | `docs/mascot.md` |
 | The vault on the phone, the mirror, `look.json`, moving homes | `docs/memory.md` |
+| Things: their folder, the page and what it may reach, where they go on each screen, `topo thing` | `docs/things.md` |
 | The CloudKit log and lease, the packages and their tests | `docs/cloudkit.md` |
 | App-wide events, their hooks and the listeners outside them | `docs/events.md` |
 | The PR check, the debug launch environment | `docs/testing.md` |
@@ -68,9 +69,9 @@ Where a doc opens with *Invariants*, those are the rules a change in its area mu
 
 The process — who plans, who builds, who reviews, and in what order — is `docs/process.md`. The short form:
 
-- Every change lands as a PR on a `buddy/<topic>` branch from its own worktree, opened as a draft. One concern per PR; a finding on an open PR is fixed on that branch, never in a second PR. The description is the contract: what was done, and a **Proof** section as a checklist of what was verified. A test only a physical device can show is an unchecked `- [ ] device: …` box, worded for a person holding the device, or `- [ ] device(2): …` when it wants two independent verifications; the janitor's merge waits until it is ticked.
+- Every change lands as a PR on a `buddy/<topic>` branch from its own worktree, opened as a draft before its first validation, since a run says its verdict on the PR (`docs/process.md`, *The steps*). One concern per PR; a finding on an open PR is fixed on that branch, never in a second PR. The description is the contract: what was done, and a **Proof** section as a checklist of what was verified. A test only a physical device can show is an unchecked `- [ ] device: …` box, worded for a person holding the device, or `- [ ] device(2): …` when it wants two independent verifications; the janitor's merge waits until it is ticked.
 - Sam tests a PR once, so its device build is cut only once the PR is otherwise final, and a push after his test that touches what he tested is a defect to avoid, not a retest to ask for. The build, its issue and who is told are `docs/process.md`, *Device checks*.
-- Push with `scripts/validate-and-push.sh`, from a worktree on buddybox: it runs the suites the commit needs, pushes only a green commit, and posts the result the PR's `test` check reads (`docs/testing.md`). A commit pushed with a bare `git push` has no result and holds its PR red.
+- Push with `scripts/validate-and-push.sh`, from a worktree on buddybox: it runs the suites the commit needs, pushes only a green commit, and posts the result the PR's `test` check reads (`docs/testing.md`). The bare `git push`es are the first, to open the draft, and a `prototype/` branch's, which has no PR (`docs/process.md`, *A prototype build*): a commit pushed that way has no result, and holds its PR red until one is validated.
 - Hand every validation, build and publish run to the `buildbot` agent (`.claude/agents/buildbot.md`) with the worktree, the command and the PR: it waits out the run in a fresh context and returns a verdict of a few lines. Give a `--hold` run a time limit of your own, as its `--limit` (30 minutes unless named) and as the agent's, since it holds the one slot. A command that returns in seconds stays inline.
 - A PR that changes `.github/`, `scripts/review-*` or `scripts/ci-select-*` validates itself, so the janitor never merges it: ask the PM for an admin merge pinned to its reviewed head as soon as its review is clean (`docs/process.md`, *Merge*).
 - **Other engineer sessions share this Mac and this repo**, so:

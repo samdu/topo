@@ -458,6 +458,47 @@ final class GuestToolScriptTests: XCTestCase {
         _ = try await Guest.shared.run("/bin/rm", ["-f", "/usr/bin/gh"])
     }
 
+    /// SIGTERM ends a program at the FIFO it is opening, whenever it lands: the
+    /// writer `topo` waits for is such a program when the app does not answer. Each try signals
+    /// the writer as it goes into the open, where the host's one wake can be lost
+    /// (`patches/ish/0020-fifo-open-signal.patch`): about one try in 200 with sixteen going at
+    /// once, and far fewer with one. A lost wake holds `wait` for good, past the call's bound;
+    /// the tries stop at 30 s, so a slow machine makes fewer of them.
+    func testSigtermEndsAProgramGoingIntoAFifosOpen() async throws {
+        let exit = try await Guest.shared.run("/bin/bash", ["-c", """
+        d="$(mktemp -d)"; cd "$d"
+        lane() {
+            mkfifo f$1 ready$1; exec 3<>ready$1
+            for ((i = 0; i < 250 && SECONDS < 30; i++)); do
+                ( echo >&3; exec > f$1 ) & p=$!
+                read -r -u3
+                kill $p; wait $p 2>/dev/null
+                s=$?; [ $s = 143 ] || echo "try $i: status $s"
+            done
+        }
+        for ((n = 0; n < 16; n++)); do lane $n & done
+        wait; echo "every one ended"; rm -rf "$d"
+        """], environment: Guest.environment, within: .seconds(60))
+        XCTAssertEqual(exit.output, "every one ended\n", exit.errors)
+    }
+
+    /// `topo` answers when the call has failed though its FIFO's writer takes no SIGTERM: bash
+    /// swallows one that reaches a writer between its fork and its exec. The stand-in `busybox`
+    /// ignores it, and the stand-in `wget` fails once that is so.
+    func testTopoEndsAWriterThatTakesNoSigterm() async throws {
+        let environment = try await startedGitHub(token: "gho_x")
+        let exit = try await shell("""
+        d="$(mktemp -d)"; export READY="$d/ready"
+        printf '%s\n' '#!/bin/bash' "trap '' TERM" ': > "$READY"' 'shift 2' 'exec "$@"' > "$d/busybox"
+        printf '%s\n' '#!/bin/bash' 'while [ ! -e "$READY" ]; do sleep 0.01; done' 'exit 1' > "$d/wget"
+        chmod +x "$d/busybox" "$d/wget"
+        PATH="$d:$PATH" topo github token; echo "status=$?"
+        rm -rf "$d"
+        """, environment)
+        XCTAssertEqual(exit.output, "status=3\n", exit.errors)
+        XCTAssertTrue(exit.errors.contains("did not answer"), exit.errors)
+    }
+
     /// A `topo` ended by SIGTERM at any point of a call prints neither the service's token nor
     /// anything of the request on its standard output: the FIFO's writer writes only once it has
     /// opened the FIFO, which a `topo` ended first has removed.

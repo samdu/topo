@@ -104,7 +104,7 @@ struct TopoApp: App {
             notify,
             ContactsTool(directory: ContactStoreDirectory(), authorizer: ContactsAuthorizer(), broker: broker),
             GitHubTool(store: connections.store, leftBehind: connections.leftBehind),
-            SecretTool(store: connections.store, onePassword: GuestOnePassword(), leftBehind: connections.leftBehind,
+            SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound), leftBehind: connections.leftBehind,
                        requests: connections.secrets),
             LocationTool(locator: CoreLocationLocator(permission: location), authorizer: LocationAuthorizer(permission: location),
                          broker: broker, places: { memory.places }),
@@ -113,13 +113,16 @@ struct TopoApp: App {
             PhotosTool(library: PhotoKitLibrary(), authorizer: PhotosAuthorizer(), broker: broker),
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
+            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
                        canvas: { .phone(look: .worn(memory)) }),
             ControlTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
                         leftBehind: connections.leftBehind),
-            ActivityTool(host: { ActivityKeeper.shared.host }, keeper: { ActivityKeeper.shared }),
+            ActivityTool(host: { ActivityKeeper.shared.host }, keeper: { ActivityKeeper.shared },
+                         judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
+                         canvas: { .phone(look: .worn(memory)) }),
             TimerTool(scheduler: TimerRecords.scheduler, records: .shared, broker: broker),
             LogTool(reader: UnifiedLogReader()),
             PerfTool(reader: UnifiedLogReader()),
@@ -148,6 +151,10 @@ struct TopoApp: App {
         // alone, and with none the hub finds the turn by its poll and push.
         let nudgeRecords = AppRecords.database()
         RemoteCallRunner.shared.install(tools: GuestResident.shared.toolTable, database: nudgeRecords)
+        // What a hub posted for an activity here, applied at every wake.
+        ActivityWakes.shared.install(tools: RemoteCallRunner.shared.table, database: nudgeRecords)
+        // The polled ones a hub is asked to watch.
+        ActivityWatchRequests.shared.install(database: nudgeRecords)
         // While a hub answers a turn this phone sent, its mind may ask this phone for a tool: the
         // slot is watched from the hand-over, by the heads-up's connection or the nudge's, until
         // the reply is here.
@@ -370,7 +377,11 @@ struct TopoApp: App {
         }
         // The hub's slots, read behind Topo when iOS grants the refresh, and the next asked for.
         .backgroundTask(.appRefresh(PhoneSurfaces.refreshIdentifier)) {
-            await PhoneSurfaces.fetches.refreshed()
+            async let slots: Void = PhoneSurfaces.fetches.refreshed()
+            // An activity past its until goes, and a polled one's source is fetched once, with a hub
+            // or with none.
+            await ActivityWakes.shared.pass(via: "refresh")
+            await slots
         }
     }
 
@@ -434,8 +445,9 @@ struct TopoApp: App {
                     // A hub's call written while Topo was away, if it is still in time.
                     Task { await RemoteCallRunner.shared.check(via: "front") }
                     Task { await widgetCues.drain() }
-                    // An activity past its until goes; the rest are polled again.
-                    Task { await ActivityKeeper.shared.resume() }
+                    // What a hub posted while Topo was away is applied, an activity past its until
+                    // goes, and the rest are polled again.
+                    Task { await ActivityWakes.shared.pass(via: "front") }
                     // What was shared from another app while Topo was away becomes a turn now.
                     Task { await shares.drain() }
                     // What any other device wrote of the widgets while Topo was away.

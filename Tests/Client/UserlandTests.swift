@@ -48,6 +48,28 @@ final class UserlandTests: XCTestCase {
         XCTAssertEqual(userland.phase, .ready(.imported))
     }
 
+    /// A fakefs an earlier launch made is known whole before this launch has prepared anything,
+    /// which the setup's meter reads in the chat's first frame.
+    func testAWholeFakefsIsKnownBeforePrepare() async throws {
+        func userland(_ source: ScriptedSource) -> Userland {
+            Userland(installer: RootfsInstaller(directory: base.appendingPathComponent("Userland"), importer: MakesADirectory()),
+                     source: source, shellSource: FetchedShell(base), claudeSource: ScriptedSource())
+        }
+        let source = ScriptedSource()
+        let first = userland(source)
+        XCTAssertFalse(first.hasRootfs)
+        first.prepare()
+        XCTAssertFalse(first.hasRootfs, "a fakefs still being fetched is not whole")
+        let (tarball, pin) = try tarballAndPin()
+        source.settle(.success([Fetched(file: tarball, size: pin.size, sha256: pin.sha256, version: nil)]))
+        try await until(seconds: 5) { first.phase == .ready(.imported) }
+        XCTAssertTrue(first.hasRootfs)
+
+        let next = userland(ScriptedSource())
+        XCTAssertEqual(next.phase, .fetching)
+        XCTAssertTrue(next.hasRootfs)
+    }
+
     /// A foreground during a fetch asks for nothing more: one fetch, one outcome.
     func testPrepareDuringAFetchStartsNoSecondOne() {
         let source = ScriptedSource()
@@ -179,7 +201,7 @@ final class UserlandTests: XCTestCase {
 
     /// Two stand-in packages, written and pinned.
     private func packages() throws -> [Fetched] {
-        try ["bash-5.2.37-r0.apk", "readline-8.2.13-r1.apk"].map { name in
+        try ["bash-5.3.9-r2.apk", "readline-8.3.3-r1.apk"].map { name in
             let data = Data(name.utf8)
             let url = base.appendingPathComponent(name)
             try data.write(to: url)

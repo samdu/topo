@@ -11,13 +11,14 @@ import XCTest
 @MainActor
 final class PreviewSheetTests: XCTestCase {
     private func tiles(_ document: WidgetDocument, _ appearance: PreviewSheet.Appearance = .light) -> [PreviewSheet.Tile] {
-        WidgetPreview.tiles(document, slot: "fixture", at: Date(timeIntervalSince1970: 1_793_580_360), appearance: appearance,
+        WidgetPreview.tiles(document, slot: "fixture", at: Date(timeIntervalSince1970: 1_793_580_360),
+                            on: .reference, appearance: appearance,
                             images: { $0 == "photo" ? WidgetSnapshotTests.photo : nil }).tiles
     }
 
     /// Each family's own fixture from the snapshot suite, which holds every node kind it takes.
     private func fixtures() throws -> [(WidgetFamilyName, PreviewSheet.Tile)] {
-        try WidgetPreview.families.map { family, _, _ in
+        try WidgetPreview.referenceFamilies.map { family, _, _ in
             let tile = try XCTUnwrap(tiles(try WidgetSnapshotTests.fixture(family)).first { $0.surface == family.rawValue })
             return (family, tile)
         }
@@ -32,7 +33,7 @@ final class PreviewSheetTests: XCTestCase {
     /// wrapper of the preview's own round it).
     func testTilesAreThePresentation() throws {
         let canvas = PreviewSheet.Canvas(column: 400, maxHeight: 600, scale: 2)
-        for (family, _, _) in WidgetPreview.families {
+        for (family, _, _) in WidgetPreview.referenceFamilies {
             for appearance in PreviewSheet.Appearance.allCases {
                 let document = try WidgetSnapshotTests.fixture(family)
                 let surface = try XCTUnwrap(SurfaceProvider.surface(document: document, slot: "fixture", family: family,
@@ -124,10 +125,10 @@ final class PreviewSheetTests: XCTestCase {
         for appearance in PreviewSheet.Appearance.allCases {
             let document = WidgetDocument.read(#"{"families": {"systemSmall": {"kind": "text", "text": "a"}, "default": {"kind": "text", "text": "b"}}}"#).document
             let drawn = tiles(document, appearance)
-            XCTAssertEqual(drawn.map(\.surface), WidgetPreview.families.map(\.family.rawValue))
+            XCTAssertEqual(drawn.map(\.surface), WidgetPreview.referenceFamilies.map(\.family.rawValue))
             for tile in drawn {
                 let caption = PreviewSheet.layout(tile, on: canvas).caption
-                let title = try XCTUnwrap(WidgetPreview.families.first { $0.family.rawValue == tile.surface }?.title)
+                let title = try XCTUnwrap(WidgetPreview.referenceFamilies.first { $0.family.rawValue == tile.surface }?.title)
                 XCTAssertTrue(caption[0].hasPrefix(title), caption[0])
                 XCTAssertTrue(caption[0].contains("\(PreviewSheet.points(tile.size.width))×\(PreviewSheet.points(tile.size.height)) pt"), caption[0])
                 XCTAssertTrue(caption[0].contains(appearance.rawValue), caption[0])

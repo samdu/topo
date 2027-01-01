@@ -46,7 +46,7 @@ final class WidgetSlotEditsTests: XCTestCase {
             for slot in slots { told.add("expect \(name(owed)) \(slot) \(FileManager.default.fileExists(atPath: store.url(slot: slot).path) ? "on disk" : "absent")") }
         }, changed: { slots, owed in
             for slot in slots { told.add("owe \(name(owed)) \(slot) \(FileManager.default.fileExists(atPath: store.url(slot: slot).path) ? "on disk" : "absent")") }
-        })
+        }, layout: .skipped)
     }
 
     private let document = #"{"version": 1, "families": {"systemSmall": {"kind": "text", "text": "hi"}}}"#
@@ -59,13 +59,91 @@ final class WidgetSlotEditsTests: XCTestCase {
         XCTAssertEqual(told.lines, ["expect whole demo absent", "owe whole demo on disk"])
     }
 
+    /// What the layout check says goes into the answer and the slot's notes: a Mac's why, the
+    /// phone's lines as advice, and a check that could not draw as unchecked. Mutants: the hub's
+    /// `.unchecked` said as nothing; a check answering nil said as nothing.
+    func testTheLayoutCheckIsSaidAndKept() async {
+        let store = store
+        func edits(_ layout: WidgetSlotEdits.LayoutCheck) -> WidgetSlotEdits {
+            WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }, layout: layout)
+        }
+        let cases: [(WidgetSlotEdits.LayoutCheck, String)] = [
+            (.unchecked(WidgetSlotEdits.onAMac), "unchecked: layout: \(WidgetSlotEdits.onAMac)"),
+            (.check { _, _ in .init(advice: ["layout: systemSmall: a line"]) }, "advice: layout: systemSmall: a line"),
+            (.check { _, _ in .init(blank: [.init(family: "accessoryInline", line: "layout: accessoryInline: nothing")]) }, "advice: layout: accessoryInline: nothing"),
+            (.check { _, _ in nil }, "unchecked: layout: \(WidgetSlotEdits.unlaid)"),
+        ]
+        for (layout, line) in cases {
+            let reply = await edits(layout).set("demo", document) { _ in .ok }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains(line + "\n"), reply.text)
+            XCTAssertTrue(store.notes(slot: "demo").contains(line), store.notes(slot: "demo").joined(separator: "\n"))
+        }
+        let skipped = await edits(.skipped).set("demo", document) { _ in .ok }
+        XCTAssertFalse(skipped.text.contains("layout"), skipped.text)
+    }
+
+    /// What another device answers a layout check with. An answer that is not one never refuses and
+    /// never passes for a layout that fits: the slot is written, and says it is unchecked and why.
+    /// Mutants: an answer that cannot be read taken as nothing found; an older phone's usage said
+    /// as its words.
+    func testAnotherDevicesAnswerIsReadOrSaidUnchecked() async throws {
+        let found = WidgetSlotEdits.LaidOut(advice: ["a"], blank: [.init(family: "systemSmall", line: "b")], empty: ["c"])
+        let json = String(decoding: try JSONEncoder().encode(found), as: UTF8.self)
+        XCTAssertEqual(WidgetSlotEdits.Asked(.answered(status: ToolReply.ok, text: json + "\n")), .laidOut(found))
+        let cases: [(DeviceAnswer, String)] = [
+            (.answered(status: ToolReply.ok, text: String(json.dropLast(4))), "the phone's answer could not be read"),
+            (.answered(status: ToolReply.usage, text: "topo: widget takes nothing, set\n\nusage\n"),
+             "the phone's Topo is older than this Mac's and has no check to ask for"),
+            (.answered(status: ToolReply.refused, text: "topo: signed out on that device\n"), "the phone did not check it: signed out on that device"),
+            (.unasked("Phone did not pick the check up"), "Phone did not pick the check up"),
+        ]
+        for (answer, why) in cases {
+            XCTAssertEqual(WidgetSlotEdits.Asked(answer), .unchecked(why))
+            let edits = WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }, layout: .ask { _, _ in answer })
+            let reply = await edits.set("demo", document) { _ in .ok }
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            let line = "unchecked: layout: \(why), \(WidgetSlotEdits.Asked.instead)"
+            XCTAssertTrue(reply.text.contains(line + "\n"), reply.text)
+            XCTAssertTrue(store.notes(slot: "demo").contains(line))
+        }
+    }
+
+    /// A document with a tree that draws nothing anywhere is not written: the slot keeps what it
+    /// held, nothing is owed for it, and the reader's notes, which say why, are in the answer. One
+    /// with a poll is written, whichever way the poll is given, and says it as advice. Mutants: the
+    /// refusal taken out; the refusal made after what the slot owes is told; a poll not looked at.
+    func testATreeThatDrawsNothingIsNotWritten() async {
+        let told = Told(), store = store
+        let empty = WidgetSlotEdits.LaidOut(blank: [.init(family: "systemSmall", line: "layout: systemSmall: nothing")],
+                                            empty: ["the systemSmall tree draws nothing"])
+        let edits = WidgetSlotEdits(store: store, expect: { slots, _ in for slot in slots { told.add("expect \(slot)") } },
+                                    changed: { slots, _ in for slot in slots { told.add("owe \(slot)") } },
+                                    layout: .check { _, slot in slot == "demo" ? empty : .init() })
+        let unknown = #"{"version": 1, "families": {"systemSmall": {"kind": "vstack", "children": [{"kind": "video"}]}}}"#
+        let reply = await edits.set("demo", unknown) { _ in .ok }
+        XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
+        XCTAssertTrue(reply.text.hasPrefix("topo: the systemSmall tree draws nothing, so a widget would be empty; nothing was written\nrefused: "), reply.text)
+        XCTAssertTrue(reply.text.contains("video"), reply.text)
+        XCTAssertFalse(store.slots().contains("demo"))
+        XCTAssertEqual(told.lines, [])
+        let polled = await edits.set("demo", document, poll: .init(url: "https://example.com/w.json", every: nil)) { _ in .ok }
+        XCTAssertEqual(polled.status, ToolReply.ok, polled.text)
+        XCTAssertTrue(polled.text.contains("advice: layout: systemSmall: nothing\n"), polled.text)
+        let revision = store.read(slot: "demo")?.document.revision
+        let again = await edits.set("demo", unknown) { _ in .ok }
+        XCTAssertEqual(again.status, ToolReply.refused, again.text)
+        XCTAssertEqual(store.read(slot: "demo")?.document.revision, revision, "the slot did not keep what it held")
+        XCTAssertEqual(told.lines, ["expect demo", "owe demo"])
+    }
+
     /// What the slot owes that cannot be kept refuses the write: nothing is written and the expect
     /// is taken back. A call given up on before its write writes nothing either.
     func testAWriteWhoseDebtCannotBeKeptOrWhoseCallWasGivenUpOnIsNotMade() async {
         let told = Told()
         let refusing = WidgetSlotEdits(store: store, expect: { _, _ in throw CocoaError(.fileWriteUnknown) },
                                        changed: { slots, _ in for slot in slots { told.add("owe \(slot)") } },
-                                       unexpect: { slots in for slot in slots { told.add("unexpect \(slot)") } })
+                                       layout: .skipped, unexpect: { slots in for slot in slots { told.add("unexpect \(slot)") } })
         let reply = await refusing.set("demo", document) { _ in .ok }
         XCTAssertEqual(reply.status, ToolReply.failed, reply.text)
         XCTAssertFalse(store.slots().contains("demo"), "written though what it owes was not kept")
@@ -73,7 +151,7 @@ final class WidgetSlotEditsTests: XCTestCase {
 
         // The tool service gives up on the call while its expect hops to the main actor.
         let cancelled = WidgetSlotEdits(store: store, expect: { _, _ in withUnsafeCurrentTask { $0?.cancel() } }, changed: { slots, _ in for slot in slots { told.add("owe \(slot)") } },
-                                        unexpect: { slots in for slot in slots { told.add("unexpect \(slot)") } })
+                                        layout: .skipped, unexpect: { slots in for slot in slots { told.add("unexpect \(slot)") } })
         let document = document
         let late = await Task { await cancelled.set("late", document) { _ in .ok } }.value
         XCTAssertEqual(late.text, PhoneTool.late.text)
@@ -112,6 +190,18 @@ final class WidgetSlotEditsTests: XCTestCase {
         // A slot another device wrote is the person's to rewrite from here.
         let rewrite = await edits(refused).set("hub-0", document) { _ in .ok }
         XCTAssertEqual(rewrite.status, ToolReply.ok, rewrite.text)
+    }
+
+    /// A whole widget's `tap` and a link that open a URL are taken without a word by the set the
+    /// phone's tool and the hub's share, and are in the slot's kept document.
+    func testATapThatOpensAURLIsSetWithNoNote() async {
+        let text = #"{"version": 1, "tap": {"kind": "url", "url": "https://example.com/dashboard"}, "families": {"systemMedium": {"kind": "link", "id": "more", "label": "More", "action": {"kind": "url", "url": "https://example.com/more"}}}}"#
+        let reply = await edits(Told()).set("demo", text) { _ in .ok }
+        XCTAssertEqual(reply.text, "set: demo, revision 1\n")
+        XCTAssertEqual(reply.status, ToolReply.ok)
+        let kept = store.read(slot: "demo")?.document
+        XCTAssertEqual(kept?.tap, .url("https://example.com/dashboard"))
+        XCTAssertEqual(kept?.controls["more"]?.action, .url("https://example.com/more"))
     }
 
     /// #1041: a clock in a zone this system does not know is refused at the set with the zone
@@ -436,7 +526,7 @@ final class WidgetSlotEditsTests: XCTestCase {
         // Room for one more: each call passes the first look, then waits until both have.
         let gate = Gate(count: 2)
         let unexpected = Told()
-        var made = WidgetSlotEdits(store: store, expect: { _, _ in await gate.arrive() }, changed: { _, _ in })
+        var made = WidgetSlotEdits(store: store, expect: { _, _ in await gate.arrive() }, changed: { _, _ in }, layout: .skipped)
         made.unexpect = { slots in unexpected.add(slots.joined()) }
         let racing = made
         async let first = racing.image(slot: "demo", name: "first") { png }

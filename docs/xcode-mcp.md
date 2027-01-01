@@ -54,6 +54,8 @@ claude --plugin-dir "$(xcrun agent plugin path --plugin-format claude)"
 
 That is `xcode-integration`, fifteen skills under the names `xcode-integration:<skill>`, written to `~/Library/Developer/Xcode/CodingAssistant/ExportedPlugins/<build>/claude`, so the skills are always those of the Xcode the Mac has selected and a new Xcode needs nothing done. The plugin registers the same `xcode` server as `.mcp.json`, and a session with both has it once. `xcrun agent skills export` writes ten of the fifteen as plain directories; nothing here uses it.
 
+The plugin also carries a hook that refuses the first Bash command in a session naming `xcodebuild`, even in a grep, and tells you to prefer the MCP tools. It refuses once: run the command again, and keep builds inside a hold.
+
 Those of use to Topo: `swiftui-specialist` and `swiftui-whats-new-27` when writing SwiftUI against SDK 27, `app-intents-specialist` and `app-intents-whats-new-27` for the Shortcuts and widget intents, `modernize-tests` for XCTest outside the UI suites, `device-interaction` (a subagent skill, over the tools above), and the three accessibility auditors (`accessibility-voiceover-specialist`, `accessibility-dynamic-type-specialist`, `accessibility-sufficient-contrast-specialist`), which are run as a review pass and gate nothing. Several declare that they supersede the model's training; none supersedes this repository's CLAUDE.md or `docs/`.
 
 ## Crash and field data

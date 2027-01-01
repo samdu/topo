@@ -45,9 +45,9 @@ final class ModelDownloadsTests: XCTestCase {
         // pinned release, and checked against its digest like every model file.
         let rootfs = try XCTUnwrap(manifest.model(ModelManifest.rootfs))
         XCTAssertNil(rootfs.repo)
-        XCTAssertEqual(rootfs.files.map(\.path), ["alpine-minirootfs-3.22.7-aarch64.tar.gz"])
+        XCTAssertEqual(rootfs.files.map(\.path), ["alpine-minirootfs-3.25.1-aarch64.tar.gz"])
         XCTAssertEqual(rootfs.url(for: rootfs.files[0]).absoluteString,
-                       "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/alpine-minirootfs-3.22.7-aarch64.tar.gz")
+                       "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.1-aarch64.tar.gz")
         XCTAssertEqual(rootfs.files[0].sha256.count, 64)
         XCTAssertGreaterThan(rootfs.files[0].size, 0)
         // bash for the guest: Alpine's own packages for the same branch and architecture, exactly
@@ -55,12 +55,12 @@ final class ModelDownloadsTests: XCTestCase {
         // from the branch's repository and checked by digest like the rootfs.
         let shell = try XCTUnwrap(manifest.model(ModelManifest.shell))
         XCTAssertNil(shell.repo)
-        XCTAssertEqual(shell.url, "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/")
+        XCTAssertEqual(shell.url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/")
         XCTAssertEqual(shell.files.map(\.path), [
-            "bash-5.2.37-r0.apk",
-            "readline-8.2.13-r1.apk",
-            "libncursesw-6.5_p20250503-r0.apk",
-            "ncurses-terminfo-base-6.5_p20250503-r0.apk",
+            "bash-5.3.9-r2.apk",
+            "readline-8.3.3-r1.apk",
+            "libncursesw-6.6_p20261114-r0.apk",
+            "ncurses-terminfo-base-6.6_p20261114-r0.apk",
         ])
         for file in shell.files {
             XCTAssertEqual(file.sha256.count, 64, file.path)
@@ -135,6 +135,37 @@ final class ModelDownloadsTests: XCTestCase {
         XCTAssertTrue(store.isPresent(model))
         try Data("the encoder, longer".utf8).write(to: store.location(of: model.files[0], in: model))
         XCTAssertFalse(store.isPresent(model))
+    }
+
+    /// A process killed with a replacement in place and the ledger not yet written: the manifest
+    /// that named the bytes before it, back on the next launch, finds a file to fetch again. The
+    /// two packs' files are one size, so the ledger is all that tells them apart.
+    func testAReplacementCutShortBeforeTheLedgerIsVouchedForByNeitherPack() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("topo-models-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ModelStore(root: root)
+        let old = Data("weights one".utf8), new = Data("weights two".utf8)
+        XCTAssertEqual(old.count, new.count, "the test means two packs whose files are one size")
+        func pack(_ data: Data, _ revision: String) -> ModelManifest.Model {
+            ModelManifest.Model(id: "example", repo: "example/example", revision: String(repeating: revision, count: 40), files: [
+                .init(path: "weight.bin", size: Int64(data.count), sha256: digest(data)),
+            ])
+        }
+        let before = pack(old, "0"), after = pack(new, "1")
+        try store.admit(temp(old), as: before.files[0], of: before)
+        XCTAssertTrue(store.isPresent(before))
+
+        struct Killed: Error {}
+        ModelStore.placed = { throw Killed() }
+        defer { ModelStore.placed = nil }
+        XCTAssertThrowsError(try store.admit(temp(new), as: after.files[0], of: after)) { XCTAssertTrue($0 is Killed, "\($0)") }
+        XCTAssertEqual(try Data(contentsOf: store.location(of: after.files[0], in: after)), new, "it was cut short before the replacement")
+        XCTAssertFalse(store.isPresent(before), "the ledger vouches for one pack's digest over the other's bytes")
+        XCTAssertFalse(store.isPresent(after))
+
+        ModelStore.placed = nil
+        try store.admit(temp(new), as: after.files[0], of: after)
+        XCTAssertTrue(store.isPresent(after))
     }
 
     /// The branch that decides between a failure and a restart: a task the watchdog cancelled

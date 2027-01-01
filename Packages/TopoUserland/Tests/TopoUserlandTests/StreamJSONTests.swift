@@ -9,7 +9,7 @@ final class StreamJSONTests: XCTestCase {
         try Recording.lines(name).flatMap(StreamJSON.events(in:))
     }
 
-    /// A turn recorded from the guest's launch on the pinned Claude Code (2.1.316, `ClaudeLauncher`'s
+    /// A turn recorded from the guest's launch on Claude Code 2.1.316 (`ClaudeLauncher`'s
     /// arguments, `--thinking-display summarized`): the thinking block carries words, and none of
     /// them reach what is written or the reply, which are the text deltas and text blocks alone.
     func testASummarizedThoughtIsNeitherWrittenNorReplied() throws {
@@ -335,9 +335,9 @@ final class StreamJSONTests: XCTestCase {
 
     /// How many tasks Claude Code has running in the background is read, and nothing of what they are.
     func testBackgroundTasksAreCountedAndNotRead() {
-        let running = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"log the person's heart rate"}],"session_id":"s"}"#
-        XCTAssertEqual(StreamJSON.events(in: running), [.backgroundTasks(1)])
-        XCTAssertEqual(StreamJSON.events(in: #"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#), [.backgroundTasks(0)])
+        let running = #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"log the person's heart rate"},{"task_id":"a1","task_type":"local_agent","description":"look up their doctor"},{"task_id":"w1","task_type":"local_workflow"}],"session_id":"s"}"#
+        XCTAssertEqual(StreamJSON.events(in: running), [.backgroundTasks(3, agents: 2)])
+        XCTAssertEqual(StreamJSON.events(in: #"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#), [.backgroundTasks(0, agents: 0)])
         XCTAssertEqual(StreamJSON.events(in: #"{"type":"system","subtype":"background_tasks_changed"}"#),
                        [.other("system/background_tasks_changed")])
     }

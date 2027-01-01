@@ -164,11 +164,13 @@ public enum RemoteCalls {
     /// asked, its own and in time, runs it, and writes the answer. Returns the call it ran, or
     /// nil with nothing to run. `evidence` is asked for after the run. The time is judged again
     /// once the claim has answered: a claim that landed past the call's time runs nothing and
-    /// writes the call cancelled, which its caller reads as never run.
+    /// writes the call cancelled, which its caller reads as never run. `run` is handed the call
+    /// whole: its id beside its arguments, for a tool whose answer rides records named for the
+    /// call (`PreviewImages`).
     @discardableResult
     public static func serve(_ device: DeviceID, in database: any RecordDatabase, now: @Sendable () -> Date = { Date() },
                              evidence: @Sendable (RemoteCall) async -> String? = { _ in nil },
-                             run: @Sendable ([String]) async -> (status: Int64, text: String)) async -> RemoteCall? {
+                             run: @Sendable (RemoteCall) async -> (status: Int64, text: String)) async -> RemoteCall? {
         guard let record = try? await database.fetch(RemoteCall.recordID(for: device)),
               var call = RemoteCall(record: record), call.target == device, call.state == .asked,
               now() < call.expiresAt else { return nil }
@@ -184,7 +186,7 @@ public enum RemoteCalls {
             }
             return nil
         }
-        let answer = await run(call.argv)
+        let answer = await run(call)
         call.state = .done
         call.status = answer.status
         call.text = answer.text

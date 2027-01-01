@@ -114,6 +114,13 @@ public protocol ZoneDatabase: RecordDatabase {
     /// Deletes every record named. A record already gone is not an error: what is asked is that
     /// none of them be there.
     func delete(_ ids: [RecordID]) async throws
+    /// `delete(_:)`, answered within `seconds` as `answering(within:)` bounds a save. A store with
+    /// no slow link to bound is its own answer, which is the default.
+    func delete(_ ids: [RecordID], within seconds: TimeInterval) async throws
     /// The zone's changes to `type` since `token`, or every record of it with nil. Needs no index.
     func changes(ofType type: String, since token: Data?) async throws -> RecordChanges
+}
+
+extension ZoneDatabase {
+    public func delete(_ ids: [RecordID], within seconds: TimeInterval) async throws { try await delete(ids) }
 }

@@ -23,6 +23,11 @@ struct ChatView: View {
     /// without it offers nothing there.
     @Environment(ComposerAttachments.self) private var attachments: ComposerAttachments?
     @Environment(\.look) private var look
+    /// Brings the Things forward, while they are not beside the chat (`ThingsBeside`).
+    @Environment(\.toThings) private var toThings
+    @Environment(\.chatIsShown) private var chatIsShown
+    @Environment(\.chatBarIsInThings) private var barIsInThings
+    @Environment(\.thingsFitBesideNotices) private var thingsFitBesideNotices
     @Environment(\.scenePhase) private var scenePhase
     @Environment(Mascot.self) private var mascot
     /// What the guest did before each reply this device wrote, for the transcript's work row.
@@ -58,11 +63,9 @@ struct ChatView: View {
     @State private var modelStop: CGRect?
     @State private var showSettings = false
     @State private var showDiagnostics = false
-    /// The two edges the pane's presence is read from, in the chat's own space: where the
-    /// transcript stops drawing, measured down from its own top edge, and where that top edge
-    /// and the pane's own are. Each is nil until something has measured it, and the pane is drawn
-    /// whole while any of them is.
-    @State private var contentBottomInTranscript: CGFloat?
+    /// The edges the pane's presence is read from, which a scroll moves at each of its frames: held
+    /// here and read by the pane (`PresentPane`) and a debug build's report, so a scroll does not run this view again.
+    @State private var paneEdges = PaneEdges()
     /// Whether the transcript is scrolled far enough above its end for the way back to be
     /// offered (`JumpToLatest`), and how many times it has been pressed.
     @State private var jumpShown = false
@@ -78,10 +81,8 @@ struct ChatView: View {
     /// Whether `TOPO_DEBUG_WORK=landing`'s reply has landed (`DebugRun.landing`).
     @State private var debugLanded = false
     #endif
-    @State private var transcriptTop: CGFloat?
     /// Topo stands nowhere, as his roam last reported.
     @State private var topoNowhere = false
-    @State private var paneTop: CGFloat?
     /// Where the memory's folder lives, and the control that moves it: the settings sheet's
     /// Memory section, and what the offer card above the composer opens.
     @State private var showMemory = false
@@ -93,8 +94,9 @@ struct ChatView: View {
     #if DEBUG
     /// The last spoken turn's nonce, for the badge's debug report.
     @State private var spokenNonce: String?
-    /// Where Topo stands, for the badge's debug report.
-    @State private var mascotReport: MascotRoam.Report?
+    /// Where Topo stands, for the badge's debug report, which reports each of his frames: read by
+    /// the badge alone.
+    @State private var mascotReport = DebugRun.MascotReported()
     #endif
 
     /// How long the answering loop waits between passes. Five seconds, except in a debug build
@@ -114,6 +116,9 @@ struct ChatView: View {
     /// own curve and reaches its end with it, and the transcript is laid out once for both.
     var body: some View {
         GeometryReader { screen in
+            #if DEBUG
+            let _ = DebugRun.Runs.chatRan()
+            #endif
             let keyboard = KeyboardInset.isUp(bottom: screen.safeAreaInsets.bottom, resting: restingBottomInset)
             // The keyboard's top edge is the bottom of this reader's frame while it is up.
             chat(keyboard: keyboard, keyboardTop: keyboard ? screen.frame(in: .global).maxY : nil)
@@ -228,7 +233,7 @@ struct ChatView: View {
             .overlay(alignment: .topLeading) { modelSlider }
             .animation(.easeInOut(duration: look.composer.duration), value: modelsOpen)
             // Topo, over all of it, where the look places him: roaming where the turns, the lines
-            // under them and the glass leave him room, on the glass, or at a pin; holding the
+            // over the pane and the glass leave him room, on the glass, or at a pin; holding the
             // first-run question up while it stands, which a thumb on the microphone does not
             // take away, since that is how it is answered.
             .mascotRoams(FirstRun.drawn(mascot.drawn, asks: asking), opacity: FirstRun.opacity(holding: micState.holding, asks: asking, held: look.composer.flank.heldOpacity),
@@ -242,12 +247,16 @@ struct ChatView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                bar
+                if !barIsInThings { bar }
                 middle
+                // A notice that needs the button's room has it for as long as it stands.
+                if let toThings, thingsFitBesideNotices || shownNotices.notice?.isShort != false {
+                    ToolbarItem(placement: .topBarTrailing) { ChatBar.ThingsButton(open: toThings) }.inSideStrip()
+                }
                 // The jewel is the glass here, so the bar puts none of its own behind it. That is
                 // a shape the bar draws rather than a value the badge does, so it is not a `Look`
                 // field.
-                badgeItem.sharedBackgroundVisibility(.hidden)
+                if !barIsInThings { badgeItem.sharedBackgroundVisibility(.hidden).inSideStrip() }
             }
             .sheet(isPresented: $showSettings) { SettingsView(signOut: signOut) }
             // The diagnostics are the badge's own, held rather than tapped, so they open from
@@ -374,6 +383,12 @@ struct ChatView: View {
             guard inTheLog else { return }
             row.clearIfLanded(in: harness)
         }
+        .onChange(of: [String(readAloud), harness.name(of: chosenModel), String(modelsOpen)], initial: true) { ChatStrip.shared.controls = controls }
+        // The Things have no field of the chat's in view, so nothing there would lower its keyboard.
+        .onChange(of: chatIsShown, initial: true) { _, shown in
+            row.isShown = shown
+            if !shown { row.typing = false }
+        }
         // The keyboard coming up ends a hands-free session: a person who has started typing is
         // not still talking. What was heard stays in the draft, to be finished by hand.
         .onChange(of: row.typing) { _, up in
@@ -398,7 +413,12 @@ struct ChatView: View {
         }
     }
 
-    /// A control under the transcript that sends something again: the line stopped on a failure,
+    /// Whether a control that sends something again stands over the pane (`lineButton`).
+    private var lineStands: Bool {
+        harness.hasWaiting || (harness.unfinishedWords != nil && !harness.busy)
+    }
+
+    /// A control over the pane that sends something again: the line stopped on a failure,
     /// or a turn the guest was cut off answering.
     private func lineButton(_ title: String, _ action: @escaping @MainActor () async -> Void) -> some View {
         Button {
@@ -408,33 +428,45 @@ struct ChatView: View {
                 .lineLimit(1)
         }
         .buttonStyle(.bordered)
+        // The turns scroll behind it, and its own fill lets them through.
+        .background(Color(.systemBackground), in: Capsule())
         .font(.footnote)
         .mascotObstacle()
         .padding(.bottom, 8)
     }
 
-    /// The mute and the model, at the bar's leading edge, each an item of its own (`ChatBar`), so
+    /// What the bar's buttons show and do, here or in the Things' bar (`ChatControls`).
+    private var controls: ChatControls {
+        ChatControls(readsAloud: readAloud, model: harness.name(of: chosenModel), modelsOpen: modelsOpen,
+                     setReadsAloud: { on in
+                         readAloud = on
+                         SpokenReply.muteChanged(readsAloud: on, speaker: speaker)
+                     },
+                     setModelsOpen: { open in
+                         if !open { modelStop = nil }
+                         modelsOpen = open
+                     },
+                     openSettings: { showSettings = true }, openDiagnostics: { showDiagnostics = true })
+    }
+
+    /// The mute and the model, at the bar's leading edge or in the side strip, each an item of its own (`ChatBar`), so
     /// neither shares the other's glass. The model's control opens the slider and shuts it.
     /// Muting ends what is being read and what was waited for, as Stop does; a reply that lands
     /// muted is read by nobody (`SpokenReply`).
     @ToolbarContentBuilder private var bar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             ChatBar.Mute(readsAloud: readAloud,
-                         setReadsAloud: { on in
-                             readAloud = on
-                             SpokenReply.muteChanged(readsAloud: on, speaker: speaker)
-                         })
+                         setReadsAloud: controls.setReadsAloud)
         }
+        .inSideStrip()
         // The bar draws neighbouring items on one piece of glass; the room between them is the
         // bar's to give, so it is not a `Look` field.
         ToolbarSpacer(.fixed, placement: .topBarLeading)
         ToolbarItem(placement: .topBarLeading) {
             ChatBar.ModelButton(chosen: harness.name(of: chosenModel), open: modelsOpen,
-                                setOpen: { open in
-                                    if !open { modelStop = nil }
-                                    modelsOpen = open
-                                })
+                                setOpen: controls.setModelsOpen)
         }
+        .inSideStrip()
     }
 
     /// The model the setting names, which is what the slider's knob is on and not what a debug
@@ -460,8 +492,8 @@ struct ChatView: View {
         }
     }
 
-    /// The model slider on its glass, which comes down from under the bar's leading edge, where
-    /// its control is, while that has it open, over the top of the transcript. A stop sets the
+    /// The model slider on its glass, which comes down from the top of the chat's
+    /// leading edge while its control has it open, over the top of the transcript. A stop sets the
     /// harness's model, which is the setting.
     @ViewBuilder private var modelSlider: some View {
         if modelsOpen {
@@ -491,19 +523,18 @@ struct ChatView: View {
                 // What the spoken-turn UI test decodes: the last spoken turn, its reply, and
                 // what the speaker did with it, as JSON (`DebugRun.ChatReport`).
                 .accessibilityIdentifier(DebugRun.chatReportIdentifier)
-                .accessibilityValue(DebugRun.chatReport(spoken: spokenNonce, turns: harness.turns,
-                                                        error: harness.error, speaker: speaker.report,
-                                                        voice: speaker.voice.state, mascot: mascotReport,
-                                                        facing: mascot.facing, clearance: look.mascot.clearance,
-                                                        placed: look.mascot,
-                                                        overridePlacement: Tuning.shared.placement,
-                                                        overridePin: Tuning.shared.pin,
-                                                        presence: panePresence,
-                                                        contentBottom: contentBottomInTranscript,
-                                                        jumpCrossings: jumpCrossings,
-                                                        opened: debugOpened,
-                                                        guestHome: GuestImages.Mounts.shared.home,
-                                                        model: harness.model))
+                .modifier(ChatReported(report: DebugRun.chatReport(spoken: spokenNonce, turns: harness.turns,
+                                                                   error: harness.error, speaker: speaker.report,
+                                                                   voice: speaker.voice.state,
+                                                                   facing: mascot.facing, clearance: look.mascot.clearance,
+                                                                   placed: look.mascot,
+                                                                   overridePlacement: Tuning.shared.placement,
+                                                                   overridePin: Tuning.shared.pin,
+                                                                   jumpCrossings: jumpCrossings,
+                                                                   opened: debugOpened,
+                                                                   guestHome: GuestImages.Mounts.shared.home,
+                                                                   model: harness.model),
+                                       mascot: mascotReport, edges: paneEdges, holds: paneHolds))
                 #endif
         }
     }
@@ -583,21 +614,22 @@ struct ChatView: View {
     /// The transcript, and where its content ends and where its own top edge is.
     @ViewBuilder private func transcript(_ draft: Draft) -> some View {
         let queued = row.queued(in: harness)
-        let drawn = !shownTurns.isEmpty || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
-        let view = TranscriptView(turns: shownTurns, notice: harness.notice,
+        let turns = shownTurns, writing = shownReply
+        let drawn = !turns.isEmpty || writing != nil || draft.drawer == .row || !queued.before.isEmpty || !queued.after.isEmpty
+        let view = TranscriptView(turns: turns, writing: writing, notice: harness.notice,
                                   // Holding one of Topo's turns says it again, which is how a
                                   // typed turn's reply — never read aloud as it lands — is heard.
                                   replay: Replay(speaking: speaker.speaking,
                                                  canSpeak: speaker.voice.ready,
-                                                 say: { speaker.speak($0.text, reply: $0.ref) },
-                                                 stopSpeaking: { speaker.stop() }),
+                                                 say: { [speaker] in speaker.speak($0.text, reply: $0.ref) },
+                                                 stopSpeaking: { [speaker] in speaker.stop() }),
                                   actions: turnActions,
                                   draft: draft, queued: queued, line: lineActions, stopped: harness.repliesStopped,
                                   answer: row.answer(in: harness), cue: speaker.cue,
                                   work: shownWork, liveWork: look.work.shown ? work?.live : nil,
                                   writingWork: look.work.shown ? shownWriting : nil, workOpened: work?.opened,
-                                  askStep: look.work.shown ? work.map { work in { work.ask($1, of: $0) } } : nil, rowNonce: row.sent,
-                                  jumps: jumps)
+                                  askStep: look.work.shown ? askStep : nil, rowNonce: row.sent,
+                                  jumps: jumps, lineStands: lineStands)
             // Until the first read of the log returns, the empty page says it is being read. A
             // read that failed says so in the bar, and the loop's next pass reads again.
             .overlay {
@@ -619,13 +651,13 @@ struct ChatView: View {
             // top edge. `contentOffset` is the content's y at the top of the scroll view's
             // frame, which reaches under the navigation bar; taking the top inset off puts
             // the number back at the edge of the frame this view was laid out in, which is
-            // what `transcriptTop` is measured for. The stack's own trailing padding comes
+            // what `PaneEdges.transcriptTop` is measured for. The stack's own trailing padding comes
             // off with it: those points are content and draw nothing, so a pane over them
             // is a pane over nothing.
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentSize.height - geometry.contentOffset.y
                     - geometry.contentInsets.top - look.transcript.spacing
-            } action: { _, bottom in contentBottomInTranscript = bottom }
+            } action: { _, bottom in paneEdges.contentBottom = bottom }
             // Whether the way back to the newest turn is offered: a `Bool` off the same geometry,
             // so the action runs when a scroll crosses the line and at none of its other frames.
             .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -637,27 +669,23 @@ struct ChatView: View {
                 jumpCrossings += 1
                 #endif
             }
-            .topEdge(in: Self.space) { transcriptTop = $0 }
+            .topEdge(in: Self.space) { paneEdges.transcriptTop = $0 }
+            .onChange(of: look.composer.presenceRise, initial: true) { _, rise in paneEdges.rise = rise }
     }
 
-    /// How much of a pane the pane is. One while any of the three edges is unmeasured, as a launch
-    /// has not measured them yet. One while the pane's field
-    /// holds focus, which is the keyboard asked for, whatever the geometry, and while Topo sits
-    /// on the glass.
-    private var panePresence: Double {
-        guard let contentBottomInTranscript, let transcriptTop, let paneTop else { return 1 }
-        return PanePresence.of(contentBottom: transcriptTop + contentBottomInTranscript,
-                               paneTop: paneTop, rise: look.composer.presenceRise,
-                               open: micState.open, keyboard: focused,
-                               holdsTopo: look.mascot.placement == .glass)
+    /// The pane is drawn whole whatever the transcript's geometry: the microphone is open, the
+    /// pane's field holds focus, which is the keyboard asked for, or Topo sits on the glass.
+    private var paneHolds: PaneEdges.Holds {
+        .init(open: micState.open, keyboard: focused, topo: look.mascot.placement == .glass)
     }
 
     /// What the composer's `+` offers: a file and a photo where the app made the attachments, the
     /// camera where the phone has one, the way to share the screen (the chat's own sheet), and
-    /// nothing where the app made none.
+    /// none of those where the app made none; and the way to the Things, which is always here since
+    /// a long notice takes the bar's button's room.
     private var composerMenu: ComposerMenu {
-        guard let attachments else { return ComposerMenu() }
-        var menu = ComposerMenu(attachFile: { attachments.pick(.file) }, choosePhoto: { attachments.pick(.photo) })
+        guard let attachments else { return ComposerMenu(showThings: toThings) }
+        var menu = ComposerMenu(attachFile: { attachments.pick(.file) }, choosePhoto: { attachments.pick(.photo) }, showThings: toThings)
         if attachments.hasCamera { menu.takePhoto = { attachments.pick(.camera) } }
         menu.shareScreen = { showScreenShare = true }
         return menu
@@ -675,7 +703,8 @@ struct ChatView: View {
     /// geometry rather than worked out, so the offer card above it and the keyboard's rise move
     /// the edge the presence is read against.
     @ViewBuilder private func composer(_ draft: Draft, room: CGFloat?) -> some View {
-        let view = Composer(draft: draft, mic: micState, presence: panePresence,
+        let view = PresentPane(edges: paneEdges, holds: paneHolds) { presence in
+                   Composer(draft: draft, mic: micState, presence: presence,
                             // Hold to talk and release to send; a tap opens the microphone until
                             // the next press. The session logic is `VoiceInput`'s and the routing
                             // `MicPress`'s; this only says where what a press hands back goes,
@@ -701,11 +730,12 @@ struct ChatView: View {
                             },
                             micHeld: { micPress.hold() },
                             micReport: micReport,
-                            focused: { focused = $0 },
+                            focused: { focused = $0; ThingsDesk.shared.chatIsWritten = $0 },
                             room: room,
                             jump: jumpShown ? { jumps += 1 } : nil)
+        }
             .environment(\.composerMenu, composerMenu)
-        view.topEdge(in: Self.space) { paneTop = $0 }
+        view.topEdge(in: Self.space) { paneEdges.paneTop = $0 }
     }
 
     /// What the chat's harness says of the model and the context, for Topo: the model the debug
@@ -733,18 +763,38 @@ struct ChatView: View {
     }
 
     /// The turns the transcript draws: the log's, or in a debug build launched with
-    /// `TOPO_DEBUG_TRANSCRIPT` the fixture it names.
+    /// `TOPO_DEBUG_TRANSCRIPT` the fixture it names. The harness's own array where nothing is
+    /// drawn after it, which the transcript compares with the last at once.
     private var shownTurns: [Turn] {
         #if DEBUG
         if let fixture = DebugRun.transcript() {
-            return DebugRun.lands() ? DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef) : fixture
+            guard DebugRun.lands() else { return fixture }
+            return DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef).filter { $0.nonce != TranscriptView.writingNonce }
         }
         #endif
         let behind = row.behind(in: harness)
+        return behind.isEmpty ? harness.turns : harness.turns + behind
+    }
+
+    /// The reply being written, drawn after them.
+    private var shownReply: Turn? {
+        #if DEBUG
+        if let fixture = DebugRun.transcript() {
+            guard DebugRun.lands() else { return nil }
+            return DebugRun.landing(fixture, landed: debugLanded, writing: Self.writingRef).last { $0.nonce == TranscriptView.writingNonce }
+        }
+        #endif
         // What is being written for words not in the log yet is drawn under those words.
-        guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return harness.turns + behind }
-        return harness.turns + behind + [Turn(ref: Self.writingRef, parents: [], role: .assistant, text: writing, at: Date(),
-                                              nonce: TranscriptView.writingNonce)]
+        guard let writing = harness.writing, !writing.isEmpty, !harness.writingAhead else { return nil }
+        // The guest's own reply's row reads its pictures from the guest; a hub's stream's row reads none.
+        let ref = harness.guestWriting == nil ? Self.streamingRef : Self.writingRef
+        return Turn(ref: ref, parents: [], role: .assistant, text: writing, at: Date(), nonce: TranscriptView.writingNonce)
+    }
+
+    /// Asks the hub for a call in full, by the turn's nonce and the call's id.
+    private var askStep: (@MainActor (String, String) -> Void)? {
+        guard let work else { return nil }
+        return { nonce, id in work.ask(id, of: nonce) }
     }
 
     /// The nonce of the turn the reply being written answers: the hub's stream the row draws
@@ -774,6 +824,8 @@ struct ChatView: View {
     /// The row the reply is drawn in while the guest writes it (`Harness.writing`): no turn of
     /// the log's, so no device's sequence can name it.
     private static let writingRef = TurnRef(device: DeviceID("writing"), sequence: 0)
+    /// The row a hub's reply is drawn in while it streams (`Harness.streamedWriting`).
+    private static let streamingRef = TurnRef(device: ReplyOrigin.streaming, sequence: 0)
 
     /// Where Topo stands, into the badge's debug report, off the view update it arrives in. Nil in
     /// a release build, which reports nothing.
@@ -784,7 +836,7 @@ struct ChatView: View {
             Task { @MainActor in
                 if topoNowhere != report.hidden { topoNowhere = report.hidden }
                 #if DEBUG
-                mascotReport = report
+                mascotReport.report = report
                 #endif
             }
         }
@@ -813,7 +865,7 @@ struct ChatView: View {
     /// them over a turn on its way whether or not the item is there.
     private var turnActions: TurnActions {
         guard !row.sending(in: harness) else { return TurnActions() }
-        let take: @MainActor (Turn) -> Void = { row.edit($0, in: harness) }
+        let take: @MainActor (Turn) -> Void = { [row, harness] in row.edit($0, in: harness) }
         return TurnActions(edit: take)
     }
 
@@ -844,7 +896,7 @@ struct ChatView: View {
                 // Nothing is coming for a turn that was never said, so nothing waits for it.
                 speaker.endAwaiting(nonce, "the turn was cancelled")
             }
-        }, resend: resend, askAgain: { ref in Task { await harness.answerAgain(ref) } })
+        }, resend: resend, askAgain: { [harness] ref in Task { await harness.answerAgain(ref) } })
     }
 
     /// The margin's cancel beside the row's own turn: it comes off the line and its words go
@@ -919,6 +971,17 @@ struct ChatNotices: View {
         case progress(String, queued: String?)
         /// Something that went right but not the usual way.
         case info(String)
+
+        /// Whether it is read whole beside the button to the Things on the narrowest phone: where a
+        /// turn is, with none behind it, and a turn gone to another device by a short name, which
+        /// stands until the next is sent. A failure and a count are longer.
+        var isShort: Bool {
+            switch self {
+            case .trouble: false
+            case .progress(_, let queued): queued == nil
+            case .info(let words): words.count <= 40
+            }
+        }
     }
 
     let notices: Said
@@ -984,6 +1047,34 @@ extension ChatNotices.Said {
                   error: harness.error, info: harness.info)
     }
 }
+
+/// The composer's pane, handed the presence it is drawn at: the view that reads the
+/// transcript's edges (`PaneEdges`), so what a scroll near the end runs again is the pane.
+private struct PresentPane<Pane: View>: View {
+    let edges: PaneEdges
+    let holds: PaneEdges.Holds
+    @ViewBuilder let pane: (Double) -> Pane
+
+    var body: some View { pane(edges.presence(holds)) }
+}
+
+#if DEBUG
+/// The chat's report on the badge with what moves at every frame put in it — where Topo stands,
+/// the pane's edges, the runs counted — here so that a frame runs this modifier again and not the
+/// chat. The report is held behind a pointer (`DebugRun.HeldReport`): it is kilobytes, and what is
+/// kept inline on this screen is copied through the main thread's stack.
+private struct ChatReported: ViewModifier {
+    let report: DebugRun.HeldReport
+    let mascot: DebugRun.MascotReported
+    let edges: PaneEdges
+    let holds: PaneEdges.Holds
+
+    func body(content: Content) -> some View {
+        content.accessibilityValue(DebugRun.encoded(report, mascot: mascot.report, presence: edges.presence(holds),
+                                                    contentBottom: edges.reportedBottom))
+    }
+}
+#endif
 
 private extension View {
     /// One view's top edge in a named space, reported as it moves. `onGeometryChange` rather
@@ -1264,7 +1355,7 @@ struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
     /// offer nobody answered is still there when the keyboard goes down.
     var keyboard: Bool
     @ViewBuilder var transcript: Transcript
-    /// What stands under the transcript, or nothing: a turn to send or ask again.
+    /// What stands over the pane, or nothing: a turn to send or ask again.
     @ViewBuilder var line: Line
     /// What stands over the pane while the keyboard is down, or nothing: the memory's offer.
     @ViewBuilder var card: Card
@@ -1280,25 +1371,25 @@ struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
         // is offered and not from what it is laid out at, since a pane that outgrew the column
         // would push the column's own edges out and be measured as room.
         GeometryReader { column in
-            VStack(spacing: 0) {
-                transcript
-                // A stack of its own, so that a line taken away is measured as no height and
-                // not left at its last.
-                VStack(spacing: 0) { line }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineTall = $0 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // The composer is a bar under the transcript, and the inset is the whole of its
-            // declaration: the transcript scrolls under it while there is more to scroll, and
-            // at rest the last turn stops above it. What says whether anything is behind the
-            // pane is the presence, and not the modifier.
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
-                    VStack(spacing: 0) { if !keyboard { card } }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardTall = $0 }
-                    pane(ChatColumnRoom.left(of: column.size.height, line: lineTall, card: cardTall))
+            transcript
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The composer is a bar under the transcript, and the inset is the whole of its
+                // declaration: the transcript scrolls under it while there is more to scroll, and
+                // at rest the last turn stops above it. What says whether anything is behind the
+                // pane is the presence, and not the modifier. The line is in the inset with it and not
+                // under the transcript: a scroll view made shorter by a line that comes while the
+                // keyboard is up can lose its room for the keyboard, and the last turn is behind it.
+                .safeAreaInset(edge: .bottom) {
+                    VStack(spacing: 0) {
+                        // A stack of its own, so that a line taken away is measured as no height and
+                        // not left at its last.
+                        VStack(spacing: 0) { line }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { lineTall = $0 }
+                        VStack(spacing: 0) { if !keyboard { card } }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardTall = $0 }
+                        pane(ChatColumnRoom.left(of: column.size.height, line: lineTall, card: cardTall))
+                    }
                 }
-            }
         }
     }
 }

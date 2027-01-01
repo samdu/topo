@@ -30,7 +30,7 @@ final class FakeActivityHost: ActivityHost {
         if let refusal { throw refusal }
         let id = "A\(next)"
         next += 1
-        records.append(ActivityRecord(id: id, attributes: attributes, state: notice.state, ended: false))
+        records.append(ActivityRecord(id: id, attributes: attributes, state: notice.state, ended: false, stale: notice.stale))
         return id
     }
 
@@ -39,6 +39,7 @@ final class FakeActivityHost: ActivityHost {
         await wait?()
         guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
         records[index].state = notice.state
+        records[index].stale = notice.stale
         return true
     }
 

@@ -377,7 +377,8 @@ final class PhoneSurfacesTests: XCTestCase {
 
         let edits = WidgetSlotEdits(store: hub,
                                     expect: { slots, owed in try await MainActor.run { for slot in slots { try writes.expect(owed, slot: slot) } } },
-                                    changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } })
+                                    changed: { slots, owed in await MainActor.run { for slot in slots { writes.owe(owed, slot: slot) } } },
+                                    layout: .skipped)
         let reply = await edits.poll("news", .init(url: "https://example.com/n", every: "30"))
         XCTAssertEqual(reply.text, "poll: news, https://example.com/n every 30 min\n")
         await writes.flush()
@@ -433,7 +434,7 @@ final class PhoneSurfacesTests: XCTestCase {
     func testTheSlotLimitCountsTheHubsSlots() async throws {
         for index in 0..<WidgetDocument.slotLimit { try await saves("hub-\(index)", "slot \(index)") }
         await cache().fetch()
-        let reply = await Self.set(WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }), "one-more", "one more")
+        let reply = await Self.set(WidgetSlotEdits(store: store, expect: { _, _ in }, changed: { _, _ in }, layout: .skipped), "one-more", "one more")
         XCTAssertEqual(reply.status, ToolReply.refused, reply.text)
         XCTAssertNil(store.read(slot: "one-more"))
     }

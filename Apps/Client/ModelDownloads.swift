@@ -223,7 +223,9 @@ struct ModelStore: Sendable {
     }
 
     /// A downloaded file, checked against the manifest and moved into place, or refused and
-    /// deleted. The temporary file is consumed either way.
+    /// deleted. The temporary file is consumed either way. The ledger lets go of the path before
+    /// its bytes change and names the new digest once they have, so a process killed between the
+    /// two leaves a file to fetch again and never a digest vouching for another file's bytes.
     func admit(_ temp: URL, as file: ModelManifest.File, of model: ModelManifest.Model) throws {
         defer { try? FileManager.default.removeItem(at: temp) }
         guard let got = size(at: temp), got == file.size else {
@@ -231,16 +233,30 @@ struct ModelStore: Sendable {
         }
         guard try Self.sha256(of: temp) == file.sha256 else { throw ModelStoreError.wrongDigest(file.path) }
         let destination = location(of: file, in: model)
+        var ledger = ledger(for: model)
+        if ledger.removeValue(forKey: file.path) != nil { try write(ledger, for: model) }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.moveItem(at: temp, to: destination)
+        #if DEBUG
+        try Self.placed?()
+        #endif
         try? FileManager.default.removeItem(at: resumeData(for: file, in: model))
-        var ledger = ledger(for: model)
         ledger[file.path] = file.sha256
+        try write(ledger, for: model)
+    }
+
+    private func write(_ ledger: [String: String], for model: ModelManifest.Model) throws {
         try JSONEncoder().encode(ledger).write(to: ledgerURL(for: model), options: .atomic)
     }
+
+    #if DEBUG
+    /// Called by `admit` with the file in place and the ledger not yet written, for the suite to
+    /// end it there as a kill would.
+    nonisolated(unsafe) static var placed: (@Sendable () throws -> Void)?
+    #endif
 
     /// The digest of a file, read in pieces: a weight file is half a gigabyte.
     static func sha256(of url: URL) throws -> String {

@@ -11,6 +11,7 @@ struct SettingsView: View {
     let signOut: SignOut
     @Environment(\.dismiss) private var dismiss
     @Environment(\.look) private var look
+    @Environment(\.thingsFitBesideChat) private var thingsFitBesideChat
     @State private var showDiagnostics = false
     @State private var showAbout = false
     @State private var showVocabulary = false
@@ -34,6 +35,7 @@ struct SettingsView: View {
     static let voiceSpeed = "settings-voice-speed"
     /// The stepper's identifier, for the UI suite.
     static let quietWait = "settings-quiet-wait"
+    static let chatSide = "settings-chat-side"
     /// The clear button's identifier, for the UI suite, which finds it whichever label it wears.
     static let clearCompiled = "settings-clear-compiled"
 
@@ -42,6 +44,17 @@ struct SettingsView: View {
             Form {
                 // First: where Topo sits, and the Reset for this device's hand on the look.
                 PlacementSection()
+                if thingsFitBesideChat {
+                    Section {
+                        Picker("Chat sits", selection: Binding(get: { ThingsDesk.shared.chatFirst }, set: { ThingsDesk.shared.chatFirst = $0 })) {
+                            Text("On the left").tag(true)
+                            Text("On the right").tag(false)
+                        }
+                        .accessibilityIdentifier(SettingsView.chatSide)
+                    } footer: {
+                        Text("Which side the chat is on beside the Things. Drag the handle between them to give one more room, and tap it twice to put it back. With the screen upright on a folding iPhone the chat is always below. Kept on this device.")
+                    }
+                }
                 // One row each, named for what is behind it, so no heading says it again.
                 #if os(iOS)
                 ScreenShareSection()
@@ -321,14 +334,17 @@ struct Takeover {
 /// the lease or the role record names another device or says viewer, and a demotion decided at launch leaves an outbox on disk. What was waiting
 /// goes into the log as a limb's turns and the login and the memory go; the surfaces and a
 /// connection's token go whether or not there was a login, since the app group and the keychain
-/// item are their own and outlive one. The epoch and the registered teardowns run whether or
-/// not there was a login, as the surfaces do.
+/// item are their own and outlive one. The epoch moves whether or not there was a login, and the
+/// registered teardowns run unless the login's end has run them already: at a launch nothing has,
+/// while the arrival a takeover's role change brings about follows the takeover's own teardowns.
 struct ViewerArrival {
     var moveEpoch: @MainActor () -> Void
     var forgetShares: @MainActor () -> Void
     var holdsLogin: @MainActor () -> Bool
     var demoteHarness: @MainActor () async -> Void
     var forgetMemory: @MainActor () -> Void
+    /// Whether the login's end has yet to run its teardowns (`LoginLife.standing`).
+    var loginStands: @MainActor () -> Bool
     var runTeardowns: @MainActor () -> Void
     var forgetSurfaces: @MainActor () -> Void
     var forgetConnections: @MainActor () -> Void
@@ -342,7 +358,7 @@ struct ViewerArrival {
             await demoteHarness()
             forgetMemory()
         }
-        runTeardowns()
+        if loginStands() { runTeardowns() }
         forgetSurfaces()
         forgetConnections()
         if held { forgetLogin() }

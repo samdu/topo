@@ -1,5 +1,6 @@
 // LD1–LD4 and ST1–ST4 (single structure) on halfword lanes, printed one line
-// per instruction for GuestSimdTests (patches/ish/0015-ld1-single-h-lane.patch).
+// per instruction for GuestSimdTests; its unallocated form is
+// patches/ish/0015-ld1-single-h-lane.patch's.
 // The lane of an H element is Q:S:size<1>, so each lane is its own encoding:
 // a lane read from the wrong bits lands one element over and prints
 // differently. The input's eight halfwords are all different.

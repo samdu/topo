@@ -52,7 +52,7 @@
 # switch made mid-run holds from the next look, a lost suite there not coming back here; and a run
 # waiting is out of the line, holding up nobody here, its mark in waiting/ until it ends.
 #
-# And of the line for a slot: runs that wait have it in the order they began, whichever asks
+# And of the line for a slot: runs that wait have it in the order they began, a prototype's before the rest, whichever asks
 # oftener or reached the line first; a run's ticket taken from under it is back under its own name; a ticket of a pid
 # that is gone or another's, or one not whole, is removed and holds nobody, and a file that is
 # no ticket is left; a run or a hold in a line that moves, or behind a slot that changes hands,
@@ -70,6 +70,14 @@
 # answer for it; a keeper whose start cannot be read starts nothing and ends on time; and its
 # command has a simulator of its own, made from the pinned runtime and deleted as it ends, or
 # nothing runs.
+#
+# And of the verdict a run says on the branch's open PR: one comment a run, its first line the
+# githubpr channel's marker, a line for each suite; `failed` for a red commit origin never gets;
+# `incomplete`, never `passed`, for a run whose suites passed and whose push or statuses did not
+# land, for one that gave up waiting and for one a signal ended, in a suite or after them all, or cut off, each suite with no result saying
+# so; a carry and a commit that needs no suite say it too; a branch with no PR, a fork's PR of the
+# same branch name, a refusal before the suites and a hold say nothing; and a comment that fails
+# or hangs changes no exit.
 #
 #   scripts/tests/validate-and-push-test.sh
 set -uo pipefail
@@ -110,7 +118,12 @@ case "$*" in
     # What origin's branch held as the status was posted: GitHub refuses one for a commit it lacks.
     git ls-remote "$FAKE_ORIGIN" refs/heads/topic | cut -f1 >> "$GH_CALLS.origin"
     ;;
-  "api repos/samdu/topo/actions/workflows/pr-validate.yaml/runs?head_sha="*) printf '%s\n' "${FAKE_RUN-}" ;;
+  "api repos/samdu/topo/actions/workflows/pr-validate.yaml/runs?head_sha="*)
+    if [ -n "${FAKE_RUN_HOLD-}" ]; then
+      : > "$FAKE_RUN_HOLD.reached"
+      while [ -e "$FAKE_RUN_HOLD" ]; do perl -e "select(undef,undef,undef,0.1)"; done
+    fi
+    printf '%s\n' "${FAKE_RUN-}" ;;
   "api repos/samdu/topo/actions/runs/99/jobs?"*) printf '%s\n' "${FAKE_TEST_JOB-}" ;;
   "run rerun --repo samdu/topo --job 4242") ;;
   # A commit's statuses as GitHub's combined status (FAKE_STATUSES), through the script's --jq.
@@ -118,6 +131,11 @@ case "$*" in
   # The branch's open PRs and a PR's comments as GitHub's JSON (FAKE_PRS, FAKE_COMMENTS), put
   # through the script's own --jq query, its last argument, as gh does.
   "pr list --repo samdu/topo --head topic --state open "*) [ "${FAKE_PR_LIST-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_PRS:-[]}" ;;
+  # What a run says on its PR, whole: each comment's body in $GH_CALLS.said, after a line of its own.
+  "api --silent -X POST repos/samdu/topo/issues/"*"/comments -f body="*)
+    [ "${FAKE_SAY-}" != fail ] || exit 1
+    [ "${FAKE_SAY-}" != hang ] || exec perl -e "sleep 60"
+    printf '=== %s\n%s\n' "$5" "${7#body=}" >> "$GH_CALLS.said" ;;
   "api --paginate repos/samdu/topo/issues/7/comments "*) [ "${FAKE_COMMENTS_READ-}" != fail ] || exit 1; jq -r "${@: -1}" <<<"${FAKE_COMMENTS:-[]}" ;;
   *) echo "unexpected gh call: $*" >&2; exit 64 ;;
 esac
@@ -372,6 +390,12 @@ recorded() { sed -n "s/^$1=//p" "$FAKE_RECORD" 2>/dev/null; }
 is() {  # is <case> <got> <want>; appends $out, which lib.sh's does not
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got '$2', wanted '$3': $out"; fi
 }
+
+# listed <pattern> — whether a process of this Mac has it in its arguments. The listing is read
+# whole and counted, as the script's own `going` does: a grep that left at its first match can end
+# what writes to it with SIGPIPE, which pipefail reads as no match, and a wait on it then runs out
+# its bound with the process there.
+listed() { [ "$(ps -axww -o args= | grep -v grep | grep -c -e "$1")" -gt 0 ]; }
 
 # A documentation change: no suite, pushed, no status.
 scratch docs docs/design.md
@@ -666,6 +690,13 @@ validate --suites topo_ui
 is "off both lists, --suites topo_ui: topo_ui whole" "$status:$(recorded suites)" "0:topo_ui"
 validate --suites scripts
 is "--suites scripts: the scripts' tests alone" "$(recorded suites)" scripts
+# launch, which no path selects: run when named, its own status, and never by `all` (above).
+scratch launch Apps/Client/Quiet.swift
+validate --suites "launch topo_unit"
+is "--suites launch: it runs, in the order asked for" "$status:$(recorded suites)" "0:launch topo_unit"
+is "--suites launch: its own status" "$(posted)" "local/launch=success local/topo_unit=success "
+FAKE_MIC=0 validate --suites launch
+is "--suites launch: no microphone grant asked for" "$status:$(recorded suites)" "0:launch"
 # --suites and --lane override the choice.
 scratch override Apps/TopoHub/HubApp.swift
 validate --suites "topo_ui others" --lane full
@@ -1731,7 +1762,8 @@ release "$work/host-two/second.hold"; wait "$second"; is "two on a host: the sec
 # A suite a killed run left going there keeps its checkout and its name: the record of its
 # run, and a process with that run's results in its arguments.
 printf 'ghost\nothers\n' > "$there/slots/1/run"
-perl -e 'sleep 120' "$there/logs/ghost" left & ghost=$!
+perl -e 'sleep 600' "$there/logs/ghost" left & ghost=$!
+until_true listed "$there/logs/ghost " || fail "a suite left going on a host: it was never listed"
 # Its results, the oldest there of more than are kept: the runs below prune, and leave them.
 mkdir -p "$there/logs/ghost"; for n in 1 2 3 4 5 6; do mkdir -p "$there/logs/newer-$n"; done
 touch -t 199901010000 "$there/logs/ghost"
@@ -1753,8 +1785,8 @@ is "the suite left going ended: its checkout and name are free there" "$status:$
 # two can be running another copy of this test, whose fork would otherwise be this one's.
 fork_run="forked-$$"
 printf '%s\nothers\n' "$fork_run" > "$there/slots/1/run"
-bash -s -- "$sha" fast others "$fork_run" <<<"perl -e 'sleep 120' & echo \$! > '$work/host-two/forked.child'; wait" & forked=$!
-for _ in $(seq 50); do ps -axww -o args= | grep -q -- "-s -- $sha fast others $fork_run\$" && break; perl -e 'select(undef,undef,undef,0.1)'; done
+bash -s -- "$sha" fast others "$fork_run" <<<"perl -e 'sleep 600' & echo \$! > '$work/host-two/forked.child'; wait" & forked=$!
+until_true listed "-s -- $sha fast others $fork_run\$" || fail "a script killed as its suite starts: its fork was never listed"
 git -C "$same" commit -q --allow-empty -m "beside a fork"
 out="$(cd "$same" && PATH="$work/bin:$PATH" FAKE_RECORD="$work/host-two/same.record" TOPO_VALIDATE_HOSTS=laptop LOCK_WAIT=5 scripts/validate-and-push.sh 2>&1)" && status=0 || status=$?
 is "a script killed as its suite starts: one of its name runs here" "$status:$(ran_in "$work/host-two/same.record")" "0:$(here_slot)"
@@ -1899,8 +1931,8 @@ case "$second_out" in *"Slot 2 is held for"*) ok "lent for two: the second hold 
 # Lent for two, slot 2 holding a suite another Mac sent, left going without its script: a
 # second hold does not take that slot.
 mkdir -p "$there/slots/2"; printf 'ghost-%s\nothers\n' "$$" > "$there/slots/2/run"
-perl -e 'sleep 120' "$there/logs/ghost-$$" left & ghost=$!
-until_true eval "ps -axww -o args= | grep -v grep | grep -qF 'logs/ghost-$$'"
+perl -e 'sleep 600' "$there/logs/ghost-$$" left & ghost=$!
+until_true listed "logs/ghost-$$ " || fail "a sent suite left going in slot 2: it was never listed"
 second_out="$(cd "$work" && HOME="$FAKE_HOSTS/laptop" PATH="$work/bin:$PATH" TOPO_VALIDATE_CACHE="$there" LOCK_WAIT=0 "$repo/scripts/validate-and-push.sh" --hold -- sh -c 'echo held' 2>&1)" && status=0 || status=$?
 is "a sent suite left going in slot 2: a second hold does not take it" "$status" 2
 case "$second_out" in *"slot 2: a suite another Mac sent here (run ghost-$$) is still running without its script"*) ok "a sent suite left going in slot 2: it is named" ;; *) fail "a sent suite left going in slot 2: $second_out" ;; esac
@@ -2103,6 +2135,47 @@ release "$work/line/a.hold"; wait "$a"; is "the line: the first to come exits 0"
 until_true reached "$work/line/b.hold" || fail "the line: the later run never had the checkout: $(cat "$work/line/b.out")"
 release "$work/line/b.hold"; wait "$b"; is "the line: the later run exits 0" "$?" 0
 is "the line: empty when all are done" "$(tickets)" ""
+
+# A run of launch goes ahead of one that came before it, and stops no suite.
+begin "$repo" "$work/line/first" "$work/line/first.hold" FAKE_HOLD_SUITE=topo_unit
+first=$run
+waiter "$theirs" a LOCK_POLL=1; a=$run
+until_true has_ticket "$a" || fail "launch in the line: the run before it has no ticket: $(cat "$work/line/a.out")"
+: > "$work/line/l.hold"
+(cd "$later" && exec env PATH="$work/bin:$PATH" FAKE_SUITES=held FAKE_RECORD="$work/line/l" FAKE_HOLD="$work/line/l.hold" LOCK_POLL=1 scripts/validate-and-push.sh --suites launch > "$work/line/l.out" 2>&1) &
+l=$!
+until_true has_ticket "$l" || fail "launch in the line: it has no ticket: $(cat "$work/line/l.out")"
+is "launch in the line: before the run that came first" "$(tickets)" "$(ticket_of "$l") $(ticket_of "$a") "
+# With a suite beside it that is not topo_unit, it is a run like the rest.
+: > "$work/line/m.hold"
+(cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_SUITES=held FAKE_RECORD="$work/line/m" FAKE_HOLD="$work/line/m.hold" LOCK_POLL=1 scripts/validate-and-push.sh --suites "launch others" > "$work/line/m.out" 2>&1) &
+m=$!
+until_true has_ticket "$m" || fail "launch with others: it has no ticket: $(cat "$work/line/m.out")"
+is "launch with others in the line: behind the run that came first" "$(tickets)" "$(ticket_of "$l") $(ticket_of "$a") $(ticket_of "$m") "
+kill -TERM "$m"; wait "$m" 2>/dev/null
+[ ! -s "$work/line/l.hold" ] && ok "launch in the line: the suite running goes on" || fail "launch in the line: it ran beside the suite that had the checkout"
+release "$work/line/first.hold"
+until_true reached "$work/line/l.hold" || fail "launch in the line: it never had the checkout: $(cat "$work/line/l.out")"
+[ ! -s "$work/line/a.hold" ] && ok "launch in the line: it has the checkout next" || fail "launch in the line: the run before it went first"
+release "$work/line/l.hold"; wait "$l"; is "launch in the line: exits 0" "$?" 0
+until_true reached "$work/line/a.hold" || fail "launch in the line: the run behind it never had the checkout: $(cat "$work/line/a.out")"
+release "$work/line/a.hold"; wait "$a"; wait "$first" 2>/dev/null
+is "launch in the line: empty when all are done" "$(tickets)" ""
+# With topo_unit it goes ahead too, and keeps its place between the two.
+begin "$repo" "$work/line/first" "$work/line/first.hold" FAKE_HOLD_SUITE=topo_unit
+first=$run
+waiter "$theirs" a LOCK_POLL=1; a=$run
+until_true has_ticket "$a" || fail "launch and topo_unit: the run before it has no ticket: $(cat "$work/line/a.out")"
+(cd "$later" && exec env PATH="$work/bin:$PATH" FAKE_RECORD="$work/line/u" LOCK_POLL=1 scripts/validate-and-push.sh --suites "launch topo_unit" > "$work/line/u.out" 2>&1) &
+u=$!
+until_true has_ticket "$u" || fail "launch and topo_unit: it has no ticket: $(cat "$work/line/u.out")"
+is "launch and topo_unit in the line: before the run that came first" "$(tickets)" "$(ticket_of "$u") $(ticket_of "$a") "
+release "$work/line/first.hold"
+until_true reached "$work/line/a.hold" || fail "launch and topo_unit: the run behind never had the checkout: $(cat "$work/line/a.out")"
+is "launch and topo_unit in the line: both ran before the run behind began" "$(sed -n 's/^suites=//p' "$work/line/u")" "launch topo_unit"
+wait "$u"; is "launch and topo_unit in the line: exits 0" "$?" 0
+release "$work/line/a.hold"; wait "$a"; wait "$first" 2>/dev/null
+is "launch and topo_unit in the line: empty when all are done" "$(tickets)" ""
 
 # What is in the line and is not a run that waits holds nobody: a ticket of a pid that is
 # gone, one of a pid that began at another time, one of no length and one of one line are
@@ -2830,6 +2903,115 @@ is "a hold from a detached, dirty worktree: origin is as it was" "$(git -C "$wor
 is "a hold from a detached, dirty worktree: nothing posted" "$(grep -c . "$GH_CALLS")" "$posted_before"
 (cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh) > "$work/hold/detached.out" 2>&1 && status=0 || status=$?
 is "a validation from that worktree: refused" "$status" 2
+
+# What a run says on its PR.
+export FAKE_PRS='[{"number": 9, "isDraft": true, "isCrossRepository": true}, {"number": 7, "isDraft": true, "isCrossRepository": false}]'
+said() { cat "$GH_CALLS.said" 2>/dev/null; }
+marker() { said | sed -n 's/^<!-- validation-run: \([a-z]*\) -->$/\1/p' | tr '\n' ' '; }
+says() { case "$(said)" in *"$2"*) ok "$1" ;; *) fail "$1: wanted '$2' in: $(said) -- $out" ;; esac; }
+scratch say Apps/Client/SettingsView.swift
+FAKE_SUITES="topo_unit=failure" validate
+is "said, red: exits 1, origin never at the commit" "$status:$(origin_head)" "1:"
+is "said, red: one comment, failed, on this repository's PR" "$(marker)$(said | grep '^===')" "failed === repos/samdu/topo/issues/7/comments"
+is "said, red: the marker is the first line" "$(said | sed -n 2p)" "<!-- validation-run: failed -->"
+says "said, red: names the commit" "**Validation failed** at \`${sha:0:7}\`, fast lane"
+says "said, red: the red suite" "- \`topo_unit\`: **fail**, 0 min on $this_mac"
+says "said, red: a green one beside it" "- \`others\`: pass, 0 min on $this_mac"
+says "said, red: not pushed" "\`${sha:0:7}\` was not pushed."
+is "said, red: names this run's logs" "$(said | grep -c "Logs: \`$this_mac:.*/$sha/[0-9TZ]*-[0-9]*\`")" 1
+rm -f "$GH_CALLS.said"
+validate
+is "said, green: one comment, passed" "$status:$(marker)" "0:passed "
+says "said, green: pushed and posted" "\`${sha:0:7}\` is on \`topic\` and its statuses are posted."
+is "said, green: no suite is said to fail" "$(said | grep -c 'fail')" 0
+rm -f "$GH_CALLS.said"
+FAKE_POST=fail POST_RETRY=0 validate --no-push
+is "said, the statuses refused: exits 2, incomplete" "$status:$(marker)" "2:incomplete "
+says "said, the statuses refused: why" "The run ended early (exit 2): could not post local/topo_unit"
+says "said, the statuses refused: the suites passed all the same" "- \`topo_unit\`: pass"
+rm -f "$GH_CALLS.said"
+FAKE_SAY=fail validate --no-push
+is "said, the comment refused: the exit is the run's" "$status:$(marker)" "0:"
+case "$out" in *"warning: could not say the verdict on #7."*) ok "said, the comment refused: a warning" ;; *) fail "said, the comment refused: $out" ;; esac
+FAKE_SAY=hang PR_BOUND=1 validate --no-push
+is "said, the comment hangs: bounded, the exit is the run's" "$status:$(marker)" "0:"
+FAKE_PRS='[]' validate --no-push
+is "said, no open PR: nothing said" "$status:$(marker)" "0:"
+validate --suites none --no-push
+is "said, no suite: passed" "$status:$(marker)" "0:passed "
+says "said, no suite: says so" "No suite was needed."
+rm -f "$GH_CALLS.said"
+echo y >> "$repo/Apps/Client/SettingsView.swift"; g -C "$repo" commit -qam more; sha="$(git -C "$repo" rev-parse HEAD)"
+validate --no-push
+is "said, refused before its suites: nothing said" "$status:$(marker)" "2:"
+# A push origin refuses after green suites: its branch moved on while they ran.
+g -C "$repo" checkout -q -b elsewhere origin/main && g -C "$repo" commit -q --allow-empty -m theirs
+git -C "$repo" push -q -f origin elsewhere:topic; g -C "$repo" checkout -q topic
+POST_RETRY=0 validate
+is "said, the push refused: exits 2, incomplete" "$status:$(marker)" "2:incomplete "
+says "said, the push refused: not pushed" "\`${sha:0:7}\` was not pushed."
+rm -f "$GH_CALLS.said"
+# A signal in the second suite: the first's result stands, the rest have none.
+begin "$repo" "$work/say/signal" "$work/say/hold" FAKE_HOLD_SUITE=topo_ui
+kill "$run"; wait "$run" && status=0 || status=$?
+out="$(cat "$work/say/signal.out")"
+is "said, a signal: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
+says "said, a signal: what had ended" "- \`topo_unit\`: pass"
+says "said, a signal: what had not" "- \`topo_ui\`: no result"
+says "said, a signal: says so" "stopped by a signal (exit 143)"
+rm -f "$GH_CALLS.said"
+# A signal once the suites are over, held at the first status: never a pass. A run of its suites, a
+# carry and one with no suite each have the trap.
+signalled_at_post() {  # signalled_at_post <case> [args]
+  local case="$1" pid; shift
+  : > "$work/say/post"; rm -f "$work/say/post.reached" "$GH_CALLS.said"
+  (cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_POST_HOLD="$work/say/post" scripts/validate-and-push.sh "$@" > "$work/say/post.out" 2>&1) &
+  pid=$!
+  for _ in $(seq 300); do [ -e "$work/say/post.reached" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+  kill "$pid"; rm -f "$work/say/post"
+  wait "$pid" && status=0 || status=$?
+  out="$(cat "$work/say/post.out")"
+  is "said, $case signalled as it posts: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
+  says "said, $case signalled as it posts: its statuses are not all posted" "its statuses are not all posted."
+}
+git -C "$repo" push -q -f origin topic
+signalled_at_post "a run"
+says "said, a run signalled as it posts: the suites passed all the same" "- \`topo_unit\`: pass"
+FAKE_STATUSES="$(statuses "$(st topo_unit success full)" "$(st topo_ui success full)" "$(st others success full)")"
+export FAKE_STATUSES
+g -C "$repo" commit -q --allow-empty -m nothing; sha="$(git -C "$repo" rev-parse HEAD)"
+signalled_at_post "a carry"
+says "said, a carry signalled as it posts: what it carries" "- \`topo_unit\`: pass, carried from"
+unset FAKE_STATUSES
+# With no suite there is no post to hold it at: the look for a red test job is.
+: > "$work/say/look"; rm -f "$work/say/look.reached" "$GH_CALLS.said"
+(cd "$repo" && exec env PATH="$work/bin:$PATH" FAKE_RUN_HOLD="$work/say/look" scripts/validate-and-push.sh --suites none > "$work/say/look.out" 2>&1) &
+run=$!
+for _ in $(seq 300); do [ -e "$work/say/look.reached" ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+kill "$run"; rm -f "$work/say/look"; wait "$run" && status=0 || status=$?
+out="$(cat "$work/say/look.out")"
+is "said, no suite and signalled as it ends: exits 143, incomplete" "$status:$(marker)" "143:incomplete "
+rm -f "$GH_CALLS.said"
+# Cut off: its output's reader gone (SIGPIPE), as an ssh that drops.
+git -C "$repo" push -q -f origin topic
+(cd "$repo" && PATH="$work/bin:$PATH" FAKE_SUITE_SLOW=1 scripts/validate-and-push.sh --no-push --suites "topo_unit others" 2>/dev/null | head -n 1 > /dev/null)
+for _ in $(seq 100); do [ -z "$(marker)" ] || break; perl -e 'select(undef,undef,undef,0.1)'; done
+out=""
+is "said, its output's reader gone: incomplete, never passed" "$(marker)" "incomplete "
+says "said, its output's reader gone: says so" "The run was cut off"
+rm -f "$GH_CALLS.said"
+# Behind a sibling's slot until the wait runs out.
+sibling say other Apps/Client/SettingsView.swift
+begin "$other" "$work/say/sib" "$work/say/hold" FAKE_PRS='[]'
+LOCK_WAIT=2 validate
+is "said, gave up waiting: exits 2, incomplete" "$status:$(marker)" "2:incomplete "
+says "said, gave up waiting: no suite has a result" "- \`topo_unit\`: no result"
+says "said, gave up waiting: why" "The run ended early (exit 2): gave up after waiting"
+kill "$run"; wait "$run" 2>/dev/null
+rm -f "$GH_CALLS.said"
+(cd "$repo" && PATH="$work/bin:$PATH" scripts/validate-and-push.sh --hold -- true) > /dev/null 2>&1
+is "said, a hold: nothing said" "$(marker)" ""
+unset FAKE_PRS
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)"

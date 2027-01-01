@@ -1,0 +1,164 @@
+diff --git a/fs/sock.c b/fs/sock.c
+index 16f979cb..a79e0c6a 100644
+--- a/fs/sock.c
++++ b/fs/sock.c
+@@ -823,11 +823,7 @@ static void fill_cred(struct ucred_ *cred) {
+     cred->gid = current->egid;
+ }
+ 
+-int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+-    STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
+-    struct fd *sock = sock_getfd(sock_fd);
+-    if (sock == NULL)
+-        return _EBADF;
++static int_t sock_connect(struct fd *sock, fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+     // connect(AF_UNSPEC) dissolves a connected datagram socket. sockaddr_read
+     // refuses the family (iSH answers EINVAL, as it always has), but a peer
+     // that fs/xnet.c keeps instead of the host socket has to go.
+@@ -864,9 +860,20 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+             return err;
+     }
+ 
++    // peer_lock is held from the host's connect until the token below is
++    // written: accept() asks for the lock once the host has handed it a
++    // connection, so by then the token is there or never will be. The host's
++    // connect to a unix socket does not wait for the other end's accept(). A
++    // datagram socket has no accept() to read a token: it would reach the peer
++    // as a datagram, and each further connect() would list the socket again.
++    bool sends_token = sock->socket.domain == AF_LOCAL_ && sock->socket.type != SOCK_DGRAM_;
++    if (sends_token)
++        lock(&peer_lock);
+     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
+     if (err < 0) {
+         int ce = errno;
++        if (sends_token)
++            unlock(&peer_lock);
+         // Log connect failures except the routine nonblock in-progress case,
+         // so VPN / routing issues are visible in user-shared logs.
+         if (ce != EINPROGRESS && ce != EALREADY) {
+@@ -879,10 +886,13 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+ 
+     if (sock->socket.domain == AF_LOCAL_) {
+         fill_cred(&sock->socket.unix_cred);
++    }
++    if (sends_token) {
+         assert(sock->socket.unix_peer == NULL);
+         // Send our token to the other end so accept() can set up the peer
+-        // pointers; do not wait for it.
+-        lock(&peer_lock);
++        // pointers; do not wait for it. There is room for it unless another
++        // thread of the guest's is writing already: the buffer is new, and
++        // sys_setsockopt() keeps it larger than a token.
+         uint64_t token = ++unix_next_token;
+         ssize_t res = write(sock->real_fd, &token, sizeof(token));
+         if (res == sizeof(token)) {
+@@ -895,6 +905,18 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
+     return err;
+ }
+ 
++// The socket is held for the call: closed by another thread meanwhile, it would
++// be freed and then listed for accept() to find.
++int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
++    STRACE("connect(%d, 0x%x, %d)", sock_fd, sockaddr_addr, sockaddr_len);
++    struct fd *sock = f_get_retained(sock_fd);
++    if (sock == NULL)
++        return _EBADF;
++    int_t err = sock->ops == &socket_fdops ? sock_connect(sock, sock_fd, sockaddr_addr, sockaddr_len) : _EBADF;
++    fd_close(sock);
++    return err;
++}
++
+ int_t sys_listen(fd_t sock_fd, int_t backlog) {
+     STRACE("listen(%d, %d)", sock_fd, backlog);
+     struct fd *sock = sock_getfd(sock_fd);
+@@ -907,6 +929,19 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
+     return err;
+ }
+ 
++// Takes the token connect() writes ahead of the guest's own bytes, which would
++// otherwise reach the guest as data. connect() holds peer_lock until it has
++// written it, so what is not there under the lock is not coming.
++static bool read_connect_token(int client, uint64_t *token) {
++    ssize_t res;
++    lock(&peer_lock);
++    do {
++        res = recv(client, token, sizeof(*token), MSG_DONTWAIT);
++    } while (res < 0 && errno == EINTR);
++    unlock(&peer_lock);
++    return res == sizeof(*token);
++}
++
+ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+     STRACE("accept(%d, 0x%x, 0x%x)", sock_fd, sockaddr_addr, sockaddr_len_addr);
+     struct fd *sock = sock_getfd(sock_fd);
+@@ -918,6 +953,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+             return _EFAULT;
+     }
+ 
++    // Read now: another thread may close the listener during the wait.
++    int domain = sock->socket.domain, type = sock->socket.type, protocol = sock->socket.protocol;
+     char sockaddr[sockaddr_len];
+     int client;
+     do {
+@@ -944,21 +981,25 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+         }
+     }
+ 
+-    fd_t client_f = sock_fd_create(client,
+-            sock->socket.domain, sock->socket.type, sock->socket.protocol);
++    // Before the guest has the descriptor, so no thread of its reads the token.
++    uint64_t token;
++    bool have_token = domain == AF_LOCAL_ && read_connect_token(client, &token);
++
++    fd_t client_f = sock_fd_create(client, domain, type, protocol);
+     // [T-ish-host-fd-double-close] client is closed already; going on used to
+     // f_get() the negative number below and write through the NULL fd.
+     if (client_f < 0)
+         return client_f;
+ 
+-    if (sock->socket.domain == AF_LOCAL_) {
++    // Taken before peer_lock: another thread's close() holds the table's lock
++    // when sock_close() asks for peer_lock. That thread may have closed this
++    // one already, or put another file in its place.
++    struct fd *client_fd = domain == AF_LOCAL_ ? f_get_retained(client_f) : NULL;
++    if (client_fd != NULL && client_fd->ops == &socket_fdops && client_fd->real_fd == client) {
+         lock(&peer_lock);
+-        struct fd *client_fd = f_get(client_f);
+         fill_cred(&client_fd->socket.unix_cred);
+-        uint64_t token;
+-        ssize_t res = read(client, &token, sizeof(token));
+         struct fd *peer;
+-        if (res == sizeof(token)) {
++        if (have_token) {
+             list_for_each_entry(&unix_pending_connects, peer, socket.unix_pending) {
+                 if (peer->socket.unix_connect_token != token)
+                     continue;
+@@ -972,6 +1013,8 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
+         }
+         unlock(&peer_lock);
+     }
++    if (client_fd != NULL)
++        fd_close(client_fd);
+ 
+     return client_f;
+ }
+@@ -1618,6 +1661,19 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
+     if (real_opt == 0)
+         return 0;
+ 
++    // Linux gives a send buffer 4608 bytes at the least, Darwin whatever it is
++    // asked for: one smaller than connect()'s token would have connect() wait
++    // for a reader with peer_lock held, and every unix socket with it.
++    if (level == SOL_SOCKET_ && option == SO_SNDBUF_ && sock->socket.domain == AF_LOCAL_ &&
++            value_len >= sizeof(int32_t)) {
++        int32_t size;
++        memcpy(&size, value, sizeof(size));
++        if (size >= 0 && size < 4608) {
++            size = 4608;
++            memcpy(value, &size, sizeof(size));
++        }
++    }
++
+     int err = setsockopt(sock->real_fd, real_level, real_opt, value, value_len);
+ #if defined(__APPLE__)
+     // Darwin takes a TCP_MAXSEG only up to the current MSS, 512 before

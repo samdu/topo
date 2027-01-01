@@ -12,8 +12,8 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-tag=v0.6.0
-sha=1c7e5a77d4f051f064eebe73b39ff1025ee41e1263503d14cabdd927d90514aa
+tag=v0.10.1
+sha=dbea482f72283338c04f590b6586aadd170ae0373e848b286b7379ae2a116c15
 url="${PHONON_CORE_URL:-https://github.com/gradium-ai/xn-ptts/releases/download/$tag/PhononCore.xcframework.zip}"
 dest="$root/Packages/PhononTTS/Frameworks"
 stamp="$dest/.fetched"
@@ -46,6 +46,10 @@ else
 fi
 ditto -x -k "$work/core.zip" "$work/out"
 [ -d "$work/out/PhononCore.xcframework" ] || { echo "fetch-phonon: the zip holds no PhononCore.xcframework" >&2; exit 1; }
+# The zip dates the headers by their release, and Xcode's compiled module of the last framework here
+# is refused by one with another date ("has been modified since the module file") rather than built
+# again, unless that date is newer than the module. So they are dated now.
+find "$work/out/PhononCore.xcframework" -path '*/Headers/*' -type f -exec touch {} +
 rm -rf "$dest"
 mkdir -p "$dest"
 mv "$work/out/PhononCore.xcframework" "$dest/"

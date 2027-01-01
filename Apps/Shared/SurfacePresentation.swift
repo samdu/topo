@@ -37,11 +37,12 @@ struct SurfacePresentation: View {
         return Theme.surface
     }
 
-    /// The families `TopoSurface` is offered in.
+    /// The families `TopoSurface` is offered in. The extra large is offered by an iPad alone: an
+    /// iPhone's gallery passes over it.
     #if os(watchOS)
     static let families: [WidgetFamily] = [.accessoryCircular, .accessoryRectangular, .accessoryInline, .accessoryCorner]
     #else
-    static let families: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge,
+    static let families: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge,
                                            .accessoryCircular, .accessoryRectangular, .accessoryInline]
     #endif
 }

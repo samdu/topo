@@ -10,7 +10,7 @@ public enum BuildFacts {
     public static let versionVariable = "TOPO_VERSION"
     /// `TopoSourceCommit`: the full hash of the commit the build was cut from.
     public static let commitVariable = "TOPO_COMMIT"
-    /// `TopoChannel`: `main`, `dev` or `testflight`, the pipeline that cut the build.
+    /// `TopoChannel`: `main`, `dev`, `prototype` or `testflight`, the pipeline that cut the build.
     public static let channelVariable = "TOPO_CHANNEL"
 
     /// The variables for an Info.plist's keys. A key that is missing or blank — a build from Xcode

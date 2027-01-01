@@ -141,8 +141,13 @@ final class ClaudeCodeGuestTests: XCTestCase {
     /// (a crash of Bun's shows as status 139 and `Segmentation fault at address 0x30`). There is
     /// no credential, so each runs from startup to the auth check; that is startup, not a turn,
     /// and one pair passing is a pass, not a proof. The kernel is process-global, so the pair
-    /// shares this test's one install rather than mounting the binary a second time.
+    /// shares this test's one install rather than mounting the binary a second time. The kernel is
+    /// fed memory samples as the app feeds it on a phone: unfed, as in a simulator, it holds the
+    /// whole guest to 512 MB of reserved memory. Each copy goes on without the 1 GB it asks for
+    /// first, and one of two aborts at the 256 MB it asks for after. The feed holds for the life of the process.
     func testTheGuestRunsThePinnedClaudeCode() async throws {
+        MemoryBrake.setRefresh { MemoryBrake.feed(limit: 8 << 30, available: 6 << 30) }
+        MemoryBrake.feed(limit: 8 << 30, available: 6 << 30)
         let (url, pin) = try Fixture.claude()
         let installed = try ClaudeCodeInstaller(binary: url, pin: pin).install(into: Guest.shared)
         XCTAssertEqual(installed.command, "/usr/local/bin/claude")
@@ -164,8 +169,19 @@ final class ClaudeCodeGuestTests: XCTestCase {
             XCTAssertTrue((0..<128).contains(status ?? -1),
                           "\(name) of the pair ended by a signal: \(pair.output)\n\(said)")
             XCTAssertFalse(said.localizedCaseInsensitiveContains("segmentation fault"), said)
-            // Claude Code 2.1.316's words with no credential; a pin bump may change them.
+            // Claude Code's words with no credential; a pin bump may change them.
             XCTAssertTrue(said.contains("Not logged in"), "\(name) of the pair should reach the auth check: \(said)")
         }
+
+        // The sign-in's paste page: the login prints it once its loopback listener is up and waits
+        // on a code, so it is ended as soon as the link is there. `GuestLogin.pastePage` knows the
+        // link by this `redirect_uri`, which the switch has it carry.
+        let login = try await run("""
+            \(ClaudeLauncher.fullSignInLinkVariable)=1 BROWSER=/bin/true claude auth login --claudeai </dev/null >/tmp/login 2>&1 & l=$!
+            i=0; while [ $i -lt 60 ] && ! grep -q "Paste code" /tmp/login; do sleep 1; i=$((i+1)); done
+            kill $l; wait $l; cat /tmp/login
+            """)
+        XCTAssertTrue(login.output.contains("redirect_uri=https%3A%2F%2Fplatform.claude.com%2F"),
+                      "the login should print its paste page's whole link: \(login.output)")
     }
 }

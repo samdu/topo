@@ -48,7 +48,7 @@ public enum MessageThreads {
         public var launched: String? { on ? variable : nil }
     }
 
-    /// Claude Code's own name at its pin (2.1.316).
+    /// Claude Code's own name at its pin (2.1.358).
     public static let defaultVariable = "CLAUDE_CODE_TETHER_LIVE"
     /// The one value a launch gives it.
     public static let value = "1"
@@ -78,9 +78,9 @@ public enum MessageThreads {
     }
 
     /// What a name has to be about: one of these is in every name `variable(_:)` takes.
-    /// `THREAD` alone is not enough: the pin's other three names with it are about other threads
-    /// (`AUTO_MODE_COMPACT_THREAD_RULE`, `AUTO_MODE_THREAD_ASK_HELD`, `HOOKS_SAME_THREAD`, the last
-    /// of which moves the hooks, the SessionStart hook's included).
+    /// `THREAD` alone is not enough: the pin's other names with it are about other threads
+    /// (`AUTO_MODE_THREAD_ASK_HELD`, `THREAD_CPU_ONE_IN` and `HOOKS_SAME_THREAD` among them, the
+    /// last of which moves the hooks, the SessionStart hook's included).
     public static let meaningParts = ["TETHER", "THREADS", "MESSAGE_THREAD"]
 
     /// Why `word` is no name, for the person or the mind to read.

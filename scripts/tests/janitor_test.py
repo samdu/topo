@@ -112,7 +112,8 @@ def boxed(need="", box=BOX, **kw):
 
 
 def kinds(wants):
-    return [w["kind"] + ":" + w["key"].split(":")[1] if w["kind"] == "report" else w["kind"] for w in wants]
+    return [w["kind"] + ":" + ("draft" if w["key"].startswith("draft:") else w["key"].split(":")[1])
+            if w["kind"] == "report" else w["kind"] for w in wants]
 
 
 def job_id(js, name):
@@ -1239,6 +1240,8 @@ class Stuck(unittest.TestCase):
         self.assertEqual(janitor.carried_slots(slots), {7: (other, "integration"), 8: (HEAD, "integration"), 9: ("1234567", "pr-9")})
         prs = [pr(), pr(number=8), pr(number=12)]
         self.assertEqual([(p_["number"], c, sl) for p_, c, sl in janitor.decide_slots(prs, slots)], [(7, other, "integration")])
+        # A prototype build is no PR's device build, though it lists the PRs it carries.
+        self.assertEqual(janitor.carried_slots([{"slot": "prototype", "commit": "abcdef0", "prototype": batch["prs"]}]), {})
         # Its own pr-7 build, newer than the batch, is the one #7 is tested on.
         self.assertEqual(janitor.decide_slots(prs, [slots[1], batch]), [])
         self.assertEqual(janitor.served_slots(slots), {7: HEAD[:7], 9: "1234567"}, "the batch is no PR's own slot")
@@ -2100,6 +2103,52 @@ class Loopback(unittest.TestCase):
         self.assertEqual(found.returncode, 1, found.stdout + found.stderr)
 
 
+class Standstill:
+    """Whether a pass has stopped, judged by its calls and not by how long it
+    has run: a pass starts some forty processes, and a Mac short of CPU can take
+    seconds over each, so its whole time says how busy the Mac is. QUIET is the
+    longest a pass may go without a call; CALLS is far past what any pass makes,
+    for one that calls for ever."""
+    QUIET, CALLS = 60, 1000
+
+    def __init__(self):
+        self.count, self.since = None, None
+
+    def over(self, count):
+        """Why a pass of `count` calls made too many, ended or not, or None."""
+        return f"made over {self.CALLS} calls" if count > self.CALLS else None
+
+    def look(self, count, now):
+        """Why the pass is stuck, having made `count` calls by `now`, or None."""
+        if count != self.count:
+            self.count, self.since = count, now
+        if self.over(count):
+            return self.over(count)
+        if now - self.since > self.QUIET:
+            return f"made no call for {self.QUIET} s"
+        return None
+
+
+class StandstillTests(unittest.TestCase):
+    def test_a_slow_pass_that_goes_on_calling_is_not_stuck_and_a_silent_one_is(self):
+        stuck = Standstill()
+        for n in range(40):   # each call just inside QUIET: far longer than QUIET in all
+            self.assertIsNone(stuck.look(n, n * (Standstill.QUIET - 1)))
+        last = 39 * (Standstill.QUIET - 1)
+        self.assertIsNone(stuck.look(39, last + Standstill.QUIET))
+        self.assertIn("made no call for", stuck.look(39, last + Standstill.QUIET + 1))
+
+    def test_a_pass_that_never_makes_a_call_is_stuck(self):
+        stuck = Standstill()
+        self.assertIsNone(stuck.look(0, 0))
+        self.assertIsNone(stuck.look(0, Standstill.QUIET))
+        self.assertIn("made no call for", stuck.look(0, Standstill.QUIET + 1))
+
+    def test_a_pass_that_calls_for_ever_is_stuck(self):
+        self.assertIsNone(Standstill().look(Standstill.CALLS, 0))
+        self.assertIn("made over", Standstill().look(Standstill.CALLS + 1, 0))
+
+
 class WholePass(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -2152,18 +2201,76 @@ class WholePass(unittest.TestCase):
             os.remove(self.log + ".world")
         before = self.calls()
         argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--verbose", *extra]
-        if kill_after is None:
-            p = subprocess.run(argv, env=self.env, capture_output=True, text=True, timeout=60)
-            return p, self.calls()[len(before):]
-        # The pass is sent `signal` once its log shows `marker`.
-        marker, sig = kill_after
         child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 30
-        while marker not in self.calls()[len(before):] and time.time() < deadline and child.poll() is None:
-            time.sleep(0.1)
-        child.send_signal(sig)
-        out, err = child.communicate(timeout=60)
+        done = None
+        if kill_after is not None:   # the pass is sent `signal` once its log shows `marker`
+            marker, sig = kill_after
+            done = self.followed(child, len(before), lambda calls: marker in calls)
+            if done is None:
+                child.send_signal(sig)
+        out, err = done or self.followed(child, len(before))
         return subprocess.CompletedProcess(argv, child.returncode, out, err), self.calls()[len(before):]
+
+    def followed(self, child, before=0, until=None, stuck=None):
+        """What the pass wrote, once it has ended, or None as soon as `until` holds
+        of its calls. A pass at a `Standstill` fails with where it stood, and none
+        is left running by a failure."""
+        stuck = stuck or Standstill()
+        try:
+            while True:
+                try:
+                    done = child.communicate(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    done = None
+                calls = self.calls()[before:]
+                count = calls.count("\n")
+                why = stuck.over(count) if done else stuck.look(count, time.monotonic())
+                if why:
+                    child.kill()
+                    try:   # what it had written; a process it left can hold the pipe open
+                        said = (done or child.communicate(timeout=1))[1]
+                    except subprocess.TimeoutExpired as ex:
+                        said = (ex.stderr or b"").decode(errors="replace")
+                    self.fail(f"the pass {why}\nits last calls:\n{calls[-1500:]}\nits stderr:\n{said[-1500:]}")
+                if done:
+                    return done
+                if until is not None and until(calls):
+                    return None
+        except BaseException:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+            child.stderr.close()
+            raise
+
+    def test_a_stuck_pass_is_killed_and_says_where_it_stood(self):
+        class Now(Standstill):
+            def look(self, count, now):
+                return "is stuck" if count else None
+        code = ("import sys, time; print('waiting on it', file=sys.stderr, flush=True); "
+                "open(sys.argv[1], 'a').write('gh the last call\\n'); time.sleep(600)")
+        child = subprocess.Popen([sys.executable, "-c", code, self.log], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        with self.assertRaises(AssertionError) as failed:
+            self.followed(child, 0, stuck=Now())
+        self.assertIn("the pass is stuck", str(failed.exception))
+        self.assertIn("gh the last call", str(failed.exception))
+        self.assertIn("waiting on it", str(failed.exception))
+        self.assertIsNotNone(child.returncode)
+
+    def test_too_many_calls_fail_a_pass_that_has_ended_or_shown_what_was_waited_for(self):
+        class Few(Standstill):
+            CALLS = 3
+        code = "import sys, time; open(sys.argv[1], 'a').write('gh a call\\n' * 4); time.sleep(float(sys.argv[2]))"
+        for sleep, until in (("0", None), ("600", lambda calls: "gh a call" in calls)):
+            if os.path.exists(self.log):
+                os.remove(self.log)
+            child = subprocess.Popen([sys.executable, "-c", code, self.log, sleep], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(child.kill)
+            if until is None:
+                child.wait()   # ended before it is first looked at
+            with self.assertRaisesRegex(AssertionError, "made over 3 calls"):
+                self.followed(child, until=until, stuck=Few())
 
     def state_file(self):
         with open(self.state) as f:
@@ -2195,7 +2302,7 @@ class WholePass(unittest.TestCase):
         runs = {HEAD: [run()], head8: [run(number=8)]}
         return head8, self.scripted(prs=prs, runs=runs, **kw)
 
-    def test_a_lent_mac_that_refuses_is_said_while_a_run_waits_and_forgotten_after(self):
+    def test_a_lent_mac_that_refuses_is_said_while_a_run_waits_and_forgotten_once_mended(self):
         Bridge.received = []
         queue = os.path.join(self.work, "Library", "Caches", "topo-validate", "queue")
         os.makedirs(queue)
@@ -2220,6 +2327,56 @@ class WholePass(unittest.TestCase):
         os.remove(os.path.join(queue, "0000115566770913-0096103"))
         p, calls = self.run_pass(self.scripted(lent_status=refusing))
         self.assertNotIn("bash -s -- status", calls)
+
+    def lent_line(self, run_waits, status):
+        """One pass with a run waiting or none, and whether it said flat-boi takes no suite."""
+        Bridge.received = []
+        queue = os.path.join(self.work, "Library", "Caches", "topo-validate", "queue")
+        os.makedirs(queue, exist_ok=True)
+        ticket = os.path.join(queue, "0000115566770913-0096103")
+        if run_waits:
+            with open(ticket, "w") as f:
+                f.write(f"{os.getpid()}\nMon Dec  7 04:15:43 2026\nbuddy/x e71c753\ntopo_ui\n")
+        elif os.path.exists(ticket):
+            os.remove(ticket)
+        p, calls = self.run_pass(self.scripted(lent_status=status, lstart={str(os.getpid()): "Mon Dec  7 04:15:43 2026"}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual("bash -s -- status" in calls, run_waits)
+        said = "\n".join([m["body"]["text"] for m in Bridge.received] + self.undelivered())
+        return "flat-boi is lent to validation" in said
+
+    def test_a_lent_mac_said_once_is_silent_when_a_run_waits_again_after_an_idle_pass(self):
+        locked = "flat-boi: " + Lent.LOCKED
+        self.assertTrue(self.lent_line(True, locked))
+        self.assertFalse(self.lent_line(False, locked))
+        self.assertIn("lent:flat-boi", self.state_file()["fired"])
+        self.assertFalse(self.lent_line(True, locked))
+        # The REPEAT still ends the silence.
+        state = self.state_file()
+        state["fired"]["lent:flat-boi"] = ago(janitor.REPEAT + timedelta(minutes=1))
+        with open(self.state, "w") as f:
+            json.dump(state, f)
+        self.assertTrue(self.lent_line(True, locked))
+
+    def test_a_locked_lent_mac_said_once_is_silent_after_running_a_suite_its_lock_does_not_stop(self):
+        locked = "flat-boi: " + Lent.LOCKED
+        self.assertTrue(self.lent_line(True, locked))
+        self.assertFalse(self.lent_line(True, locked + "; running a validation's suite now"))
+        self.assertFalse(self.lent_line(True, locked))
+        # Seen unlocked and idle, it is forgotten, and a lock after that is said at once.
+        self.assertFalse(self.lent_line(True, "flat-boi: " + Lent.HELD + "unlocked, its lid open"))
+        self.assertTrue(self.lent_line(True, locked))
+
+    def test_a_lent_mac_not_reached_is_said_once_across_an_idle_pass_which_restarts_the_two_passes(self):
+        gone = "flat-boi: not reached"
+        self.assertFalse(self.lent_line(True, gone))
+        self.assertFalse(self.lent_line(False, gone))
+        self.assertNotIn("lent:unreached:flat-boi", self.state_file()["fired"])
+        self.assertFalse(self.lent_line(True, gone), "the first of two passes running again")
+        self.assertTrue(self.lent_line(True, gone))
+        self.assertFalse(self.lent_line(False, gone))
+        self.assertFalse(self.lent_line(True, gone))
+        self.assertFalse(self.lent_line(True, gone), "said already, inside the REPEAT")
 
     def test_two_green_prs_merge_in_sequence_the_second_updated_and_revalidated_first(self):
         head8, s = self.sequenced()
@@ -2673,11 +2830,9 @@ class WholePass(unittest.TestCase):
                 json.dump(self.scripted(pm_down=True), f)
             argv = [sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo", "--no-triage"]
             child = subprocess.Popen(argv, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            deadline = time.time() + 30
-            while not Bridge.received and time.time() < deadline and child.poll() is None:
-                time.sleep(0.05)
+            self.assertIsNone(self.followed(child, until=lambda calls: Bridge.received), "the pass ended before it sent")
             child.kill()
-            child.communicate(timeout=30)
+            child.communicate()
         finally:
             Bridge.hold.set()
             Bridge.hold = None
@@ -3713,7 +3868,7 @@ class WholePass(unittest.TestCase):
         self.run_pass(red)
         n = len(Bridge.received)
         self.run_pass(self.scripted(runs={HEAD: [run(None, status="in_progress")]}, jobs=j, worktrees=self.QUIET))
-        self.assertIn("pr:7", self.said("pr:"), "a run in progress forgets nothing")
+        self.assertIn(f"7:verdict:{HEAD}", self.state_file()["fired"], "a run in progress forgets nothing")
         self.run_pass(red)
         self.assertEqual(Bridge.received[n:], [], "red, rerun by hand, red the same: said once")
 
@@ -3741,6 +3896,32 @@ class WholePass(unittest.TestCase):
         self.run_pass(s)
         texts = [r["body"]["text"] for r in Bridge.received]
         self.assertEqual(sum("and it is back to draft" in t for t in texts), 1, texts)
+
+    BLOCKED = dict(test="success", codex="success", post_feedback="success", reviewer_ran="success", review_gate="failure")
+
+    def test_a_blocking_verdict_is_said_once_a_day_whatever_else_moves_at_its_head(self):
+        blocked = lambda p, head=HEAD, **js: self.scripted(prs=[p], runs={head: [run("failure")]}, worktrees=self.QUIET,
+                                                          jobs=jobs(**dict(self.BLOCKED, **js)))
+        said = lambda since=0: sum("the reviewer blocked" in l for l in self.report_lines(since))
+        self.run_pass(blocked(pr()))
+        self.assertEqual(said(), 1)
+        # Back to draft, a label, a check flipped, a box ticked: the same verdict.
+        for p in (pr(isDraft=True), pr(isDraft=True, labels=[{"name": "second-chance"}]), pr(isDraft=True, body="- [x] suite")):
+            self.run_pass(blocked(p))
+        self.run_pass(blocked(pr(isDraft=True), test="failure"))
+        self.run_pass(blocked(pr(updatedAt=ago(timedelta(hours=2)))))
+        self.assertEqual(said(), 1, self.report_lines())
+        self.assertFalse(any("nothing has moved" in l for l in self.report_lines()), "nor is it said for having sat")
+        self.backdate(hours=23, digest=False)
+        self.run_pass(blocked(pr(isDraft=True)))
+        self.assertEqual(said(), 1, "inside the day")
+        self.backdate(hours=25)
+        self.run_pass(blocked(pr(isDraft=True)))
+        self.assertEqual(said(), 2, "once more a day on")
+        self.assertEqual(self.digests(), [], "a line said daily is not named by the digest too")
+        n = len(Bridge.received)
+        self.run_pass(blocked(pr(isDraft=True, headRefOid="feedface0"), head="feedface0"))
+        self.assertEqual(said(n), 1, "a verdict on a new head is another verdict")
 
     def test_one_digest_a_day_names_what_still_stands_and_none_when_nothing_does(self):
         s = self.scripted(prs=[pr(body="- [ ] device: phone")], worktrees=self.QUIET, issues=[issue(40, "Stands")])
@@ -4251,13 +4432,9 @@ class WholePass(unittest.TestCase):
             json.dump(s, f)
         proc = subprocess.Popen([sys.executable, SCRIPT, "--state", self.state, "--checkout", "/r/topo"],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        import time
-        deadline = time.time() + 20
-        while time.time() < deadline and "publish-topo" not in self.calls():
-            time.sleep(0.1)
-        self.assertIn("publish-topo", self.calls(), "the publish never started")
+        self.assertIsNone(self.followed(proc, until=lambda calls: "publish-topo" in calls), "the publish never started")
         proc.send_signal(15)
-        out, err = proc.communicate(timeout=20)
+        out, err = self.followed(proc)
         self.assertNotEqual(proc.returncode, -15, "SIGTERM was not turned into an ordinary exit")
         state = self.state_file()
         self.assertEqual((state["pending"], state["undelivered"]), ([], []), "the report was delivered before the process ended: " + err)
@@ -5265,16 +5442,26 @@ class WholePass(unittest.TestCase):
         got = self.report_lines()
         self.assertTrue(got[0].startswith("- first, Sam's device test is ticked and it is not merging: #7: merge refused"), got)
 
-    def test_a_ticked_draft_is_said_once_per_head_and_does_not_lead(self):
-        s = self.scripted(prs=[pr(isDraft=True, body="- [x] device: the phone shows it")], runs={}, worktrees="")
-        self.run_pass(s)
-        self.run_pass(s)
-        self.assertEqual(sum("is a draft at" in l for l in self.report_lines()), 1)
+    def test_a_ticked_draft_is_said_once_a_day_whatever_moves_and_does_not_lead(self):
+        body = "- [x] device: the phone shows it"
+        draft = lambda head=HEAD, runs=None, **kw: self.scripted(prs=[pr(isDraft=True, headRefOid=head, **dict({"body": body}, **kw))],
+                                                                 runs=runs or {}, worktrees="")
+        said = lambda: sum("is a draft at" in l for l in self.report_lines())
+        self.run_pass(draft())
+        self.assertEqual(said(), 1)
         self.assertFalse(any(l.startswith("- first,") for l in self.report_lines()), self.report_lines())
-        s = self.scripted(prs=[pr(isDraft=True, headRefOid="fff0000", body="- [x] device: the phone shows it")],
-                          runs={}, worktrees="")
-        self.run_pass(s)
-        self.assertEqual(sum("is a draft at fff0000" in l for l in self.report_lines()), 1, "a new head is said again")
+        # The same pass again, a commit, a check, a label, a box: still that draft.
+        for s in (draft(), draft("fff0000"), draft("fff0000", runs={"fff0000": [run("failure")]}),
+                  draft("fff0000", labels=[{"name": "held"}]), draft("fff0000", body=body + "\n- [ ] suite")):
+            self.run_pass(s)
+        self.assertEqual(said(), 1, self.report_lines())
+        self.assertIn("draft:7", self.state_file()["fired"])
+        self.backdate(hours=25)
+        self.run_pass(draft("fff0000"))
+        self.assertEqual(sum("is a draft at fff0000" in l for l in self.report_lines()), 1, "once more a day on, at its head now")
+        self.assertEqual(self.digests(), [], "a line said daily is not named by the digest too")
+        self.run_pass(self.scripted(prs=[], worktrees=""))
+        self.assertNotIn("draft:7", self.state_file()["fired"], "a PR no longer open is forgotten")
 
     def test_a_ticked_draft_that_comes_to_conflict_is_said_again(self):
         body = "- [x] device: the phone shows it"
@@ -5293,6 +5480,41 @@ class WholePass(unittest.TestCase):
         got = self.report_lines()
         self.assertFalse(any(l.startswith("- first, Sam's") for l in got), got)
         self.assertEqual(sum("first pass with no record" in l for l in got), 1, got)
+        self.assertIn("#5 (draft), #6 (draft), #7 (draft), #8 (draft)", "\n".join(got))
+        self.run_pass(self.scripted(prs=drafts, runs={}, worktrees=""))
+        self.assertEqual(self.report_lines(), got, "and the pass after it is quiet")
+
+    def test_a_ticked_draft_is_in_one_first_digest_while_the_pr_list_is_not_read_whole(self):
+        os.remove(self.state)
+        s = self.scripted(prs=[pr(isDraft=True, body="- [x] device: the phone shows it"), pr(number=8, headRefOid="8" * 40)],
+                          runs={}, worktrees="", runs_error={"8" * 40: "API rate limit exceeded"})
+        self.run_pass(s)
+        self.run_pass(s)
+        self.assertFalse(self.state_file()["seeded"].get("prs"))
+        self.assertEqual(sum("first pass with no record" in l for l in self.report_lines()), 1, self.report_lines())
+        # The list is read whole: #8, first read now, is in a digest, and the draft is not named again.
+        n = len(Bridge.received)
+        del s["runs_error"]
+        self.run_pass(s)
+        self.assertTrue(self.state_file()["seeded"].get("prs"))
+        said = [l for l in self.report_lines(n) if "first pass with no record" in l]
+        self.assertEqual(len(said), 1, self.report_lines(n))
+        self.assertIn("#8 (norun)", said[0])
+        self.assertNotIn("#7", said[0])
+
+    def test_a_box_ticked_after_the_verdict_was_said_leads_at_once_and_once(self):
+        blocked = lambda **kw: self.scripted(prs=[pr(updatedAt=ago(timedelta(minutes=1)), **kw)], runs={HEAD: [run("failure")]},
+                                             jobs=jobs(**self.BLOCKED), worktrees="")
+        ticked = "- [x] device: the phone shows it"
+        self.run_pass(blocked(body="- [ ] device: the phone shows it"))
+        self.assertEqual([l for l in self.report_lines() if "the reviewer blocked" in l and "first," not in l], self.report_lines())
+        n = len(Bridge.received)
+        self.run_pass(blocked(body=ticked))
+        self.assertTrue(self.report_lines(n)[0].startswith("- first, Sam's device test is ticked and it is not merging: #7"), self.report_lines(n))
+        n = len(Bridge.received)
+        self.run_pass(blocked(body=ticked))
+        self.run_pass(blocked(body=ticked, isDraft=True))
+        self.assertFalse(any("the reviewer blocked" in l for l in self.report_lines(n)), self.report_lines(n))
 
     def test_a_leading_line_is_saved_when_the_pass_stops_before_it_ends(self):
         red = jobs(select="success", test="success", review_cap="success", codex="success", post_feedback="success",

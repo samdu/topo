@@ -227,8 +227,8 @@ final class RootfsInstallerTests: XCTestCase {
         let data = installer.fakefs.appendingPathComponent("data")
         XCTAssertTrue(fm.fileExists(atPath: installer.fakefs.appendingPathComponent("meta.db").path))
         XCTAssertTrue(installer.isReady)
-        for path in ["bin/busybox", "etc/alpine-release", "bin/bash", "usr/lib/libreadline.so.8.2",
-                     "usr/lib/libncursesw.so.6.5", "etc/terminfo/d/dumb"] {
+        for path in ["bin/busybox", "etc/alpine-release", "bin/bash", "usr/lib/libreadline.so.8.3",
+                     "usr/lib/libncursesw.so.6.6", "etc/terminfo/d/dumb"] {
             XCTAssertTrue(fm.fileExists(atPath: data.appendingPathComponent(path).path), path)
         }
         for control in [".PKGINFO", ".post-install", ".post-upgrade", ".pre-deinstall"] {

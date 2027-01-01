@@ -31,7 +31,10 @@ public struct ClaudeLauncher: ResidentLauncher {
         + "or two, sometimes none, and it can take it back at any moment. When that runs out, or when your reply "
         + "is done and Topo is not on the screen, you are ended, and every process you started, background "
         + "commands included, is ended with you. Don't start work that has to outlive your reply or run for "
-        + "minutes behind another app; when a job needs longer, tell the person to keep Topo open while it runs."
+        + "minutes behind another app; when a job needs longer, tell the person to keep Topo open while it runs. "
+        + "When work you left in the background reports back between the person's messages, what you say then is "
+        + "put in the chat as a message from you. Say only what they would want to know, briefly, or answer with "
+        + "exactly \(Inbox.nothing) and they see nothing."
 
     /// What the conversation is told of its memory: where the vault is and how to write in it when
     /// it is mounted, and that nothing written there is kept when it is not. Told by the launch's
@@ -241,11 +244,12 @@ public struct ClaudeLauncher: ResidentLauncher {
         }
         environment["HOME"] = home
         environment["IS_SANDBOX"] = "1"
-        // The threshold is the launcher's too. The window is always given, because Claude Code
-        // enforces a threshold only over a window it was given: with none, a model whose window
-        // it resolves itself is compacted when the API refuses the prompt. A percent lowers the
-        // threshold, and none leaves that variable out, which is Claude Code's own number,
-        // whatever the callback supplied.
+        // The threshold is the launcher's too. The window is always given, so what the threshold
+        // is a share of is said here and is no default of Claude Code's: given none in
+        // `Guest.environment`, with nonessential traffic off, 2.1.358 takes 400 000 tokens. It is
+        // clamped to the model's own. A percent lowers the threshold, and none
+        // leaves that variable out, which is Claude Code's own number, whatever the callback
+        // supplied.
         environment[Self.compactWindowVariable] = Self.compactWindow
         environment[Self.compactAtVariable] = compactAt.map(String.init)
         // The note is the launcher's as well, so one the callback supplied is never told.
@@ -258,6 +262,10 @@ public struct ClaudeLauncher: ResidentLauncher {
         environment[Self.timingVariable] = Perf.recording ? "1" : nil
         return environment
     }
+
+    /// Has `claude auth login` print its paste page's whole URL, `redirect_uri` and all. Without it
+    /// the pinned Claude Code prints a short link that says nothing of where it leads.
+    public static let fullSignInLinkVariable = "CLAUDE_CODE_FULL_SIGN_IN_LINK"
 
     /// The guest's switch for Claude Code's traffic beside its turns, which a launch with threads
     /// takes away (`Guest.environment` sets it for every other program the app starts in the guest;

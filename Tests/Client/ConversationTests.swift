@@ -32,10 +32,10 @@ final class ScriptedDetector: VoiceDetector, @unchecked Sendable {
                 }
                 if now { continuation.resume() }
             }
-            lock.withLock { resets += 1; fed = 0; silenced.append(silence); staleLanded += 1 }
+            lock.withLock { resets += 1; fed = 0; place = nil; silenced.append(silence); staleLanded += 1 }
             return
         }
-        lock.withLock { resets += 1; fed = 0; silenced.append(silence) }
+        lock.withLock { resets += 1; fed = 0; place = nil; silenced.append(silence) }
     }
 
     /// The resets a cancelled task asked for, and those of them that have landed.
@@ -79,12 +79,38 @@ final class ScriptedDetector: VoiceDetector, @unchecked Sendable {
     func fail(from chunk: Int) { lock.withLock { failFrom = chunk } }
     struct Failed: Error {}
 
-    func feed(_ chunk: [Float]) async throws -> Endpoint.Event? {
-        let (event, waits, fails) = lock.withLock { () -> (Endpoint.Event?, Bool, Bool) in
+    /// The first chunk every feed from on never answers, cancelled or not, until `letGo`: a Core
+    /// ML call that hung.
+    private var hangFrom: Int?
+    private var hung: [CheckedContinuation<Void, Never>] = []
+    func hang(from chunk: Int) { lock.withLock { hangFrom = chunk } }
+    func letGo() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            hangFrom = nil
+            defer { hung = [] }
+            return hung
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    /// The feeds that were the chunk before over again.
+    private var repeated = 0
+    private var place: Int?
+    var repeats: Int { lock.withLock { repeated } }
+
+    func feed(_ chunk: [Float], at place: Int) async throws -> Endpoint.Event? {
+        let (event, waits, fails, hangs) = lock.withLock { () -> (Endpoint.Event?, Bool, Bool, Bool) in
             defer { fed += 1 }
-            return (events[fed], holdAt == fed, failFrom.map { fed >= $0 } ?? false)
+            if place == self.place { repeated += 1 }
+            self.place = place
+            return (events[fed], holdAt == fed, failFrom.map { fed >= $0 } ?? false, hangFrom.map { fed >= $0 } ?? false)
         }
         if fails { throw Failed() }
+        if hangs {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.withLock { hung.append(continuation) }
+            }
+        }
         if waits {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 lock.withLock { held = continuation }
@@ -240,7 +266,7 @@ final class ConversationTests: XCTestCase {
     /// and the chat's send is installed. `isActive` is the session's own read of the app's state,
     /// which decides whether a microphone closing away from the front hands the session back.
     private func make(detector: ScriptedDetector = ScriptedDetector(), endpoint: Endpoint? = nil, judge: ScriptedJudge? = nil,
-                      sends: Bool = true, deafAfter: TimeInterval = 3_600,
+                      sends: Bool = true, deafAfter: TimeInterval = 3_600, feedWithin: Duration = .seconds(3_600),
                       sounding: Bool = false, isActive: Bool = true,
                       feedSleep: (@Sendable (Duration) async throws -> Void)? = nil) async -> (Conversation, VoiceInput, Speaker) {
         let seams = Seams()
@@ -287,7 +313,7 @@ final class ConversationTests: XCTestCase {
                                         appActive: { [unowned self] in active },
                                         holding: { [unowned self] in holding },
                                         otherCall: { [unowned self] in other },
-                                        deafAfter: deafAfter, wait: { 1.2 },
+                                        deafAfter: deafAfter, feedWithin: feedWithin, wait: { 1.2 },
                                         center: center, sleep: idle.sleep)
         conversation.ended = { [unowned self] in ends += 1 }
         conversation.send = { [unowned self] in
@@ -600,9 +626,10 @@ final class ConversationTests: XCTestCase {
 
     /// A tapped session carried behind the lock, on the session it was opened on in front.
     private func begun(_ detector: ScriptedDetector = ScriptedDetector(), judge: ScriptedJudge? = nil,
-                       deafAfter: TimeInterval = 3_600, sounding: Bool = false, isActive: Bool = true,
+                       deafAfter: TimeInterval = 3_600, feedWithin: Duration = .seconds(3_600),
+                       sounding: Bool = false, isActive: Bool = true,
                        feedSleep: (@Sendable (Duration) async throws -> Void)? = nil) async -> (Conversation, VoiceInput, Speaker) {
-        let made = await make(detector: detector, judge: judge, deafAfter: deafAfter, sounding: sounding,
+        let made = await make(detector: detector, judge: judge, deafAfter: deafAfter, feedWithin: feedWithin, sounding: sounding,
                               isActive: isActive, feedSleep: feedSleep)
         await tap(made.1)
         leave()
@@ -1113,6 +1140,24 @@ final class ConversationTests: XCTestCase {
         await settle("ended") { !conversation.on }
         XCTAssertEqual(detector.chunks, 1 + Conversation.failuresTolerated + 1,
                        "it ended other than at the first failure past its bound")
+        XCTAssertEqual(ends, 1)
+        await settle("sent") { self.sent.count == 1 }
+        XCTAssertEqual(sent, ["turn the lights off"])
+        XCTAssertFalse(voice.listening)
+    }
+
+    /// A detector that never answers after speech starts throws nothing: each feed is a failure at
+    /// its limit, and the conversation ends at the same bound, sending the words.
+    func testADetectorThatHangsEndsTheConversationWithTheWords() async {
+        let detector = ScriptedDetector([0: .start(0)])
+        detector.hang(from: 1)
+        defer { detector.letGo() }
+        let (conversation, voice, _) = await begun(detector, feedWithin: .milliseconds(200))
+        utterance(into: voice.sink)
+        await settle("ended") { !conversation.on }
+        XCTAssertEqual(detector.chunks, 1 + Conversation.failuresTolerated + 1,
+                       "it ended other than at the first failure past its bound")
+        XCTAssertEqual(detector.repeats, Conversation.failuresTolerated, "a chunk fed again was not given its own place")
         XCTAssertEqual(ends, 1)
         await settle("sent") { self.sent.count == 1 }
         XCTAssertEqual(sent, ["turn the lights off"])
@@ -1718,6 +1763,38 @@ extension ConversationTests {
         speaker.stop()
         await settle("the microphone open again") { voice.listening }
         await settle("the go-ahead after the reply") { self.played == [.speak, .speak, .speak] }
+    }
+
+    /// A cue still sounding as the microphone opens again is heard out, and the gate is shut under
+    /// it: the detector hearing half a second of speech in it sends nothing. The same half second
+    /// with the cue long over is an utterance.
+    func testACueStillSoundingAsTheMicrophoneOpensAgainIsNoUtterance() async throws {
+        let detector = ScriptedDetector()
+        let (conversation, voice, speaker) = await begun(detector, sounding: true)
+        defer { conversation.stop("test", sending: false) }
+        await drain()
+        let earcons = try XCTUnwrap(speaker.earcons)
+        let began = ContinuousClock.now
+        earcons.now = { began }
+
+        func reopen(cue: Bool) async {
+            let resets = detector.resets
+            voice.cancel(.chat, keepingInput: true)
+            if cue { XCTAssertTrue(earcons.play(.failed), "the cue did not play into the shut microphone") }
+            await settle("the microphone open again") { voice.listening && detector.resets == resets + 1 }
+            detector.script([0: .start(0), 2: .end(8_000)])
+            utterance(into: voice.sink)
+        }
+        await reopen(cue: true)
+        XCTAssertEqual(cues.players.last?.stops, 0, "the cue was cut off as the microphone opened")
+        await settle("the cue heard") { detector.chunks >= 5 }
+        await drain()
+        XCTAssertEqual(sent, [], "the cue was taken for an utterance")
+
+        earcons.now = { began + .seconds(5) }
+        await reopen(cue: false)
+        await settle("the words sent") { self.sent.count == 1 }
+        XCTAssertEqual(sent, ["turn the lights off"])
     }
 
     /// The go-ahead shuts the gate: the ear hearing its tone, a third of a second (longer than

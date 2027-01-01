@@ -6,6 +6,7 @@ import TopoTurn
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+import os
 import XCTest
 
 @testable import Topo
@@ -1041,6 +1042,29 @@ final class ShareTests: XCTestCase {
                        "look\n\n[Shared with Topo from another app: an image, kept at /home/topo/shared/\(folder)/IMG 1.jpg (1000 bytes)]")
         XCTAssertEqual(try Data(contentsOf: home.appendingPathComponent("shared/\(folder)/IMG 1.jpg")), data)
         XCTAssertEqual(store.shares(), [])
+    }
+
+    /// The read and the write of a share's file block, so each runs on the inbox's own queue.
+    func testAShareIsReadAndPutInTheHomeOnTheInboxsOwnQueue() async throws {
+        try store.open(files: true)
+        let data = Data([1, 2, 3])
+        let kept = share(.file, file: "a.pdf", bytes: data.count)
+        try store.keep(kept, attachment: try attachment("a.pdf", data))
+        let ran = OSAllocatedUnfairLock(initialState: [String]())
+        let note = { @Sendable (step: String) in
+            let queue = String(cString: __dispatch_queue_get_label(nil))
+            ran.withLock { $0.append("\(step) on \(queue)") }
+        }
+        let placed = await ShareInbox.place(kept, from: store, under: home, read: {
+            note("read")
+            return try Data(contentsOf: $0)
+        }, write: {
+            note("write")
+            return try HomeFile.create($0, named: $1, in: $2, under: $3)
+        })
+        let queue = ShareInbox.placingQueue.label
+        XCTAssertEqual(ran.withLock { $0 }, ["read on \(queue)", "write on \(queue)"])
+        XCTAssertEqual(placed?.made, true)
     }
 
     func testAFilePlacedByADrainThatWasKilledIsNotPlacedTwice() async throws {

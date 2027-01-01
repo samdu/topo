@@ -39,10 +39,10 @@ struct WidgetDocument: Equatable, Sendable {
     var tint: WidgetColour?
     /// Past this the slot draws the app's default rather than a stale day.
     var until: Date?
-    /// What a tap anywhere on the widget does, where no control takes it: a turn or opening
-    /// Topo, since the whole widget's tap is a URL and hands on no intent.
+    /// What a tap anywhere on the widget does that no control takes: a turn, opening Topo or
+    /// opening a URL. Never a run or a request: the whole widget hands on a URL, not an intent.
     var tap: WidgetAction?
-    /// How relevant the Smart Stack should take it to be, 0 to 1.
+    /// How relevant the Smart Stack should take it to be, 0 to 1, until a step says otherwise.
     var relevance: Double?
     /// When the slot matters, any one of which makes it so: the watch's Smart Stack brings the
     /// slot up then, placed or not. The phone keeps it and draws nothing from it.
@@ -87,13 +87,30 @@ struct WidgetDocument: Equatable, Sendable {
         }
     }
 
+    /// How relevant the document is at `date`: what the latest step at or before it that scores
+    /// says, or the document's own `relevance`.
+    func relevance(at date: Date) -> Double? {
+        steps.last { $0.at <= date && $0.relevance != nil }?.relevance ?? relevance
+    }
+
+    /// The moments after `date` at which a step changes how relevant the document is, each with
+    /// the score from it on, whatever any family draws then.
+    func scores(after date: Date) -> [WidgetScore] {
+        var held = relevance(at: date)
+        return steps.compactMap { step in
+            guard step.at > date, let score = step.relevance, score != held else { return nil }
+            held = score
+            return WidgetScore(at: step.at, score: score)
+        }
+    }
+
     private static func projected(_ fallback: WidgetNode, _ family: WidgetFamilyName) -> WidgetNode {
         guard family.isAccessory else { return fallback }
         let cut = fallback.cuttingTexts(to: family.textLimit)
         return family == .accessoryInline ? cut.inlined().0 : cut
     }
 
-    /// The id a whole widget's tap is cued under, which no control's id can be.
+    /// The id a whole widget's tap goes by in a cue or a `topo://` URL, which no control's id can be.
     static let wholeTap = "_tap"
 
 
@@ -110,19 +127,28 @@ struct WidgetDocument: Equatable, Sendable {
 
     /// The words of the turn a tap on control `id` of `slot` sends, from this document: its
     /// `turn` action's `say`, or `tapped <id>`, a toggle's new state after it; `wholeTap` is the
-    /// whole widget's own tap. Nil when the document has no turn by that id.
+    /// whole widget's own tap. Nil when the document has no turn by that id. A Live Activity's
+    /// buttons (`ActivitySlot`) say it was the activity's.
     func turn(slot: String, control id: String, turningOn: Bool?) -> String? {
+        let from = ActivitySlot.slot(stored: slot).map { "activity \($0)" } ?? "widget \(slot)"
         guard id != Self.wholeTap else {
             guard case .turn(let say)? = tap else { return nil }
-            return "widget \(slot): " + (say ?? "tapped the widget")
+            return "\(from): " + (say ?? "tapped the widget")
         }
         if let control = controls[id] {
             guard case .turn(let say) = control.action else { return nil }
             var words = say ?? "tapped \(id)"
             if control.kind == .toggle { words += (turningOn ?? !control.on) ? " on" : " off" }
-            return "widget \(slot): \(words)"
+            return "\(from): \(words)"
         }
         return nil
+    }
+
+    /// The URL a tap on control `id` opens, from this document, `wholeTap` being the whole widget's
+    /// own tap. Nil when the document has no `url` action by that id.
+    func url(control id: String) -> URL? {
+        guard case .url(let text)? = id == Self.wholeTap ? tap : controls[id]?.action else { return nil }
+        return URL(string: text)
     }
 
     // MARK: Budgets
@@ -131,6 +157,8 @@ struct WidgetDocument: Equatable, Sendable {
     static let nodeLimit = 64
     static let depthLimit = 6
     static let imageLimit = 4
+    /// A shape's or an image's `width` and `height`, in points.
+    static let sides: ClosedRange<Double> = 0.5...400
     static let controlLimit = 6
     static let slotLimit = 12
     static let textLimit = 200
@@ -240,12 +268,21 @@ struct WidgetStep: Equatable, Sendable {
     /// The fields the step sets, by id, as written (those a step may set, of ids a node took),
     /// as JSON with sorted keys: what the kept copy writes back, judged again at each read.
     var set = "{}"
+    /// How relevant the document is from `at` until a later step says otherwise, or nil for a step
+    /// that leaves it as it was.
+    var relevance: Double?
 }
 
 /// What a family draws from a step's moment on (`WidgetDocument.stages`).
 struct WidgetStage: Equatable, Sendable {
     var at: Date
     var node: WidgetNode
+}
+
+/// How relevant a document is from a step's moment on (`WidgetDocument.scores`).
+struct WidgetScore: Equatable, Sendable {
+    var at: Date
+    var score: Double
 }
 
 // MARK: The timeline's moments
@@ -274,6 +311,11 @@ enum WidgetTimeline {
     /// others' entries, so it lags by under a minute.
     static let minuteTimes = 3
 
+    /// How long a score with no later one, in a document with no `until`, is offered to the Smart
+    /// Stack: `TimelineEntryRelevance.duration` is the seconds after an entry's date in which the
+    /// stack may turn to the widget, so a score that is given none may never be acted on.
+    static let scoreHold: TimeInterval = 24 * 60 * 60
+
     struct Plan: Equatable, Sendable {
         /// After now and before `until`, in order.
         var moments: [Date] = []
@@ -284,7 +326,7 @@ enum WidgetTimeline {
     /// The moments of a timeline drawing `node` from `now`: while a progress bar's mark runs, one
     /// every `markStep` up to the last mark's end or `markHorizon`; while a text counts the minutes
     /// to a time ahead, one at each moment its number changes (`minuteMoments`); and one at each
-    /// of `steps`, the moments a step of the document changes what is drawn. Together past what
+    /// of `steps`, the moments a step of the document changes what is drawn or how relevant it is. Together past what
     /// `entryLimit` leaves beside now and `until` they are cut there, the earliest kept, so what
     /// is kept is a stretch of time drawn whole; the provider is asked again at the earliest of
     /// the caret's last entry, the last of minutes cut at `minuteEntries` and the last moment kept
@@ -363,7 +405,8 @@ enum WidgetTimeline {
         var soonest: (family: WidgetFamilyName, reach: Date)?
         var last: Date?
         for family in WidgetFamilyName.allCases where document.families[family] != nil {
-            let steps = document.stages(for: family, after: now).map(\.at).filter { $0 < (until ?? .distantFuture) }
+            let moments = Set(document.stages(for: family, after: now).map(\.at) + document.scores(after: now).map(\.at))
+            let steps = moments.sorted().filter { $0 < (until ?? .distantFuture) }
             guard let final = steps.last, let node = document.tree(for: family, at: now) else { continue }
             last = max(last ?? final, final)
             let made = Self.plan(node, steps: steps, now: now, until: until)
@@ -443,11 +486,15 @@ enum WidgetRelevant: Equatable, Sendable {
 /// takes. `accessoryCorner` is the watch's alone.
 enum WidgetFamilyName: String, CaseIterable, Sendable {
     case systemSmall, systemMedium, systemLarge
+    /// An iPad's alone: an iPhone's Home Screen offers no widget of this size.
+    case systemExtraLarge
     case accessoryCircular, accessoryRectangular, accessoryInline, accessoryCorner
     case `default`
 
     /// A family drawn on a lock screen or a watch face, where the phone may be locked.
     var isAccessory: Bool { rawValue.hasPrefix("accessory") }
+    /// The Home Screen's families.
+    static let homeScreen: [WidgetFamilyName] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
 
     /// A family drawn on a lock screen or a watch face, and on its behalf `default`'s tree when
     /// it draws there.
@@ -508,7 +555,8 @@ enum WidgetColour: Equatable, Sendable {
 /// What a control does when tapped, as the mind wired it: a widget's control, or a control slot's
 /// whole document (`ControlAction`).
 enum WidgetAction: Equatable, Sendable {
-    /// Cue a turn: `widget <slot>: <say>`, or `widget <slot>: tapped <id>` with nothing to say.
+    /// Cue a turn: `widget <slot>: <say>`, or `widget <slot>: tapped <id>` with nothing to say; a
+    /// Live Activity's says `activity <slot>`.
     case turn(say: String?)
     /// Bring the app forward, no turn.
     case open
@@ -804,6 +852,22 @@ struct WidgetControl: Equatable, Sendable {
     }
 }
 
+/// What a document marks a node as, beside what it draws. `private`: a value the system redacts
+/// where it draws the widget under the privacy reason (a locked phone), its label and the layout
+/// standing. `accent`: the widget's hero, which an accented watch face draws in a colour of its own;
+/// a tinted or clear Home Screen draws it and the rest in one. A stack's marks cover everything
+/// under it.
+struct WidgetMarks: Equatable, Sendable {
+    var `private` = false
+    var accent = false
+
+    /// These marks with a parent's: a mark set above is never taken back below, as the system
+    /// keeps a view in the accented group whatever its subviews say.
+    func under(_ parent: WidgetMarks) -> WidgetMarks {
+        WidgetMarks(private: `private` || parent.private, accent: accent || parent.accent)
+    }
+}
+
 indirect enum WidgetNode: Equatable, Sendable {
     case stack(Stack)
     case text(Text)
@@ -824,6 +888,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var children: [WidgetNode] = []
         var spacing: Double?
         var alignment: String = "center"
+        var marks = WidgetMarks()
 
         static func alignments(_ axis: Axis) -> [String] {
             switch axis {
@@ -912,6 +977,7 @@ indirect enum WidgetNode: Equatable, Sendable {
 
         /// The name a step of the document's `timeline` changes this text by.
         var id: String?
+        var marks = WidgetMarks()
 
         /// What `minutes` draws at `now`: the whole minutes left to `date`, rounded down, at most
         /// `furthest`'s, and once it has come `past`, or 0. Not the system's own timer format, which at a minute's
@@ -943,13 +1009,18 @@ indirect enum WidgetNode: Equatable, Sendable {
         var colour: WidgetColour?
         var size: Double = 17
         var id: String?
+        var marks = WidgetMarks()
     }
 
     struct Image: Equatable, Sendable {
+        /// The box it is drawn in, in points: a side given is fixed; one side alone keeps the
+        /// picture's proportions; neither, and it takes the room it is given and gives it up first.
+        var width: Double?, height: Double?
         enum Fit: String, CaseIterable, Sendable { case fill, fit }
         var name: String
         var fit: Fit = .fit
         var corner: Double = 0
+        var marks = WidgetMarks()
     }
 
     struct Gauge: Equatable, Sendable {
@@ -961,6 +1032,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var style: Style = .circular
         var colour: WidgetColour?
         var id: String?
+        var marks = WidgetMarks()
     }
 
     struct Progress: Equatable, Sendable {
@@ -974,6 +1046,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         var thickness: Double?
         var track: WidgetColour?
         var id: String?
+        var marks = WidgetMarks()
 
         struct Mark: Equatable, Sendable {
             var from: Date
@@ -1040,6 +1113,19 @@ indirect enum WidgetNode: Equatable, Sendable {
             /// own under the tree and under each step.
             var writtenMin: Double?
             var writtenMax: Double?
+
+            /// The axis of a hidden chart: over its labels' span, or one either side of a lone
+            /// label, or 0 to 1 with none, so nothing of the range the values set is drawn.
+            var valueless: Axis {
+                var axis = self
+                let at = labels.map(\.at)
+                switch (at.min(), at.max()) {
+                case let (low?, high?) where high > low: (axis.min, axis.max) = (low, high)
+                case let (low?, _): (axis.min, axis.max) = (low - 1, low + 1)
+                default: (axis.min, axis.max) = (0, 1)
+                }
+                return axis
+            }
         }
 
         var series: [Series] = []
@@ -1049,6 +1135,23 @@ indirect enum WidgetNode: Equatable, Sendable {
         var y = Axis(min: 0, max: 1)
         /// The name a step of the document's `timeline` changes this chart by.
         var id: String?
+
+        var marks = WidgetMarks()
+
+        /// The chart with its axes and their labels and none of its values: no line, band or
+        /// marker. What a private chart draws on a locked phone.
+        var valueless: Chart {
+            var chart = self
+            chart.series = []
+            chart.band = nil
+            chart.markers = []
+            // An axis's range is read from what the chart draws, so it is a value too: each is
+            // drawn over its labels' own span, which the document wrote, and its labels and ticks
+            // stand where they would whatever the values were.
+            chart.x = chart.x.valueless
+            chart.y = chart.y.valueless
+            return chart
+        }
     }
 
     /// A filled shape: a rule, a swatch, a bar, or with both sides given a badge's ground. A side
@@ -1062,6 +1165,7 @@ indirect enum WidgetNode: Equatable, Sendable {
         /// A rectangle's alone: a capsule's ends are round already.
         var corner: Double = 0
         var id: String?
+        var marks = WidgetMarks()
     }
 
     /// Topo himself, in one of the poses the engine draws for work, and idle.
@@ -1087,6 +1191,51 @@ indirect enum WidgetNode: Equatable, Sendable {
     }
 
     var control: WidgetControl? { if case .control(let control) = self { control } else { nil } }
+
+    /// The kinds a document may mark: what draws a value or holds what does. Topo, a spacer, a
+    /// divider and a control draw none of the person's.
+    static let markable: Set<String> = ["vstack", "hstack", "zstack", "text", "glyph", "image", "gauge", "progress", "shape", "chart"]
+
+    /// This node's own marks, not those of the stacks it is in.
+    var marks: WidgetMarks {
+        switch self {
+        case .stack(let each): each.marks
+        case .text(let each): each.marks
+        case .glyph(let each): each.marks
+        case .image(let each): each.marks
+        case .gauge(let each): each.marks
+        case .progress(let each): each.marks
+        case .shape(let each): each.marks
+        case .chart(let each): each.marks
+        case .topo, .spacer, .divider, .control: WidgetMarks()
+        }
+    }
+
+    /// This node with `marks` as its own; a kind that takes none is returned as it is.
+    func marked(_ marks: WidgetMarks) -> WidgetNode {
+        switch self {
+        case .stack(var each): each.marks = marks; return .stack(each)
+        case .text(var each): each.marks = marks; return .text(each)
+        case .glyph(var each): each.marks = marks; return .glyph(each)
+        case .image(var each): each.marks = marks; return .image(each)
+        case .gauge(var each): each.marks = marks; return .gauge(each)
+        case .progress(var each): each.marks = marks; return .progress(each)
+        case .shape(var each): each.marks = marks; return .shape(each)
+        case .chart(var each): each.marks = marks; return .chart(each)
+        case .topo, .spacer, .divider, .control: return self
+        }
+    }
+
+    /// Every node of the tree with the marks it is drawn under: its own and every stack's above it.
+    func walkMarked(_ inherited: WidgetMarks = WidgetMarks(), _ visit: (WidgetNode, WidgetMarks) -> Void) {
+        let drawn = marks.under(inherited)
+        visit(self, drawn)
+        switch self {
+        case .stack(let stack): stack.children.forEach { $0.walkMarked(drawn, visit) }
+        case .control(let control): control.label.forEach { $0.walkMarked(drawn, visit) }
+        default: break
+        }
+    }
 
     /// The fields a step of a document's `timeline` may set on a node of each kind, each replaced
     /// whole. Nothing that makes moments (a date, a mark) is here, so the caret's and the minutes'
@@ -1143,10 +1292,11 @@ indirect enum WidgetNode: Equatable, Sendable {
         var text: WidgetNode?
         var glyph: WidgetNode?
         var dropped: [String] = []
-        walk { each in
+        // The stacks are dropped, so what they marked is carried by the text and the glyph kept.
+        walkMarked { each, marks in
             switch each {
-            case .text where text == nil: text = each
-            case .glyph where glyph == nil: glyph = each
+            case .text where text == nil: text = each.marked(marks)
+            case .glyph where glyph == nil: glyph = each.marked(marks)
             case .stack where each == self: break
             default: dropped.append(each.kind)
             }
@@ -1186,6 +1336,17 @@ indirect enum WidgetNode: Equatable, Sendable {
         }
     }
 
+    /// This tree with every control taken out, and each stack that leaves empty: nil when nothing is left.
+    var withoutControls: WidgetNode? {
+        switch self {
+        case .control: return nil
+        case .stack(var stack) where !stack.children.isEmpty:
+            stack.children = stack.children.compactMap(\.withoutControls)
+            return stack.children.isEmpty ? nil : .stack(stack)
+        default: return self
+        }
+    }
+
     func walk(_ visit: (WidgetNode) -> Void) {
         visit(self)
         switch self {
@@ -1193,6 +1354,72 @@ indirect enum WidgetNode: Equatable, Sendable {
         case .control(let control): control.label.forEach { $0.walk(visit) }
         default: break
         }
+    }
+}
+
+// MARK: The accented group
+
+extension WidgetMarks {
+    /// The tokens that carry no meaning of their own: words, rules and grounds.
+    static let neutral: Set<WidgetColour.Token> = [.text, .textMuted, .border, .background, .surface, .clear]
+
+    /// Whether `node`, drawn under `inherited`, is in the accented group: its own mark or a stack's
+    /// above it. What `WidgetNodeView` hands `widgetAccentable` is the node's own mark, which the
+    /// system carries to everything under it, so the two agree.
+    static func accented(_ node: WidgetNode, under inherited: WidgetMarks) -> Bool {
+        node.marks.under(inherited).accent
+    }
+
+    /// The colours that are not neutral in the tree that share an opacity with another, by the group
+    /// they are drawn in: an accented watch face draws a group in one colour and tells its views apart
+    /// by opacity alone, so only those read the same. A tinted or clear Home Screen draws both groups
+    /// in one colour, so `asOne` counts every node in the rest, marked or not. A colour left to its default is the default's
+    /// (the highlight for a gauge, a bar, a shape and a line). A hex is compared as the channels it
+    /// is drawn in, however it is spelt, and in each appearance apart, so a light/dark pair counts by
+    /// both halves; one drawn at no opacity is not drawn, and is left out.
+    /// Every tree in `trees` counts together, so a colour one moment draws and another moment's
+    /// colour are compared too.
+    static func colourGroups(_ trees: [WidgetNode], asOne: Bool) -> (accented: Set<String>, rest: Set<String>) {
+        /// What is drawn alike but for its colour: one appearance, one opacity.
+        struct Look: Hashable { var dark: Bool, opacity: Int }
+        func byte(_ channel: Double) -> Int { Int((channel * 255).rounded()) }
+        var accented: [Look: Set<String>] = [:], rest: [Look: Set<String>] = [:]
+        for tree in trees { tree.walkMarked { node, marks in
+            let highlight = WidgetColour.token(.highlight)
+            var colours: [WidgetColour] = []
+            switch node {
+            case .text(let text): colours = text.colour.map { [$0] } ?? []
+            case .glyph(let glyph): colours = glyph.colour.map { [$0] } ?? []
+            case .gauge(let gauge): colours = [gauge.colour ?? highlight]
+            case .progress(let progress): colours = [progress.colour ?? highlight] + (progress.track.map { [$0] } ?? [])
+            case .shape(let shape): colours = [shape.colour ?? highlight]
+            case .chart(let chart):
+                colours = chart.series.map { $0.colour ?? highlight } + chart.markers.compactMap(\.colour)
+                    + (chart.band?.colour.map { [$0] } ?? [])
+            default: break
+            }
+            for colour in colours {
+                for dark in [false, true] {
+                    let (name, opacity): (String, Int)
+                    switch colour {
+                    case .token(let token):
+                        if neutral.contains(token) { continue }
+                        (name, opacity) = (token.rawValue, 255)
+                    case .hex(let light, let night):
+                        guard let drawn = Theme.Channels(dark ? night : light), byte(drawn.alpha) > 0 else { continue }
+                        opacity = byte(drawn.alpha)
+                        name = String(format: "#%02X%02X%02X", byte(drawn.red), byte(drawn.green), byte(drawn.blue))
+                            + (opacity == 255 ? "" : String(format: "%02X", opacity))
+                    }
+                    let look = Look(dark: dark, opacity: opacity)
+                    if marks.accent, !asOne { accented[look, default: []].insert(name) } else { rest[look, default: []].insert(name) }
+                }
+            }
+        } }
+        func alike(_ byLook: [Look: Set<String>]) -> Set<String> {
+            byLook.values.filter { $0.count > 1 }.reduce(into: []) { $0.formUnion($1) }
+        }
+        return (alike(accented), alike(rest))
     }
 }
 
@@ -1214,8 +1441,10 @@ extension WidgetDocument {
         if let poll { object["poll"] = ["url": poll.url, "every": poll.every] }
         if !steps.isEmpty {
             object["timeline"] = steps.map { step -> [String: Any] in
-                ["at": WidgetReader.fractionalDates.string(from: step.at),
-                 "set": (try? JSONSerialization.jsonObject(with: Data(step.set.utf8))) ?? [String: Any]()]
+                var written: [String: Any] = ["at": WidgetReader.fractionalDates.string(from: step.at)]
+                if let relevance = step.relevance { written["relevance"] = relevance }
+                written["set"] = (try? JSONSerialization.jsonObject(with: Data(step.set.utf8))) ?? [String: Any]()
+                return written
             }
         }
         return object
@@ -1259,6 +1488,8 @@ extension WidgetNode {
             object["name"] = image.name
             object["fit"] = image.fit.rawValue
             object["corner"] = image.corner
+            if let width = image.width { object["width"] = width }
+            if let height = image.height { object["height"] = height }
         case .gauge(let gauge):
             object["value"] = gauge.value
             object["min"] = gauge.min
@@ -1298,6 +1529,8 @@ extension WidgetNode {
             if control.kind == .toggle { object["on"] = control.on }
             if control.unlock { object["unlock"] = true }
         }
+        if marks.private { object["private"] = true }
+        if marks.accent { object["accent"] = true }
         if let id = stepID { object["id"] = id }
         return object
     }
@@ -1354,7 +1587,7 @@ enum WidgetArchive {
     /// image keeps this much of `budget` for them, whichever images they are.
     static let imageBudget = 3 * 1024 * 1024
     /// The most entries one timeline holds (`SurfaceProvider.timeline`). A tree with a `mark` or a
-    /// text counted in `minutes` is counted at this many; any other at one.
+    /// text counted in `minutes` is counted at this many; any other at one, and one more for each of its steps.
     static let entryLimit = 32
     static let phoneFactor = 2
 
@@ -1461,8 +1694,10 @@ final class WidgetReader {
         let at: Date
         /// The fields as written, by id.
         let set: [String: [String: Any]]
-        /// Whether it names a node of the families as written with a field a step sets on that
-        /// node's kind, so it takes a place in the spacing and the limit; one that does not is
+        /// How relevant the document is from `at` on, where the step says.
+        let relevance: Double?
+        /// Whether it scores, or names a node of the families as written with a field a step sets on
+        /// that node's kind, so it takes a place in the spacing and the limit; one that does not is
         /// read only to be told why it sets nothing.
         let counts: Bool
         /// The settable fields as written, by id, for each id a family's node took.
@@ -1470,9 +1705,12 @@ final class WidgetReader {
         var nodes: [WidgetFamilyName: [String: WidgetNode]] = [:]
     }
     /// Reading a Live Activity's region (`ActivityDocument`): the lock screen's text budget, and
-    /// no control and no image, since an activity's tap hands on nothing and it has no slot of
-    /// images.
+    /// no image, since it has no slot of images.
     private var activity = false
+    /// Whether that region holds buttons (`ActivityRegion.takesButtons`). It holds no toggle, whose
+    /// state only an update could draw, and no link, which ActivityKit follows in the expanded
+    /// island alone.
+    private var takesButtons = false
     /// Reading a document a slot's poll fetched (`WidgetDocument.read(_:from:polled:)`).
     var polled = false
 
@@ -1481,9 +1719,11 @@ final class WidgetReader {
     }
 
     /// One tree for a Live Activity's region, read with the lock screen's budget: it shows on a
-    /// locked phone whichever region it is. A control or an image in it is refused with a note.
-    func region(_ tree: [String: Any], _ path: String) -> WidgetNode? {
+    /// locked phone whichever region it is. An image in it is refused with a note, and so is a
+    /// control, but for a button in a region that holds them.
+    func region(_ tree: [String: Any], _ path: String, buttons: Bool) -> WidgetNode? {
         activity = true
+        takesButtons = buttons
         family = .accessoryRectangular
         controls = 0
         // A Live Activity has no timeline to archive.
@@ -1509,10 +1749,11 @@ final class WidgetReader {
 
     /// The entries a tree as written is counted at: `WidgetArchive.entryLimit` for a `mark` or a
     /// text counted in `minutes`, and otherwise one and one more for each of `steps` (the ids each
-    /// step of the timeline names) that names a node of the tree, up to that limit; whether it
+    /// step of the timeline names) that names a node of the tree and each of the `scored` steps,
+    /// which are entries of every family's, up to that limit; whether it
     /// draws an image; and whether its steps are what it is counted at. Read before the tree is, so
     /// what is cut for the archive is cut against the most the tree could ask for.
-    static func timeline(_ tree: [String: Any], steps: [Set<String>] = []) -> (entries: Int, images: Bool, steps: Bool) {
+    static func timeline(_ tree: [String: Any], steps: [Set<String>] = [], scored: Int = 0) -> (entries: Int, images: Bool, steps: Bool) {
         var timed = false, images = false
         var named: Set<String> = []
         func scan(_ object: [String: Any]) {
@@ -1530,8 +1771,8 @@ final class WidgetReader {
             }
         }
         scan(tree)
-        // A step that names a node of the tree is an entry of its own.
-        let stepped = steps.filter { !$0.isDisjoint(with: named) }.count
+        // A step that names a node of the tree is an entry of its own, and so is one that scores.
+        let stepped = scored + steps.filter { !$0.isDisjoint(with: named) }.count
         return (timed ? WidgetArchive.entryLimit : min(WidgetArchive.entryLimit, 1 + stepped), images, !timed && stepped > 0)
     }
 
@@ -1579,8 +1820,9 @@ final class WidgetReader {
             if let date = date(until) { document.until = date } else { note("until", Self.notADate) }
         }
         if !polled, let tap = root["tap"] {
-            // The whole widget's tap is a URL the system opens, which carries no intent.
-            document.tap = action(tap, "tap", allowing: ["turn", "open"])
+            // The whole widget's tap is a URL the system hands Topo, which carries no intent: a
+            // turn's and a URL's name the slot, and the app reads the rest from its document.
+            document.tap = action(tap, "tap", allowing: ["turn", "open", "url"])
         }
         if let relevance = root["relevance"] {
             if let number = finite(relevance), (0...1).contains(number) { document.relevance = number }
@@ -1607,7 +1849,8 @@ final class WidgetReader {
                 note(path, "is not a node")
                 continue
             }
-            (entries, imaged, stepCounted) = Self.timeline(tree, steps: pending.filter(\.counts).map { Set($0.set.keys) })
+            (entries, imaged, stepCounted) = Self.timeline(tree, steps: pending.filter { $0.counts && $0.relevance == nil }.map { Set($0.set.keys) },
+                                                             scored: pending.filter { $0.relevance != nil }.count)
             weight = 0
             room = WidgetArchive.room(entries: entries, images: imaged)
             guard var node = self.node(tree, path, depth: 1) else { continue }
@@ -1628,12 +1871,49 @@ final class WidgetReader {
                 note("families.default", "has a text of \(longest) characters, and draws on \(missing.rawValue), a lock-screen family, cut to \(WidgetDocument.accessoryTextLimit)")
             }
         }
+        // A home-screen family is drawn redacted only where the system draws it under the privacy
+        // reason, by the person's settings: a mark there is kept and said, not refused.
+        if source == .mind {
+            for family in drawnOnHomeScreen(document) {
+                var marked = false
+                document.families[family]?.walk { if $0.marks.private { marked = true } }
+                if marked {
+                    advice.append("families.\(family.rawValue) marks a value private, and draws on the Home Screen, where it is redacted only where the system draws that family locked, by the person's settings")
+                }
+            }
+        }
+        document.steps = keptSteps()
+        // An accented watch face draws each group in one colour, and a tinted or clear Home Screen
+        // both in one, so two colours there that say different things read the same: in the tree as
+        // written, or as any step of the timeline draws it.
+        if source == .mind {
+            let drawnOnHome = drawnOnHomeScreen(document)
+            for family in WidgetFamilyName.allCases {
+                guard let tree = document.families[family] else { continue }
+                let moments = document.steps.filter { !($0.nodes[family] ?? [:]).isEmpty }.compactMap { document.tree(for: family, at: $0.at) }
+                let home = drawnOnHome.contains(family)
+                let groups = WidgetMarks.colourGroups([tree] + moments, asOne: home)
+                for (accented, colours) in [(true, groups.accented), (false, groups.rest)] where colours.count > 1 {
+                    let alike = home ? ", which a tinted or clear Home Screen draws as one colour, marked accent or not"
+                        : " in \(accented ? "its accented nodes" : "what it does not mark accent"), which an accented watch face draws as one colour"
+                    let instead = home ? "or give one side less opacity (#RRGGBBAA)" : "or mark one side \"accent\""
+                    advice.append("families.\(family.rawValue) draws \(colours.sorted().joined(separator: ", "))\(alike): say the state in words or a glyph, \(instead)")
+                }
+            }
+        }
         // `accessoryInline` draws the default as one line (`tree(for:)`), which is said here.
         if source == .mind, let fallback = document.families[.default], document.families[.accessoryInline] == nil {
             _ = inline(fallback, "families.default, on accessoryInline,")
         }
-        document.steps = keptSteps()
         return document
+    }
+
+    /// The families whose trees a Home Screen draws: its own, and `default` where the document
+    /// leaves one of an iPhone's out. The extra large left out is not counted: it is an iPad's, and
+    /// few documents write it, so the advice would be said of nearly every `default`.
+    private func drawnOnHomeScreen(_ document: WidgetDocument) -> [WidgetFamilyName] {
+        let left = WidgetFamilyName.homeScreen.contains { $0 != .systemExtraLarge && document.families[$0] == nil }
+        return WidgetFamilyName.homeScreen + (left ? [.default] : [])
     }
 
     /// A slot's `poll`, `{"url": "https://…", "every": minutes}`: a URL `WidgetPoll.refusal`
@@ -1745,7 +2025,7 @@ final class WidgetReader {
     // MARK: The timeline
 
     /// The fields a step may set on each node id of the families as written, by the kinds of the
-    /// nodes that carry it, so a step that names none of them takes no other step's place: each
+    /// nodes that carry it, so a step that names none of them and scores nothing takes no other step's place: each
     /// node of a kind a step sets, reached through stacks no deeper than `depthLimit`, as the
     /// reader walks the tree. A control's label is not walked, since no step changes it. A node
     /// counted here may still be refused as it is read (an id another node or control has, past
@@ -1765,10 +2045,10 @@ final class WidgetReader {
     }
 
     /// `timeline`'s steps, each read on its own so one that lies is dropped with a note and the
-    /// rest stand: an `at` and a `set` of fields by id, before `until`, at least
+    /// rest stand: an `at` with a `set` of fields by id, a `relevance` or both, before `until`, at least
     /// `WidgetDocument.stepSpacing` after the step read before it, and at most
-    /// `WidgetDocument.stepLimit` of them. Only a step that names one of `targets` with a field it
-    /// may set there is spaced and counted, so a step that sets nothing on the tree as written
+    /// `WidgetDocument.stepLimit` of them. Only a step that scores, or names one of `targets` with a field it
+    /// may set there, is spaced and counted, so a step that does neither on the tree as written
     /// costs no other its place.
     /// What each id's fields are worth is judged with the node it names (`stepped`).
     private func steps(_ raw: Any, until: Date?, targets: [String: Set<String>]) -> [PendingStep] {
@@ -1780,23 +2060,33 @@ final class WidgetReader {
         for (index, item) in list.enumerated() {
             let path = "timeline[\(index)]"
             guard let object = item as? [String: Any] else { note(path, "is not a step {\"at\": …, \"set\": {…}}, and was dropped"); continue }
-            for key in object.keys.sorted() where key != "at" && key != "set" { note("\(path).\(key)", "is not a field of a step") }
+            for key in object.keys.sorted() where !["at", "set", "relevance"].contains(key) { note("\(path).\(key)", "is not a field of a step") }
             guard let at = object["at"].flatMap(date) else { note("\(path).at", Self.notADate + ", and the step was dropped"); continue }
             // `until` is kept to the second, so a step is judged against it as the kept copy is.
             if let until, at >= Date(timeIntervalSince1970: until.timeIntervalSince1970.rounded(.down)) {
                 note("\(path).at", "is at or past until, when the slot draws the default, so the step would never draw and was dropped")
                 continue
             }
-            guard let fields = object["set"] as? [String: Any] else { note("\(path).set", "is not an object of fields by node id, and the step was dropped"); continue }
+            var relevance: Double?
+            if let raw = object["relevance"] {
+                if let number = finite(raw), (0...1).contains(number) { relevance = number }
+                else { note("\(path).relevance", "is not a number between 0 and 1") }
+            }
+            // A step that scores needs no `set`, and keeps its score where its `set` is refused.
+            let fields = object["set"] as? [String: Any]
+            if fields == nil, object["set"] != nil || relevance == nil {
+                note("\(path).set", "is not an object of fields by node id, and " + (relevance == nil ? "the step was dropped" : "was not read"))
+                if relevance == nil { continue }
+            }
             var set: [String: [String: Any]] = [:]
-            for id in fields.keys.sorted() {
+            for (id, value) in (fields ?? [:]).sorted(by: { $0.key < $1.key }) {
                 guard WidgetDocument.isName(id) else { note("\(path).set.\(id)", "is not a node id ([a-z0-9-], 1 to 32 characters), and was not read"); continue }
-                guard let patch = fields[id] as? [String: Any] else { note("\(path).set.\(id)", "is not an object of fields, and was not read"); continue }
+                guard let patch = value as? [String: Any] else { note("\(path).set.\(id)", "is not an object of fields, and was not read"); continue }
                 set[id] = patch
             }
-            guard !set.isEmpty else { note("\(path).set", "sets nothing, and the step was dropped"); continue }
-            let counts = set.contains { id, patch in !(targets[id] ?? []).isDisjoint(with: patch.keys) }
-            read.append(PendingStep(index: index, at: at, set: set, counts: counts))
+            guard !set.isEmpty || relevance != nil else { note("\(path).set", "sets nothing, and the step was dropped"); continue }
+            let counts = relevance != nil || set.contains { id, patch in !(targets[id] ?? []).isDisjoint(with: patch.keys) }
+            read.append(PendingStep(index: index, at: at, set: set, relevance: relevance, counts: counts))
         }
         var kept: [PendingStep] = [], counted: [PendingStep] = []
         for step in read.sorted(by: { ($0.at, $0.index) < ($1.at, $1.index) }) {
@@ -1816,7 +2106,8 @@ final class WidgetReader {
         return kept
     }
 
-    /// The steps kept, with a note for each id a step names that no family's node took.
+    /// The steps kept, each that scores or that a family's node took, with a note for each id a
+    /// step names that no family's node took.
     private func keptSteps() -> [WidgetStep] {
         var kept: [WidgetStep] = []
         for step in pending {
@@ -1826,9 +2117,9 @@ final class WidgetReader {
                     : "names no text, glyph, gauge, progress, shape or chart kept in any family"
                 note("timeline[\(step.index)].set.\(id)", why + ", and was not read")
             }
-            guard !step.kept.isEmpty, !step.nodes.isEmpty else { continue }
+            guard step.relevance != nil || !step.nodes.isEmpty else { continue }
             let data = (try? JSONSerialization.data(withJSONObject: step.kept, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
-            kept.append(WidgetStep(at: step.at, nodes: step.nodes, set: String(decoding: data, as: UTF8.self)))
+            kept.append(WidgetStep(at: step.at, nodes: step.nodes, set: String(decoding: data, as: UTF8.self), relevance: step.relevance))
         }
         return kept
     }
@@ -1953,8 +2244,11 @@ final class WidgetReader {
         case "chart": made = chart(fields)
         default: made = nil
         }
+        // A step's node keeps the marks its node is written with: a value marked private stays
+        // hidden at every moment a step changes it.
+        let marked = made.map { marks($0, fields) }
         fields.finish()
-        return made
+        return marked
     }
 
     // MARK: A node
@@ -2021,6 +2315,7 @@ final class WidgetReader {
         case "divider": made = .divider
         default: made = control(.init(rawValue: kind)!, fields, depth: depth)
         }
+        if let kept = made { made = marks(kept, fields) } else { fields.skip(["private", "accent"]) }
         fields.finish()
         made = made?.withStepID(id)
         guard let made else {
@@ -2046,6 +2341,24 @@ final class WidgetReader {
         }
         nodes += 1
         return made
+    }
+
+    /// `node` with the marks its fields give: a value that is not true or false costs the mark
+    /// alone, and a kind that takes none says so and stands.
+    private func marks(_ node: WidgetNode, _ fields: Fields) -> WidgetNode {
+        guard WidgetNode.markable.contains(node.kind) else {
+            if fields.take("private") != nil {
+                fields.note("private", "is not read on a \(node.kind), which draws none of the person's values; mark the node that does")
+            }
+            if fields.take("accent") != nil {
+                fields.note("accent", "is not read on a \(node.kind); mark the node that draws the hero")
+            }
+            return node
+        }
+        var marks = WidgetMarks()
+        if let isPrivate = fields.bool("private") { marks.private = isPrivate }
+        if let accent = fields.bool("accent") { marks.accent = accent }
+        return node.marked(marks)
     }
 
     private func stack(_ axis: WidgetNode.Stack.Axis, _ fields: Fields, depth: Int) -> WidgetNode {
@@ -2160,26 +2473,30 @@ final class WidgetReader {
     private func image(_ fields: Fields) -> WidgetNode? {
         guard !activity else {
             fields.note("kind", "is image, and an activity has no images, so it was dropped")
-            fields.skip(["name", "fit", "corner"])
+            fields.skip(["name", "fit", "corner", "width", "height"])
             return nil
         }
         guard !polled else {
             fields.note("kind", "is image, and a polled document has no images of its own, so it was dropped")
-            fields.skip(["name", "fit", "corner"])
+            fields.skip(["name", "fit", "corner", "width", "height"])
             return nil
         }
         guard let name = fields.string("name"), WidgetDocument.isName(name) else {
             fields.note("name", "is not the name of an image topo widget image put in this slot, and the image was dropped")
+            fields.skip(["fit", "corner", "width", "height"])
             return nil
         }
         guard images < WidgetDocument.imageLimit else {
             fields.note("name", "is \(name), past the \(WidgetDocument.imageLimit) images a document holds, and the image was dropped")
-            fields.skip(["fit", "corner"])
+            fields.skip(["fit", "corner", "width", "height"])
             return nil
         }
         images += 1
-        return .image(.init(name: name, fit: fields.named("fit", WidgetNode.Image.Fit.self) ?? .fit,
-                            corner: fields.number("corner", in: 0...32, "a length in points between 0 and 32") ?? 0))
+        var image = WidgetNode.Image(name: name, fit: fields.named("fit", WidgetNode.Image.Fit.self) ?? .fit,
+                                     corner: fields.number("corner", in: 0...32, "a length in points between 0 and 32") ?? 0)
+        image.width = fields.number("width", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
+        image.height = fields.number("height", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
+        return .image(image)
     }
 
     private func gauge(_ fields: Fields) -> WidgetNode.Gauge {
@@ -2221,8 +2538,8 @@ final class WidgetReader {
 
     private func shape(_ fields: Fields) -> WidgetNode.Shape {
         var shape = WidgetNode.Shape(form: fields.named("shape", WidgetNode.Shape.Form.self) ?? .rectangle, colour: fields.colour("colour"))
-        shape.width = fields.number("width", in: 0.5...400, "a length in points between 0.5 and 400")
-        shape.height = fields.number("height", in: 0.5...400, "a length in points between 0.5 and 400")
+        shape.width = fields.number("width", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
+        shape.height = fields.number("height", in: WidgetDocument.sides, "a length in points between 0.5 and 400")
         if let corner = fields.number("corner", in: 0...32, "a length in points between 0 and 32") {
             if shape.form == .rectangle { shape.corner = corner }
             else { fields.note("corner", "is a rectangle's, and a capsule's ends are round already, so it was not read") }
@@ -2414,8 +2731,10 @@ final class WidgetReader {
     // MARK: Controls
 
     private func control(_ kind: WidgetControl.Kind, _ fields: Fields, depth: Int) -> WidgetNode? {
-        guard !activity else {
-            fields.note("kind", "is \(kind.rawValue), and an activity draws no control, so it was dropped")
+        guard !activity || (takesButtons && kind == .button) else {
+            fields.note("kind", takesButtons
+                ? "is \(kind.rawValue), and an activity draws no control but a button, so it was dropped"
+                : "is \(kind.rawValue), and this region of an activity draws no control (lockScreen and islandExpanded draw buttons), so it was dropped")
             fields.skip(["id", "label", "action", "on", "unlock"])
             return nil
         }
@@ -2483,7 +2802,7 @@ final class WidgetReader {
             nodes += 1
         }
         let allowing: Set<String> = switch kind {
-        case .link: ["turn", "open"]
+        case .link: ["turn", "open", "url"]
         case .button: ["turn", "open", "run", "request", "url"]
         case .toggle: ["turn", "open", "run", "request"]
         }

@@ -107,6 +107,7 @@ final class DefaultSurface {
             "systemSmall": home(lines: 3, limit: 80),
             "systemMedium": home(lines: 3, limit: 140),
             "systemLarge": home(lines: 8, limit: WidgetDocument.textLimit),
+            "systemExtraLarge": home(lines: 8, limit: WidgetDocument.textLimit),
             "accessoryCircular": ["kind": "topo", "pose": "idle"],
             "accessoryRectangular": ["kind": "hstack", "spacing": 6, "children": [
                 ["kind": "topo", "pose": "idle"],

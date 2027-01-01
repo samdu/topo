@@ -144,7 +144,7 @@ final class GuestTests: XCTestCase {
         _ = try SharedGuest.booted()
         let exit = try await Guest.shared.run("/bin/bash", ["-c", "echo $BASH_VERSION"])
         XCTAssertEqual(exit.status, 0, exit.errors)
-        XCTAssertEqual(exit.output, "5.2.37(1)-release\n")
+        XCTAssertEqual(exit.output, "5.3.9(1)-release\n")
         XCTAssertEqual(exit.errors, "")
     }
 

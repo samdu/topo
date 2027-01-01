@@ -130,12 +130,19 @@ enum Setup {
 
     static let downloadFailed = "download failed: "
 
+    /// The downloads the workspace's line counts. A phone whose fakefs is whole fetches no rootfs
+    /// and no packages, whatever the manifest names and whether or not those files are on it: a
+    /// fakefs is kept across a new rootfs pin, whose files such a phone never has.
+    static func workspaceEntries(hasRootfs: Bool) -> [String] {
+        hasRootfs ? [ModelManifest.claudeCode] : [ModelManifest.rootfs, ModelManifest.shell, ModelManifest.claudeCode]
+    }
+
     /// The lines as the app's own parts stand now.
     @MainActor
     static func lines(userland: Userland = .shared, ear: Ear, voice: Voice, downloads: ModelDownloads = .shared) -> [Line] {
         func fetch(_ ids: [String]) -> Fetch { Fetch(fraction: downloads.fraction(ids), words: downloads.describe(ids)) }
         return lines(phase: userland.phase, claude: userland.claude,
-                     workspace: fetch([ModelManifest.rootfs, ModelManifest.shell, ModelManifest.claudeCode]),
+                     workspace: fetch(workspaceEntries(hasRootfs: userland.hasRootfs)),
                      ear: stage(ear.state, trouble: ear.trouble), earFetch: Fetch(fraction: ear.fraction, words: ear.fetchWords),
                      earLoading: ear.progress.isEmpty ? Ear.preparing : "\(Ear.preparing): \(ear.progress)",
                      voice: stage(voice.state, trouble: voice.trouble),
