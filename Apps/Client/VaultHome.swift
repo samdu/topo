@@ -116,9 +116,8 @@ enum VaultHome {
     }
 
     /// The path components of `url` below `root`, or nil when it is not under it at all. Both are
-    /// compared with their links resolved as well as as written, because the picker and this
-    /// app's own home can name the same folder two ways — `/private/var` for `/var` — and that is
-    /// not a folder anybody moved.
+    /// compared with their links resolved as well as as written, because one folder can be named
+    /// two ways and that is not a folder anybody moved.
     private static func components(of url: URL, under root: URL) -> [String]? {
         func below(_ inside: URL, _ outside: URL) -> [String]? {
             let a = plainPath(inside), b = plainPath(outside)
@@ -132,7 +131,10 @@ enum VaultHome {
     private static func plainPath(_ url: URL) -> String {
         var path = url.standardizedFileURL.path(percentEncoded: false)
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        return path
+        // Foundation writes `/private/var` as `/var` only where something is there. The picker names
+        // iCloud Drive by the first and this app's home is the second, and the vault's folder may not
+        // be made yet or not have arrived.
+        return path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
     }
 
     /// The folder the vault lives in, for a pick. A vault folder is itself; iCloud Drive's root
