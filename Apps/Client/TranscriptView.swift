@@ -195,6 +195,9 @@ struct TranscriptView: View {
                 let isRedrawn = made.isRedrawn
                 made.isRedrawn = false
                 if isRedrawn, made.place != .end { return put(proxy) }
+                // What is after the lazy stack, words in the draft's row, is aimed at by the heights
+                // guessed for the rows before it, and the scroll to it stops short.
+                if !isRedrawn, end != lastRow { keep(proxy) }
                 #endif
                 scroll(proxy, animated: false)
             }
@@ -580,8 +583,8 @@ enum ReaderPlace: Equatable {
             guard edges.count == self.edges else { return share * height }
             let all = [0] + edges + [height]
             guard count >= 0 else { return count }
+            guard count < CGFloat(all.count - 1) else { return height + count - CGFloat(all.count - 1) }
             let i = Int(count)
-            guard i < all.count - 1 else { return height + count - CGFloat(all.count - 1) }
             return all[i] + (count - CGFloat(i)) * (all[i + 1] - all[i])
         }
     }
@@ -937,15 +940,19 @@ private struct MarksRow: ViewModifier {
 
 /// Notes where a block is in its row.
 private struct MarksBlock: ViewModifier {
-    final class Mark {}
+    final class Mark { var range: ClosedRange<CGFloat>? }
     @Environment(\.rowMark) private var row
     @State private var mark = Mark()
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MarksRow.space)) } action: { row?.blocks[ObjectIdentifier(mark)] = $0.minY...$0.maxY }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MarksRow.space)) } action: { mark.range = $0.minY...$0.maxY; note() }
+            // A row scrolled back to is the one that went, and where its blocks are in it has not changed.
+            .onAppear { note() }
             .onDisappear { row?.blocks[ObjectIdentifier(mark)] = nil }
     }
+
+    private func note() { if let range = mark.range { row?.blocks[ObjectIdentifier(mark)] = range } }
 }
 #endif
 

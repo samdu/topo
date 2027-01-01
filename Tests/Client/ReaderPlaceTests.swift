@@ -331,8 +331,8 @@ final class ReaderPlaceTests: XCTestCase {
                 try await pause(wait)
                 let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
                 let below = scroll.contentSize.height + inset.bottom - scroll.bounds.maxY
-                print("[open] \(name) \(wait): below \(below), place \(pane.made.place), redraws \(pane.made.redraws)")
                 XCTAssertLessThan(abs(below), ReaderPlace.near, "\(name), \(wait): the end is not on the screen")
+                // Words are after the last turn.
                 if words != nil { continue }
                 let last = try XCTUnwrap(pane.made.frames[AnyHashable(self.turns[199].ref)], "\(name), \(wait): the last turn is not made")
                 XCTAssertEqual(last.maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near, "\(name), \(wait)")
@@ -359,7 +359,7 @@ final class ReaderPlaceTests: XCTestCase {
                 pane.landed = self.turns
             }
         }
-        for _ in 0..<5 { try await check("opened over words", turns: turns, words: "and the bins") { _ in } }
+        try await check("opened over words", turns: turns, words: "and the bins") { XCTAssertEqual($0.made.redraws, 0) }
         try await check("drawn again", turns: turns) { pane in
             pane.size.width = 420
             try await self.pause(500)
@@ -469,7 +469,7 @@ final class ReaderPlaceTests: XCTestCase {
         func sixth(_ made: TranscriptView.MadeRows, _ id: AnyHashable) throws -> ClosedRange<CGFloat> {
             let blocks = try XCTUnwrap(made.drawn[id]).blocks.values.sorted { $0.lowerBound < $1.lowerBound }
             XCTAssertEqual(blocks.count, 13)
-            return blocks[6]
+            return try XCTUnwrap(blocks.dropFirst(6).first)
         }
         func middle(_ made: TranscriptView.MadeRows, _ id: AnyHashable) throws -> CGFloat {
             let block = try sixth(made, id)
