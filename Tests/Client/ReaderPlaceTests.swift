@@ -490,6 +490,47 @@ final class ReaderPlaceTests: XCTestCase {
         XCTAssertEqual(made.redraws, 0)
     }
 
+    /// Words the microphone writes at the end keep a reader there with them, and leave one further up,
+    /// or scrolling up, where they are until the words are sent.
+    func testWordsBeingSaidMoveNobodyFurtherUpUntilTheyAreSent() async throws {
+        func said(_ count: Int, sending: Bool = false) -> Draft {
+            Draft(text: .constant(Array(repeating: "and the bins go out on Tuesday", count: count).joined(separator: " ")), typing: .constant(false), sending: sending)
+        }
+        for up in places {
+            let pane = Pane()
+            pane.draft = said(1)
+            try await check(up: up, "words being said", on: pane) { pane in
+                for count in 2...20 { pane.draft = said(count); try await self.pause(80) }
+            }
+        }
+        let sent = Pane()
+        sent.draft = said(20)
+        try await check(up: 3000, "said and sent", on: sent, endsAtTheEnd: true) { pane in
+            pane.draft = said(20, sending: true)
+        }
+        // A finger not yet far from the end, with a word at each of its steps.
+        let pane = Pane()
+        pane.draft = said(1)
+        try await check(up: 0, "a scroll up through them", on: pane, endsAtTheEnd: true) { pane in
+            let scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+            let from = scroll.contentOffset.y
+            for step in 1...20 {
+                scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 10), animated: false)
+                pane.draft = said(1 + step)
+                try await self.pause(60)
+            }
+            XCTAssertEqual(scroll.contentOffset.y, from - 200, accuracy: 10, "pulled back under the finger")
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            for count in 22...30 { pane.draft = said(count); try await self.pause(80) }
+            XCTAssertEqual(scroll.contentOffset.y, from - 200, accuracy: 10, "pulled back after it")
+            // Back at the end, they are followed again.
+            pane.jumps += 1
+            try await self.pause(1000)
+            for count in 31...45 { pane.draft = said(count); try await self.pause(80) }
+        }
+    }
+
     /// A reply growing at the end moves nobody who is reading further up.
     func testAReplyBeingWrittenMovesNobodyFurtherUp() async throws {
         for up in places.dropFirst() {

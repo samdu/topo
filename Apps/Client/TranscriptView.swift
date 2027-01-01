@@ -203,9 +203,9 @@ struct TranscriptView: View {
             .onChange(of: draft?.drawer) { _, _ in if followsDraft { scroll(proxy, animated: true) } }
             // Only while the row draws them: words typed in the pane's field move nothing here,
             // so someone scrolled back to read an older turn while writing is left reading it.
-            .onChange(of: draft?.followed) { was, now in
-                if was != nil && now != nil || followsDraft { scroll(proxy, animated: true) }
-            }
+            .onChange(of: draft?.followed) { _, _ in if followsDraft { scroll(proxy, animated: true) } }
+            // Words said are in the row already, and sending them changes nothing else of it.
+            .onChange(of: draft?.state == .inFlight) { _, sent in if sent { scroll(proxy, animated: true) } }
             .onChange(of: queued.before.last?.id) { _, _ in scroll(proxy, animated: true) }
             .onChange(of: queued.after.last?.id) { _, _ in scroll(proxy, animated: true) }
             // A reply the guest wrote ahead of iCloud arrives under words already drawn.
@@ -474,12 +474,13 @@ struct TranscriptView: View {
         #endif
     }
 
-    /// Whether the row coming or going takes the transcript to its end: for a turn on its way, and
-    /// for a reader who is there. The keyboard moves unsent words between the row and the glass, and
-    /// a reader further up is left there by it.
+    /// Whether the row coming, going or growing takes the transcript to its end: for a turn on its way,
+    /// and for a reader who is there and not scrolling. The keyboard moves unsent words between the row
+    /// and the glass, and the microphone writes them there as they are said: a reader further up, or on
+    /// the way, is left to read.
     private var followsDraft: Bool {
         #if os(iOS)
-        draft?.state == .inFlight || made.place == .end
+        draft?.state == .inFlight || made.place == .end && ![.interacting, .decelerating].contains(made.phase)
         #else
         true
         #endif
