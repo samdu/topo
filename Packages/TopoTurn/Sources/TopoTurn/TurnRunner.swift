@@ -531,6 +531,13 @@ public actor TurnRunner {
     /// so a login that ends at any moment after the check leaves them nothing to claim.
     public var leaseMark: Int { get async { await lease.abandons } }
 
+    /// Whether this device holds the lease fresh, by what it knows; asks nothing.
+    public var holdsLease: Bool { get async { await lease.isPrimary() } }
+
+    /// Takes back this device's own lease that lapsed with nobody having claimed since
+    /// (`PrimaryLease.resume(since:)`).
+    public func resumeLease(since mark: Int) async throws -> Bool { try await lease.resume(since: mark) }
+
     /// How long the Macs have for a turn sent from this device.
     public var placeAfterMacs: TimeInterval { order.wait(for: writer.device, sentBy: writer.device) }
 

@@ -290,6 +290,12 @@ final class Harness {
     /// that is where anything a turn leaves in the memory goes out from. Nil on a screen that is
     /// not answering.
     var onPass: (@MainActor () async -> Void)?
+    /// Whether the app is in front, as the scene says (`TopoApp`).
+    var inFront = true { didSet { if !inFront { keepsLease = false } } }
+    /// This device held the lease since the app last came to the front, so one that lapses is
+    /// taken back (`keepLease`). One that lapsed while the app was away is not: nobody runs the
+    /// mind then, and the next turn starts it in `ClaimOrder`'s order.
+    private var keepsLease = false
     /// Set by `wake()`: the loop skips or ends its pause and runs the next pass now.
     private var woken = false
     /// The loop's pause in progress, which `wake()` cancels.
@@ -711,6 +717,7 @@ final class Harness {
         carrying.forEach { $0.cancel() }
         carrying = []
         attempting = nil
+        keepsLease = false
         passes.forEach { $0.cancel() }
         passes = []
         sleeping?.cancel()
@@ -1175,6 +1182,23 @@ final class Harness {
         return mark
     }
 
+    /// Keeps the mind on this device while the app stays in front: a lease of its own that lapsed,
+    /// its renewals late or failed, is taken back while no other device has claimed since. It asks
+    /// iCloud nothing while the lease is held.
+    private func keepLease(under epoch: LoginLife.Epoch) async {
+        guard inFront, runsMind(), let runner, let mark = try? await mark(of: runner, under: epoch) else { return }
+        let holds = await runner.holdsLease
+        guard inFront else { return }
+        if holds { keepsLease = true }
+        guard !holds, keepsLease else { return }
+        do {
+            if try await runner.resumeLease(since: mark) { Perf.mark("lease.resume") } else { keepsLease = false }
+        } catch {
+            // iCloud is away: the next pass asks again.
+            Perf.mark("lease.resume.failed")
+        }
+    }
+
     /// Gives the guest every entry on the line it does not have yet, oldest first, ahead of the
     /// lease and the save: the device the person is typing on is the one that answers, so what
     /// was said is answered while iCloud is slow or away, a second message behind the first. Each
@@ -1332,6 +1356,7 @@ final class Harness {
             #if DEBUG
             await DebugRun.delayReply()
             #endif
+            await keepLease(under: epoch)
             // A device that last found another answering most likely writes this turn as a limb's
             // for it: the person's choice of model is said beside the lease and the read rather
             // than after them (`sayChoice`).
@@ -2124,6 +2149,7 @@ final class Harness {
             // The guest is warmed as the chat runs, so it is up by the time the words are; this
             // waits for nothing.
             if let guest, runsMind() { Task { await guest.warm() } }
+            await keepLease(under: epoch)
             let hasWork = await passHasWork(by: justRead)
             // Asked again after that wait: a pass begun now would be the next login's.
             guard self.login == login, goesOn(epoch) else { return }
