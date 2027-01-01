@@ -317,8 +317,9 @@ final class ReaderPlaceTests: XCTestCase {
     /// arriving over an empty chat still being laid out, and a chat drawn again that had come to nothing.
     func testANewScrollViewOpensAtItsEndWhileALayoutSettles() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        func check(_ name: String, turns: [Turn], _ change: (Pane) async throws -> Void) async throws {
+        func check(_ name: String, turns: [Turn], words: String? = nil, _ change: (Pane) async throws -> Void) async throws {
             let pane = Pane()
+            if let words { pane.draft = Draft(text: .constant(words), typing: .constant(false)) }
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
             window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
@@ -330,7 +331,9 @@ final class ReaderPlaceTests: XCTestCase {
                 try await pause(wait)
                 let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
                 let below = scroll.contentSize.height + inset.bottom - scroll.bounds.maxY
+                print("[open] \(name) \(wait): below \(below), place \(pane.made.place), redraws \(pane.made.redraws)")
                 XCTAssertLessThan(abs(below), ReaderPlace.near, "\(name), \(wait): the end is not on the screen")
+                if words != nil { continue }
                 let last = try XCTUnwrap(pane.made.frames[AnyHashable(self.turns[199].ref)], "\(name), \(wait): the last turn is not made")
                 XCTAssertEqual(last.maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near, "\(name), \(wait)")
             }
@@ -348,6 +351,15 @@ final class ReaderPlaceTests: XCTestCase {
                 pane.landed = self.turns
             }
         }
+        // Over words already in the row at the end, left there or being said.
+        for wait in [50, 600] {
+            try await check("the log \(wait) ms after the keyboard, over words", turns: [], words: "and the bins") { pane in
+                pane.inset = 400
+                try await self.pause(wait)
+                pane.landed = self.turns
+            }
+        }
+        for _ in 0..<5 { try await check("opened over words", turns: turns, words: "and the bins") { _ in } }
         try await check("drawn again", turns: turns) { pane in
             pane.size.width = 420
             try await self.pause(500)
@@ -422,10 +434,17 @@ final class ReaderPlaceTests: XCTestCase {
         window.isHidden = false
         self.window = window
         try await pause(600)
-        let made = pane.made, id = AnyHashable(turn.ref), scroll = try scrollView(in: window)
+        let id = AnyHashable(turn.ref)
+        try await scroll(-200, to: id, on: pane, at)
+        return id
+    }
+
+    /// Scrolls as a finger does, by `step` until the row is made, and then to what is `y` down it.
+    private func scroll(_ step: CGFloat, to id: AnyHashable, on pane: Pane, _ at: (TranscriptView.MadeRows, AnyHashable) throws -> CGFloat) async throws {
+        let made = pane.made, scroll = try scrollView(in: XCTUnwrap(window))
         scroll.delegate?.scrollViewWillBeginDragging?(scroll)
         for _ in 0..<60 where made.frames[id] == nil {
-            scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 200), animated: false)
+            scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y + step), animated: false)
             try await pause(30)
         }
         for _ in 0..<60 {
@@ -436,7 +455,6 @@ final class ReaderPlaceTests: XCTestCase {
         }
         scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
         try await pause(300)
-        return id
     }
 
     /// The paragraph being read is still on the line when the code over it keeps its height and the
@@ -453,12 +471,26 @@ final class ReaderPlaceTests: XCTestCase {
             XCTAssertEqual(blocks.count, 13)
             return blocks[6]
         }
-        let id = try await read(([code] + paragraphs).joined(separator: "\n\n"), on: pane) { made, id in
+        func middle(_ made: TranscriptView.MadeRows, _ id: AnyHashable) throws -> CGFloat {
             let block = try sixth(made, id)
             return (block.lowerBound + block.upperBound) / 2
         }
+        let id = try await read(([code] + paragraphs).joined(separator: "\n\n"), on: pane, middle)
         let made = pane.made, tall = try sixth(made, id)
-        for width in [380.0, 800, 500, 380, 800] {
+        for (i, width) in [380.0, 800, 500, 380, 800, 380, 800, 380].enumerated() {
+            if i == 5 || i == 7 {
+                // Out of sight, past where the stack keeps the row, and back: down the chat, and up it.
+                let away: CGFloat = i == 5 ? -200 : 200, scroll = try scrollView(in: XCTUnwrap(window))
+                scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+                for _ in 0..<40 where made.drawn[id] != nil {
+                    scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y + away), animated: false)
+                    try await pause(30)
+                }
+                scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+                XCTAssertNil(made.drawn[id], "the row is still made")
+                try await pause(300)
+                try await self.scroll(-away, to: id, on: pane, middle)
+            }
             pane.size.width = width
             try await pause(1300)
             let block = try sixth(made, id), frame = try XCTUnwrap(made.frames[id], "\(width)")
