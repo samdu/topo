@@ -641,7 +641,7 @@ final class ThingsTests: XCTestCase {
     func testTheToolShowsAThingAndSaysWhatIsWrongWithOne() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""]), try thing(["thing.json": "{"], slug: "broken")]
-        let tool = ThingTool(things: { all }, desk: desk)
+        let tool = ThingTool(things: { all }, desk: desk, agents: { _ in [] }, putBack: { _ in nil })
         let shown = await tool.run(["show", "a"])
         XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
         XCTAssertEqual(desk.open, "a")
@@ -652,8 +652,26 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(desk.open, "a", "a refusal opens nothing")
         let list = await tool.run(["list"])
         XCTAssertTrue(list.text.contains("broken\tbroken\tcannot be shown"), list.text)
+        XCTAssertTrue(shown.text.contains("no AGENTS.md"), shown.text)
+        XCTAssertTrue(list.text.contains("it has no AGENTS.md"), list.text)
         let misused = await tool.run([])
         XCTAssertEqual(misused.status, ToolReply.usage)
+    }
+
+    /// The brief is for whoever works on the Thing: with one the tool asks for none, and writing it
+    /// loads no page again.
+    func testABriefIsReadByTheToolAndLoadsNothingAgain() async throws {
+        let bare = try thing(["index.html": ""])
+        let briefed = try thing(["index.html": "", "AGENTS.md": "What to pack."])
+        XCTAssertEqual(bare.source, briefed.source)
+        XCTAssertFalse(try thing(["index.html": "", "AGENTS.md": " \n"]).isBriefed)
+        let tool = ThingTool(things: { [briefed] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()),
+                             agents: { _ in [] }, putBack: { _ in nil })
+        let list = await tool.run(["list"])
+        XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
+        let shown = await tool.run(["show", "a"])
+        XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
+        XCTAssertFalse(shown.text.contains("AGENTS.md"), shown.text)
     }
 
     /// The hub may not open one on the phone: `thing` is no tool of a remote call's.

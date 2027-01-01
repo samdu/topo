@@ -88,6 +88,9 @@ struct TopoApp: App {
         // them asks for nothing: each permission is asked for by the first call that needs it.
         let connections = Connections()
         _connections = State(initialValue: connections)
+        memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
+            await GuestResident.shared.secrets(connections: store)
+        })
         let broker = PermissionBroker()
         let eventKit = EventKitStore()
         let location = LocationPermission()
@@ -108,7 +111,7 @@ struct TopoApp: App {
             notify,
             ContactsTool(directory: ContactStoreDirectory(), authorizer: ContactsAuthorizer(), broker: broker),
             GitHubTool(store: connections.store, leftBehind: connections.leftBehind),
-            SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound), leftBehind: connections.leftBehind,
+            SecretTool(store: connections.store, onePassword: RememberingOnePassword(inner: GuestOnePassword(installBound: GuestOnePassword.toolBound)), leftBehind: connections.leftBehind,
                        requests: connections.secrets),
             LocationTool(locator: CoreLocationLocator(permission: location), authorizer: LocationAuthorizer(permission: location),
                          broker: broker, places: { memory.places }),
@@ -117,7 +120,8 @@ struct TopoApp: App {
             PhotosTool(library: PhotoKitLibrary(), authorizer: PhotosAuthorizer(), broker: broker),
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
-            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared),
+            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared,
+                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),

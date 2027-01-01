@@ -481,6 +481,41 @@ final class StartOnce<Value: Sendable> {
     }
 }
 
+extension GuestResident {
+    /// Every key and token the app holds or hands the guest: the tool service's, the connections', the
+    /// Things' and the controls', and each value the guest was answered. Nil when one cannot be read.
+    func secrets(connections: any ConnectionStore) async -> [String]? {
+        do {
+            // Security's calls block, so they are not made on the main actor.
+            var held = try await Task.detached {
+                try ConnectionService.allCases.compactMap { try connections.load($0)?.token } + ThingKeys.held()
+                    + ControlSecrets().held() + AnsweredSecrets.shared.held()
+            }.value
+            if let tools { held.append(await tools.token) }
+            return held + Self.developerEnvironment.values
+        } catch {
+            TopoLog(.cloud).notice("agents: the keys to leave out cannot be read: \(error)")
+            return nil
+        }
+    }
+
+    /// Puts a Thing's agent where the conversation the guest is in finds it, answering why it
+    /// could not.
+    func putBack(_ agent: ThingAgent, from memory: Memory) async -> String? {
+        guard let session = Self.sessionFile.load() else { return "there is no conversation to put it in yet" }
+        guard let transcript = await memory.transcript(of: agent) else { return "its transcript cannot be read now" }
+        let agents = ThingAgents(home: Self.homeDirectory, secrets: { nil })
+        do {
+            try await Task.detached { try agents.putBack(agent, transcript: transcript, in: session) }.value
+            return nil
+        } catch ThingAgents.Trouble.noSession {
+            return "the conversation's own transcript was not found"
+        } catch {
+            return "its transcript could not be written"
+        }
+    }
+}
+
 /// The resident Claude Code as the bridge's conversation: the guest brought up through
 /// `GuestResident` once the userland is on the phone, and the one `GuestSession` from then on.
 /// Until the rootfs and Claude Code are both fetched nothing is started and a turn is refused with
@@ -645,18 +680,32 @@ extension GuestResident {
     }
 
     /// `text` with every credential a line of the guest's could hold hidden: an `sk-ant-` key, a `Bearer`
-    /// value, the guest's token variable and the tool service's, a GitHub token and a 1Password
-    /// service-account token. Every line the resident logs goes
+    /// value, the guest's token variable and the tool service's, a GitHub token, a 1Password
+    /// service-account token, the usual forms of another service's key, and a private key. Every line the resident logs goes
     /// through this, since `topo log` answers what the app logged.
     nonisolated static func redacted(_ text: String) -> String {
         var shown = text
+        // Where a word starts, after an escape written out (`\n`, `%3D`) among other places.
+        let starts = #"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"#
         for (pattern, replacement) in [
             (#"sk-ant-[A-Za-z0-9_\-]+"#, "sk-ant-[redacted]"),
             (#"(?i)bearer\s+\S+"#, "Bearer [redacted]"),
             (#"(CLAUDE_CODE_OAUTH_TOKEN=)\S+"#, "$1[redacted]"),
             (#"(\#(ToolService.tokenVariable)=)\S+"#, "$1[redacted]"),
-            (#"\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
-            (#"\bops_[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
+            // As long as these are, they are hidden wherever they start; shorter, only where a word
+            // does, or a name in someone's code (`highs_today`) would be cut.
+            (#"(gh[pousr]_)[A-Za-z0-9]{20,}"#, "$1[redacted]"),
+            (#"(github_pat_)[A-Za-z0-9_]{20,}"#, "$1[redacted]"),
+            (starts + #"(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
+            (#"ops_eyJ[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
+            (#"AKIA[0-9A-Z]{16}"#, "AKIA[redacted]"),
+            (#"xox[abprs]-[A-Za-z0-9\-]+"#, "xox-[redacted]"),
+            // All in lower case it is a name (`ops_total`): a token is base64.
+            (starts + #"ops_(?![a-z_]+(?![A-Za-z0-9]))[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
+            (starts + #"sk-[A-Za-z0-9_\-]{20,}"#, "sk-[redacted]"),
+            (#"(?i)(x-api-key[\\'"]*\s*[:=]\s*[\\'"]*)[^\s\\'"]+"#, "$1[redacted]"),
+            // One cut short has no end line.
+            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"#, "[redacted private key]"),
         ] {
             shown = shown.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
         }

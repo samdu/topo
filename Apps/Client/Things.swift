@@ -10,6 +10,8 @@ struct Thing: Identifiable, Equatable, Sendable {
     static let page = "index.html"
     static let about = "thing.json"
     static let data = "data.json"
+    /// What it is for and what was decided about it, which whoever works on it reads first.
+    static let brief = "AGENTS.md"
     /// The most a page may keep in its `data.json`: a file of the memory is one field of one record.
     static let dataBytes = 256 * 1024
 
@@ -28,8 +30,12 @@ struct Thing: Identifiable, Equatable, Sendable {
 
     var id: String { slug }
 
-    /// What it is drawn from, without what it has saved: a page is loaded again when this changes.
-    var source: [String: String] { files.filter { $0.key != Self.data } }
+    /// What it is drawn from, without what it has saved and its brief: a page is loaded again when
+    /// this changes.
+    var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief } }
+
+    /// Its brief says something. One without is shown all the same.
+    var isBriefed: Bool { files[Self.brief]?.contains { !$0.isWhitespace } ?? false }
 
     /// A slug is the page's host, so it is lowercase letters, digits and inner hyphens.
     static func isSlug(_ name: String) -> Bool {
