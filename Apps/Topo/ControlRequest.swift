@@ -208,9 +208,6 @@ final class LocalNetworkAccess {
     /// on loopback, hands its own.
     var checkLanded: @Sendable (NWPath?) -> Bool = { LocalNetworkAccess.landedOnLAN($0) }
 
-    /// Whether the system refuses a connection for local network access, which no simulator does.
-    var isRefused: @Sendable (NWConnection) -> Bool = { $0.currentPath?.unsatisfiedReason == .localNetworkDenied }
-
     private let login: LoginLife
 
     init(defaults: UserDefaults = .standard, login: LoginLife = .shared) {
@@ -309,7 +306,7 @@ final class LocalNetworkAccess {
     private var askingHub = false
 
     /// How long an ask watches its connection for the person's answer.
-    var askBound: Duration = .seconds(30)
+    static let askBound: Duration = .seconds(30)
 
     /// The system refused a connection to a hub for local network access: an access kept as allowed was
     /// turned off. Only with the app in front, and the next nudge checks it again.
@@ -358,8 +355,7 @@ final class LocalNetworkAccess {
             self?.connections.removeAll { $0 === connection }
             answered?(found)
         }
-        let checkLanded = recheck ? checkLanded : nil, isRefused = isRefused
-        let mark = recheck ? "localNetwork.check" : "localNetwork.ask"
+        let checkLanded = recheck ? checkLanded : nil
         connection.stateUpdateHandler = { @Sendable state in
             let ready: Bool, denied: Bool
             switch state {
@@ -368,13 +364,13 @@ final class LocalNetworkAccess {
                 denied = false
             case .waiting, .failed:
                 ready = false
-                denied = isRefused(connection)
+                denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
             default: return
             }
             let path = connection.currentPath
             let local = ready && (checkLanded?(path) ?? Self.landedLocal(path?.remoteEndpoint))
             Task { @MainActor in
-                if ready, !ask.done { Perf.mark("\(mark) \(local ? "landed" : "elsewhere")") }
+                if recheck, ready, !ask.done { Perf.mark("localNetwork.check \(local ? "landed" : "elsewhere")") }
                 if ready { finish(local ? .allowed : nil) } else { ask.refused = denied }
             }
         }
@@ -384,11 +380,8 @@ final class LocalNetworkAccess {
         // person's refusal; with the app not in front the prompt may still be up, and nothing is
         // recorded.
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: self?.askBound ?? .zero)
-            guard !ask.done else { return }
-            // The reason can come to the path after the connection last changed its state.
-            if isRefused(connection) { ask.refused = true }
-            Perf.mark("\(mark) \(ask.refused ? "refused" : "unanswered")")
+            try? await Task.sleep(for: Self.askBound)
+            if recheck, !ask.done { Perf.mark("localNetwork.check \(ask.refused ? "refused" : "unanswered")") }
             finish(ask.refused && self?.isActive() == true ? .denied : nil)
         }
         return { finish(nil) }

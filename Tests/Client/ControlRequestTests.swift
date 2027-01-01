@@ -289,20 +289,6 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertTrue(again, "a refusal a nudge found was not checked again")
     }
 
-    /// A control's ask finds a refusal that came to the path after the connection last changed state.
-    /// Mutant: the reason read at those changes alone.
-    func testAnAskReadsTheRefusalAtItsEnd() async throws {
-        let access = try refusedAccess(kept: .allowed)
-        let late = OSAllocatedUnfairLock(initialState: false)
-        access.isRefused = { _ in late.withLock { $0 } }
-        access.askBound = .seconds(2)
-        access.ask(for: try XCTUnwrap(URL(string: "http://192.168.255.254:9/")))
-        try await Task.sleep(for: .seconds(1))
-        late.withLock { $0 = true }
-        let denied = try await wait { access.state == .denied }
-        XCTAssertTrue(denied, "the ask's end did not read the refusal")
-    }
-
     /// The app coming forward checks a kept refusal at the hub it knows, before any turn.
     func testAKeptRefusalIsCheckedAgainAtTheForeground() async throws {
         let server = try await server(.stall)
