@@ -60,8 +60,8 @@ final class ShareInbox {
         self.placing = placing
     }
 
-    /// The login's phase or this phone's role moving: signed in, shares are taken, images and
-    /// files where the guest lives; a login ending takes away what was shared and not yet sent.
+    /// The login's phase moving: signed in, shares are taken, images and
+    /// files with them; a login ending takes away what was shared and not yet sent.
     /// Only a login ending does: a launch that finds no token takes nothing away. A login beginning
     /// clears the folder before it opens it, so a share a sheet was still writing as the last
     /// login ended is not there for this one; a launch already signed in is no beginning (`SignIn` reads the keychain as it is made, so that

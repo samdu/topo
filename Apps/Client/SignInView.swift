@@ -2,7 +2,8 @@
 import SwiftUI
 import TopoAuth
 
-/// The first screen on a primary: once the guest is up, one button. The sign-in is Claude Code's
+/// The sign-in, the first screen where no other device could answer and a sheet over the chat
+/// elsewhere (`RootView`): once the guest is up, one button. The sign-in is Claude Code's
 /// own, in the guest (`SignIn`, `GuestLogin`): this screen opens the page it hands out in a sheet
 /// and, where that page cannot come back, the paste page, whose code goes in the field. The
 /// "advanced" link is where an API key, another provider or a custom endpoint will go.

@@ -45,9 +45,8 @@ final class DefaultSurface {
 
     /// The login's phase moving. A refresh that finds the login gone (`SignIn.refresh`) has no
     /// steps of its own, so it ends here: the login's epoch moves and its teardowns run
-    /// (`LoginLife.end`), and the surfaces go. The settings sheet, a takeover and a viewer's
-    /// arrival have already run both by the time their last step moves the phase
-    /// (`LoginLife.standing` is false), so they are not run a second time. Only a login ending: a
+    /// (`LoginLife.end`), and the surfaces go. The settings sheet has already run
+    /// both by the time its last step moves the phase (`LoginLife.standing` is false), so they are not run a second time. Only a login ending: a
     /// launch that finds no token (the keychain unreadable before the first unlock included)
     /// takes nothing away. Signed in, the default is written for the newest reply; the login's
     /// beginning is `SignIn.beginning`'s, which runs before the cache says signed in.

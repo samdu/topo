@@ -30,32 +30,6 @@ final class LoginLifeTests: XCTestCase {
         XCTAssertFalse(during.isCurrent, "work begun during the sign-out would land after its teardowns and keep what it made")
     }
 
-    /// A takeover ends the login and its role change brings up the viewer's screen, whose arrival
-    /// follows: the teardowns run once between them. An arrival nothing ended the login before, a
-    /// launch that finds itself a viewer, runs them itself, once.
-    func testATakeoverAndTheArrivalAfterItRunTheTeardownsOnce() async {
-        func arrival(_ login: LoginLife) -> ViewerArrival {
-            ViewerArrival(moveEpoch: { login.moveEpoch() }, forgetShares: {}, holdsLogin: { false }, demoteHarness: {},
-                          forgetMemory: {}, loginStands: { login.standing }, runTeardowns: { login.runTeardowns() },
-                          forgetSurfaces: {}, forgetConnections: {}, forgetLogin: {})
-        }
-        let taken = LoginLife()
-        var ran = 0
-        taken.onEnd { ran += 1 }
-        await Takeover(moveEpoch: { taken.moveEpoch() }, forgetShares: {}, demoteHarness: {}, acceptDemotion: {}, stopSpeaking: {},
-                       forgetMemory: {}, runTeardowns: { taken.runTeardowns() }, forgetSurfaces: {}, forgetConnections: {},
-                       forgetLogin: {}).act()
-        XCTAssertEqual(ran, 1)
-        await arrival(taken).act()
-        XCTAssertEqual(ran, 1, "the arrival ran the teardowns the takeover had run")
-
-        let launched = LoginLife()
-        var atLaunch = 0
-        launched.onEnd { atLaunch += 1 }
-        await arrival(launched).act()
-        XCTAssertEqual(atLaunch, 1, "a launch that found itself a viewer ended nothing")
-    }
-
     /// A sign-out runs the teardowns at its own step and then moves the phase off signed in at
     /// its last: the phase's follower does not run them, or clear the surfaces, a second time.
     /// Signed in again, a login lost to a refresh runs them once more.

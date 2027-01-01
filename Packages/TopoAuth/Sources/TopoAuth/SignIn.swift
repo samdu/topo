@@ -276,6 +276,12 @@ public final class SignIn {
         phase = .idle
     }
 
+    /// A sign-out has begun: the login still stands for what ends before it, and one the app does
+    /// not live to finish is finished at the next launch.
+    public func beginSignOut() {
+        cache.defaults.set(true, forKey: Self.signOutOwedKey)
+    }
+
     /// Lets go of the login: nothing counts as signed in from this call, and Claude Code's own
     /// logout runs after. `unfinished` is what the rest of the sign-out could not do (a
     /// connection's token the keychain would not remove), which the sign-in screen then says.

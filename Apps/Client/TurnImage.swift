@@ -37,7 +37,7 @@ struct TurnImage: Equatable {
 /// The bytes of a turn's image on this device, if it has them: the app hands a reader in through
 /// the environment on the chat of the phone Topo lives on (`ShareInbox.imageData`, which opens it
 /// beneath the guest's home with no link followed), and a device or a screen without one — a
-/// viewer, the watch, the television, the sign-in — draws the line as written. Called off the
+/// device not signed in to Claude, the watch, the television, the sign-in — draws the line as written. Called off the
 /// main actor.
 struct TurnImageFiles: Sendable {
     let data: @Sendable (TurnImage) -> Data?
@@ -95,7 +95,7 @@ enum TurnImages {
         cache.removeAllObjects()
     }
 
-    /// The pictures go with the login: a sign-out, a takeover, a viewer's arrival, a login lost.
+    /// The pictures go with the login: a sign-out, a login lost.
     static func endWith(_ login: LoginLife) {
         login.onEnd { clear() }
     }

@@ -117,11 +117,6 @@ public final class SurfaceWrites {
     /// The device id saves are made as: provenance.
     public let runner: String
     private let ensureZone: @Sendable () async throws -> Void
-    /// Asked after each read and before the write made over it: whether this device may write the
-    /// person's slots now. The phone's is its role record, read then, which a takeover writes as
-    /// viewer before the new primary writes anything, so a demoted phone that has not yet noticed
-    /// sends nothing over what the new primary wrote. A throw is a no for now: the slot stays owed.
-    private let mayWrite: @MainActor () async throws -> Bool
     private let compose: Compose
     /// Keeps what is owed where a relaunch finds it. A throw leaves what was kept as it was: an
     /// `expect` refused so, and anything else kept again at the next change or pass (`unkept`).
@@ -161,7 +156,6 @@ public final class SurfaceWrites {
 
     public init(records: @escaping @MainActor () -> SurfaceRecords?, runner: String,
                 ensureZone: @escaping @Sendable () async throws -> Void,
-                mayWrite: @escaping @MainActor () async throws -> Bool = { true },
                 compose: @escaping Compose,
                 owed: [String: SurfaceOwed], keep: @escaping @MainActor ([String: SurfaceOwed]) throws -> Void,
                 now: @escaping @MainActor () -> Date = { Date() }, retry: Duration? = nil,
@@ -169,7 +163,6 @@ public final class SurfaceWrites {
         self.records = records
         self.runner = runner
         self.ensureZone = ensureZone
-        self.mayWrite = mayWrite
         self.compose = compose
         self.owed = owed
         self.keep = keep
@@ -319,13 +312,6 @@ public final class SurfaceWrites {
     private func write(_ slot: String, _ records: SurfaceRecords, login: Int) async throws {
         for _ in 0..<3 {
             let read = try await records.read(slot: slot)
-            // Asked after the read: a takeover that wrote the slot before it was read had already
-            // said so here.
-            guard try await mayWrite() else {
-                guard logins == login else { return }
-                say("surfaces: \(slot) not written: this device may not write the slots now (its role says viewer); still owed")
-                return
-            }
             // Made from the read and sent with nothing awaited between: the login is checked, and
             // the device's copy read, as the last steps before the write leaves.
             guard logins == login, let what = owed[slot], expected[slot] == nil else { return }

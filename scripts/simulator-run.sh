@@ -990,8 +990,7 @@ if [ "$fresh" = yes ]; then
 fi
 xcrun simctl install "$udid" "$app"
 # A launch to drive by hand or for guest turns has no iCloud check to find a lapse at, and the
-# role it decides from CloudKit's records can sign the launch out (a viewer's arrival), which the
-# resident refuses to start under; so one on a device this run booted is renewed first. A guest
+# resident refuses to start signed out of Claude; so one on a device this run booted is renewed first. A guest
 # command alone needs no sign-in; a --send renews at its check.
 if [ -z "$send$userland" ] && [ "$booted_here" = yes ]; then
   renew_after_boot "this run booted it, which ends its sign-in"

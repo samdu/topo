@@ -90,8 +90,7 @@ final class WorkOpened {
 ///
 /// A step in full — a command, what it printed — can hold a connection's token, so the work is
 /// this device's alone, kept in memory and never in the log, the disk or a line of the
-/// diagnostics. A relaunch starts with none; the end of a login takes it all (`LoginLife.onEnd`,
-/// which a takeover's and a viewer's arrival also run).
+/// diagnostics. A relaunch starts with none; the end of a login takes it all (`LoginLife.onEnd`).
 @MainActor @Observable
 final class TurnWork {
     /// The steps of each turn, by the nonce of the person's turn they answer.
