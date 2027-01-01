@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Security
 import TopoAuth
+import TopoCore
 import TopoTools
 
 /// A control's request made: its secrets resolved from the keychain immediately before, then one
@@ -178,10 +179,13 @@ struct ControlSecrets: Sendable {
 /// unsatisfied reason `localNetworkDenied` is denied only once the app is in front again at the
 /// ask's bound, since while the prompt is up the app is not active and the same reason is what a
 /// pending prompt shows. A host asked for while the app is away waits for the next foreground.
-/// What the last ask found is kept: a refusal is never asked again by Topo (a later operation
-/// raises no prompt, the system having recorded its answer), and only a control's request that
-/// lands on a local address afterwards, the person having allowed it in Settings, makes it
-/// allowed again.
+/// What the last ask found is kept, and a kept refusal is checked again (`recheck`), since the
+/// person can allow it in Settings and nothing tells the app: at each foreground once a hub is
+/// known, and behind each nudge or step once the hub's key is in hand. The system answers an
+/// operation from the choice it recorded and raises no prompt for it, so the check is silent; it
+/// raises the prompt only when the system holds no choice any more (Reset Location & Privacy), as
+/// any first operation does. A check that lands on the hub over Wi-Fi or Ethernet makes it allowed,
+/// as does a control's ask that lands on a local address.
 @MainActor
 final class LocalNetworkAccess {
     static let shared = LocalNetworkAccess()
@@ -198,9 +202,16 @@ final class LocalNetworkAccess {
     private var connections: [NWConnection] = []
     /// Whether the app is in front, which only the app knows.
     var isActive: () -> Bool = { false }
+    /// Whether a check's ready connection says the access is allowed; a suite, whose listener is
+    /// on loopback, hands its own.
+    var checkLanded: @Sendable (NWPath?) -> Bool = { LocalNetworkAccess.landedOnLAN($0) }
 
-    init(defaults: UserDefaults = .standard) {
+    private let login: LoginLife
+
+    init(defaults: UserDefaults = .standard, login: LoginLife = .shared) {
         self.defaults = defaults
+        self.login = login
+        login.onEnd { [weak self] in self?.endCheck?() }
     }
 
     var state: State { defaults.string(forKey: Self.key).flatMap(State.init(rawValue:)) ?? .notAsked }
@@ -240,6 +251,13 @@ final class LocalNetworkAccess {
         }
     }
 
+    /// Whether a check's connection landed on a local address over Wi-Fi or Ethernet. A VPN home
+    /// reaches the same address with the access refused, being no local network (TN3179).
+    nonisolated static func landedOnLAN(_ path: NWPath?) -> Bool {
+        guard let path, landedLocal(path.remoteEndpoint) else { return false }
+        return (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)) && !path.usesInterfaceType(.other)
+    }
+
     /// Asks for access to `url`'s host if it may be local: now when the app is in front, else at
     /// the next foreground.
     func ask(for url: URL) {
@@ -250,11 +268,29 @@ final class LocalNetworkAccess {
         if isActive() { open(endpoint) } else { waiting.append(endpoint) }
     }
 
-    /// The app has come forward: what waited is asked now.
-    func becameActive() {
+    /// The app has come forward: what waited is asked now, and a kept refusal is checked again at
+    /// `hub`, the endpoint of the hub the last turn here was left to, if there is one.
+    func becameActive(hub: (host: String, port: UInt16)? = nil) {
         let asked = waiting
         waiting = []
         asked.forEach { open($0) }
+        if let hub {
+            endCheck?()
+            recheck(host: hub.host, port: hub.port)
+        }
+    }
+
+    /// Ends the check of a kept refusal under way, if one is: there is one at most.
+    private var endCheck: (@MainActor () -> Void)?
+
+    /// Checks a kept refusal again at `host`:`port`, with nobody waiting: `allowed` is recorded if
+    /// the connection lands, and anything else leaves the refusal as it is. Nothing while a check
+    /// is under way or no login stands. Begun only with the app in front, which the caller knows.
+    private func recheck(host: String, port: UInt16) {
+        guard state == .denied, endCheck == nil, login.epoch.isCurrent, let endpointPort = NWEndpoint.Port(rawValue: port) else { return }
+        endCheck = open(.hostPort(host: NWEndpoint.Host(host), port: endpointPort), recheck: true) { [weak self] _ in
+            self?.endCheck = nil
+        }
     }
 
     /// One ask's connection: whether it was last refused for local network access, and whether
@@ -272,11 +308,16 @@ final class LocalNetworkAccess {
 
     /// Asks for access to a hub's `host`:`port`, the endpoint its lease names, when it has never
     /// been asked and the app is in front, and returns what the ask found once it is known or the
-    /// ask's bound has passed: nil when nothing was asked or nothing was learned. A refusal or an
-    /// access already known is returned at once, with nothing asked.
+    /// ask's bound has passed: nil when nothing was asked or nothing was learned. An access already
+    /// known is returned at once, with nothing asked. So is a kept refusal, which is checked again
+    /// behind the answer (`recheck`) while the app is in front: the caller goes by the hub's public
+    /// endpoint now, and by the LAN from the first nudge after a check that landed.
     func askForHub(host: String, port: UInt16) async -> State? {
         switch state {
-        case .allowed, .denied: return state
+        case .allowed: return .allowed
+        case .denied:
+            if isActive() { recheck(host: host, port: port) }
+            return .denied
         case .notAsked: break
         }
         guard isActive(), !askingHub, let endpointPort = NWEndpoint.Port(rawValue: port) else { return nil }
@@ -287,18 +328,24 @@ final class LocalNetworkAccess {
         }
     }
 
-    private func open(_ endpoint: NWEndpoint, answered: (@MainActor (State?) -> Void)? = nil) {
+    /// Opens one probe. A `recheck` records only that the access is allowed: its refusal is the one
+    /// already kept, and may be older than an answer another probe has recorded since. What it
+    /// returns ends the probe with nothing learned.
+    @discardableResult
+    private func open(_ endpoint: NWEndpoint, recheck: Bool = false,
+                      answered: (@MainActor (State?) -> Void)? = nil) -> @MainActor () -> Void {
         let connection = NWConnection(to: endpoint, using: .tcp)
         connections.append(connection)
         let ask = Ask()
         let finish: @MainActor (State?) -> Void = { [weak self] found in
             guard !ask.done else { return }
             ask.done = true
-            if let found, let self { self.defaults.set(found.rawValue, forKey: Self.key) }
+            if let found, let self, !(recheck && found == .denied) { self.defaults.set(found.rawValue, forKey: Self.key) }
             connection.cancel()
             self?.connections.removeAll { $0 === connection }
             answered?(found)
         }
+        let checkLanded = recheck ? checkLanded : nil
         connection.stateUpdateHandler = { @Sendable state in
             let ready: Bool, denied: Bool
             switch state {
@@ -310,8 +357,10 @@ final class LocalNetworkAccess {
                 denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
             default: return
             }
-            let local = ready && Self.landedLocal(connection.currentPath?.remoteEndpoint)
+            let path = connection.currentPath
+            let local = ready && (checkLanded?(path) ?? Self.landedLocal(path?.remoteEndpoint))
             Task { @MainActor in
+                if recheck, ready, !ask.done { Perf.mark("localNetwork.check \(local ? "landed" : "elsewhere")") }
                 if ready { finish(local ? .allowed : nil) } else { ask.refused = denied }
             }
         }
@@ -322,7 +371,9 @@ final class LocalNetworkAccess {
         // recorded.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.askBound)
+            if recheck, !ask.done { Perf.mark("localNetwork.check \(ask.refused ? "refused" : "unanswered")") }
             finish(ask.refused && self?.isActive() == true ? .denied : nil)
         }
+        return { finish(nil) }
     }
 }
