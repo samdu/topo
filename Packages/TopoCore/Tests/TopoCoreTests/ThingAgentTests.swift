@@ -287,15 +287,23 @@ import TopoCoreTesting
         }
     }
 
-    /// Dated as the agent is from the moment it is there.
-    @Test func bothFilesAreDatedAsTheAgentIs() async throws {
+    /// What a keep leaves, the first and one in place of another: the two files by Claude Code's names, as
+    /// they were given and dated as the agent is, and nothing else.
+    @Test func aKeepLeavesTheTwoFilesAsGivenAndDated() async throws {
         try await inVault { url, mirror, _ in
             try makeThing(in: url)
-            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
-            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
-            for name in ["agent-a1.jsonl", "agent-a1.meta.json"] {
-                let path = url.appendingPathComponent("things/packing/.agents/\(name)").path
-                #expect(try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date == then)
+            let folder = url.appendingPathComponent("things/packing/.agents")
+            for (seconds, transcript) in [(0.0, "{}"), (60, "{}\n{}")] {
+                let said = #"{"description":"things/packing: at \#(Int(seconds))"}"#, date = then.addingTimeInterval(seconds)
+                let agent = try #require(ThingAgent(id: "a1", about: said, changed: date, bytes: transcript.utf8.count))
+                #expect(try await mirror.keep(agent, transcript: Data(transcript.utf8)))
+                #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["agent-a1.jsonl", "agent-a1.meta.json"])
+                for (name, text) in [("agent-a1.jsonl", transcript), ("agent-a1.meta.json", said)] {
+                    let file = folder.appendingPathComponent(name)
+                    #expect(try String(contentsOf: file, encoding: .utf8) == text)
+                    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date == date)
+                }
+                #expect(try await mirror.agents(of: "packing") == [agent])
             }
         }
     }
