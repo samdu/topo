@@ -195,8 +195,13 @@ struct TranscriptView: View {
                 let toEnd = was == .animating && made.askedToEnd != .distantPast
                 made.askedToEnd = .distantPast
                 if toEnd {
-                    // It can stop short, by the heights guessed for rows not made.
-                    if made.seen.below >= ReaderPlace.near { DispatchQueue.main.async { put(proxy) } }
+                    // It can stop short, by the heights guessed for rows not made, and the pass it stops in
+                    // can be the one that measures them.
+                    DispatchQueue.main.async {
+                        guard made.place == .end, !made.isInHand, made.seen.below >= ReaderPlace.near else { return }
+                        keep(proxy)
+                        put(proxy)
+                    }
                 } else if was == .animating {
                     // The system animates its own layouts, a turn of the device with the keyboard up,
                     // and those take nobody anywhere: after the pass, which says whether it was one.
