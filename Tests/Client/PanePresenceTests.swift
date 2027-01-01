@@ -1,4 +1,5 @@
 import CoreFoundation
+import SwiftUI
 import XCTest
 
 @testable import Topo
