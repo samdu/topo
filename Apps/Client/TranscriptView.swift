@@ -196,8 +196,14 @@ struct TranscriptView: View {
                 made.isRedrawn = false
                 if isRedrawn, made.place != .end { return put(proxy) }
                 // What is after the lazy stack, words in the draft's row, is aimed at by the heights
-                // guessed for the rows before it, and the scroll to it stops short.
-                if !isRedrawn, end != lastRow { keep(proxy) }
+                // guessed for the rows before it, and a scroll to it stops short: so the stack's last
+                // row is brought in first, and the end is then beside it.
+                if let lastRow, end != lastRow {
+                    made.place = .end
+                    proxy.scrollTo(lastRow, anchor: .bottom)
+                    DispatchQueue.main.async { scroll(proxy, animated: false) }
+                    return
+                }
                 #endif
                 scroll(proxy, animated: false)
             }
