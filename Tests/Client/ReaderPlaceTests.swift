@@ -652,7 +652,7 @@ final class ReaderPlaceTests: XCTestCase {
         pane.writing = reply(201, "A new")
         try await check(up: 0, "a reply grown", on: pane) { pane in
             let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
-            func grow(_ counts: ClosedRange<Int>) async throws {
+            @MainActor func grow(_ counts: ClosedRange<Int>) async throws {
                 for count in counts { pane.writing = self.reply(201, String(repeating: "A new reply. ", count: count * 10)); try await self.pause(30) }
                 try await self.pause(300)
             }
