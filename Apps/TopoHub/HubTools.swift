@@ -45,7 +45,7 @@ enum HubTools {
 
     You run on the person's Mac. `topo` reaches their other devices:
 
-    - `topo devices` lists them.
+    - `topo devices` lists them, this Mac first, each with the build of Topo it runs: the build number and the commit it was cut from. Read it there when a build number is wanted, and never ask the person for one.
     - `topo --device iphone <tool> [arguments…]` runs one of the phone's own tools on it and prints its answer. `topo --device iphone help` lists the tools the phone lets this Mac run, and `topo --device iphone help <tool>` says how to call one. NAME is `iphone`, `ipad`, or part of a device's name.
     - The row of your steps under each of the person's messages on the phone (what you searched, ran and read before answering) is hidden with `topo --device iphone look set work.shown false` and shown again with `true`, when they ask you to hide or show your steps.
     - `topo calendar` and `topo reminders` read and add to the calendar and the reminders of this Mac's own accounts, with no phone needed; `topo help calendar` and `topo help reminders` say how. The first call of each makes macOS ask the person at this Mac to allow it, and waits for their answer; a refusal says where they can allow it.
@@ -87,20 +87,6 @@ enum HubTools {
         let skills = config.appending(path: "skills/topo", directoryHint: .isDirectory)
         try files.createDirectory(at: skills, withIntermediateDirectories: true)
         try Data(skill.utf8).write(to: skills.appending(path: "SKILL.md"), options: .atomic)
-    }
-}
-
-/// `topo devices`: the devices on the Apple ID, as the directory has them.
-struct DevicesTool: Tool {
-    let devices: @Sendable () async -> [Device]
-    let name = "devices"
-    let summary = "the person's devices"
-    let usage = "topo devices                        each device's kind, name and id, last seen first"
-
-    func run(_ arguments: [String]) async -> ToolReply {
-        let lines = await devices().sorted { $0.seenAt > $1.seenAt }
-            .map { "\($0.kind.rawValue)\t\($0.name)\t\($0.id.rawValue)\tseen \(ISO8601DateFormatter().string(from: $0.seenAt))" }
-        return .ok(lines.isEmpty ? "no devices\n" : lines.joined(separator: "\n") + "\n")
     }
 }
 

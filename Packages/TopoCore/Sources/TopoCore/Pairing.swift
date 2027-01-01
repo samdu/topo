@@ -29,9 +29,14 @@ public struct Device: Hashable, Sendable, Identifiable {
     /// Whether the device is signed in to Claude, so could run the mind; nil from one that does
     /// not say, as a Mac does not.
     public var signedIn: Bool?
+    /// The build of Topo the device last said it runs, its `CFBundleVersion`, and the commit that
+    /// was cut from; nil from one that does not say, and the commit from a build no script cut.
+    public var build: String?
+    public var commit: String?
 
     public init(id: DeviceID, name: String, kind: Kind, publicKey: String, endpoints: [String] = [],
-                pairedWith: [DeviceID] = [], registeredAt: Date, seenAt: Date, signedIn: Bool? = nil) {
+                pairedWith: [DeviceID] = [], registeredAt: Date, seenAt: Date, signedIn: Bool? = nil,
+                build: String? = nil, commit: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -41,6 +46,8 @@ public struct Device: Hashable, Sendable, Identifiable {
         self.registeredAt = registeredAt
         self.seenAt = seenAt
         self.signedIn = signedIn
+        self.build = build
+        self.commit = commit
     }
 
     public static func recordID(for id: DeviceID) -> RecordID { RecordID(recordPrefix + id.rawValue) }
@@ -58,7 +65,8 @@ public struct Device: Hashable, Sendable, Identifiable {
                   name: name, kind: kind, publicKey: publicKey,
                   endpoints: record.strings("endpoints") ?? [],
                   pairedWith: (record.strings("pairedWith") ?? []).map { DeviceID(rawValue: $0) },
-                  registeredAt: registeredAt, seenAt: seenAt, signedIn: record.int("signedIn").map { $0 == 1 })
+                  registeredAt: registeredAt, seenAt: seenAt, signedIn: record.int("signedIn").map { $0 == 1 },
+                  build: record.string("build"), commit: record.string("commit"))
     }
 
     func record(changeTag: String?) -> Record {
@@ -72,6 +80,8 @@ public struct Device: Hashable, Sendable, Identifiable {
             "seenAt": .date(seenAt),
         ]
         if let signedIn { fields["signedIn"] = .int(signedIn ? 1 : 0) }
+        if let build { fields["build"] = .string(build) }
+        if let commit { fields["commit"] = .string(commit) }
         return Record(type: Device.recordType, id: Device.recordID(for: id), fields: fields, changeTag: changeTag)
     }
 }
@@ -147,7 +157,7 @@ public struct DeviceDirectory: Sendable {
     }
 
     /// Writes a device's own record: created if absent, otherwise updated
-    /// with its current name, kind, key, endpoints and `seenAt`, keeping the
+    /// with its current name, kind, key, endpoints, build and `seenAt`, keeping the
     /// pairings already recorded. Returns the record as the store holds it.
     public func register(_ device: Device) async throws -> Device {
         for _ in 0..<3 {
@@ -157,7 +167,8 @@ public struct DeviceDirectory: Sendable {
                 if let existing = Device(record: current) {
                     toSave = Device(id: device.id, name: device.name, kind: device.kind, publicKey: device.publicKey,
                                     endpoints: device.endpoints, pairedWith: existing.pairedWith,
-                                    registeredAt: existing.registeredAt, seenAt: device.seenAt, signedIn: device.signedIn)
+                                    registeredAt: existing.registeredAt, seenAt: device.seenAt, signedIn: device.signedIn,
+                                    build: device.build, commit: device.commit)
                 }
             }
             do {

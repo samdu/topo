@@ -1,10 +1,11 @@
 import Foundation
 import TopoAuth
 import TopoCore
+import TopoTools
 import UIKit
 
 /// This iPhone's or iPad's own `Device` record: what tells the person's other devices that it is
-/// there, its kind, whether it is signed in to Claude, and when Topo was last opened on it. Written
+/// there, its kind, the build it runs, whether it is signed in to Claude, and when Topo was last opened on it. Written
 /// at each launch, when a login begins or ends, and, for an app that stays up, at a foreground a
 /// day or more after the last. It carries no key and no address:
 /// nothing pairs with a phone by it.
@@ -23,7 +24,8 @@ enum DeviceRecord {
             try await ensureZone()
             _ = try await DeviceDirectory(database: database).register(
                 Device(id: device, name: UIDevice.current.name, kind: UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone,
-                       publicKey: "", registeredAt: now, seenAt: now, signedIn: says))
+                       publicKey: "", registeredAt: now, seenAt: now, signedIn: says,
+                       build: BuildFacts.current[BuildFacts.buildVariable], commit: BuildFacts.current[BuildFacts.commitVariable]))
         } catch {
             // The next foreground tries again.
             written = nil

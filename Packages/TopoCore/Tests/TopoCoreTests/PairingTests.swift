@@ -12,6 +12,27 @@ import TopoCoreTesting
                registeredAt: tA, seenAt: tA)
     }
 
+    /// Mutants: `build` or `commit` left out of the record, and left as the last build's by one
+    /// that names none.
+    @Test func aDevicesRecordSaysTheBuildItRunsNow() async throws {
+        var mine = device(phone, kind: .phone)
+        (mine.build, mine.commit) = ("524925", "4b1c2d3e5f60")
+        _ = try await directory.register(mine)
+        let read = try await directory.device(phone)
+        #expect(read?.build == "524925")
+        #expect(read?.commit == "4b1c2d3e5f60")
+        // Another device pairing with it writes it back whole.
+        let mac = try await directory.register(device(hub, kind: .mac))
+        _ = try await directory.pair(PairingCode(mac), as: phone)
+        #expect(try await directory.device(phone)?.build == "524925")
+        // A build from Xcode over it names no commit.
+        (mine.build, mine.commit) = ("1", nil)
+        _ = try await directory.register(mine)
+        let xcode = try await directory.device(phone)
+        #expect(xcode?.build == "1")
+        #expect(xcode?.commit == nil)
+    }
+
     @Test func registerCreatesThenUpdatesKeepingPairings() async throws {
         let mac = try await directory.register(device(hub, kind: .mac, endpoints: ["10.0.0.2:4000"]))
         #expect(mac.pairedWith.isEmpty)

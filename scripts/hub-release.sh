@@ -79,6 +79,7 @@ identity="Developer ID Application: Sam du Rose ($team)"
 profile="Topo Hub Developer ID"
 keychain="$HOME/Library/Keychains/topo-release.keychain-db"
 build="${BUILD:-$(( ($(date +%s) - 1767225600) / 60 ))}"
+commit="$(git -C "$root" rev-parse HEAD)"
 # A notarised image is one that may be published, and its source is the commit it was cut at:
 # a clean tree whose commit is on GitHub (as scripts/archive-upload.sh asks of a TestFlight build).
 if [ "${NOTARISE:-1}" != 0 ]; then
@@ -213,6 +214,7 @@ rm -rf "$archive" "$exported"
   ENABLE_HARDENED_RUNTIME=YES \
   OTHER_CODE_SIGN_FLAGS="--keychain $keychain" \
   CURRENT_PROJECT_VERSION="$build" \
+  TOPO_SOURCE_COMMIT="$commit" \
   TOPO_UPDATE_KEY="$public" \
   TOPO_UPDATE_FEED="${url}appcast.xml"
 
@@ -239,6 +241,7 @@ entitled() { plist -c "Print :$1" "$built" 2>/dev/null; }
 [ -z "$(entitled com.apple.security.get-task-allow)" ] || { echo "$app can be debugged, which the notary refuses" >&2; exit 1; }
 info="$app/Contents/Info.plist"
 [ "$(plist -c 'Print :CFBundleVersion' "$info")" = "$build" ] || { echo "$app is not build $build" >&2; exit 1; }
+[ "$(plist -c 'Print :TopoSourceCommit' "$info")" = "$commit" ] || { echo "$app does not name commit $commit" >&2; exit 1; }
 [ "$(plist -c 'Print :SUFeedURL' "$info")" = "${url}appcast.xml" ] || { echo "$app does not ask ${url}appcast.xml for updates" >&2; exit 1; }
 [ "$(plist -c 'Print :SUPublicEDKey' "$info")" = "$public" ] || { echo "$app carries another update key than the one that signs" >&2; exit 1; }
 [ "$(plist -c 'Print :Label' "$app/Contents/Library/LaunchAgents/zone.hexagon.topo.hub.agent.plist" 2>/dev/null)" = zone.hexagon.topo.hub.agent ] \
