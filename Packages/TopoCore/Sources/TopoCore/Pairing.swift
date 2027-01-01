@@ -26,8 +26,8 @@ public struct Device: Hashable, Sendable, Identifiable {
     public var pairedWith: [DeviceID]
     public let registeredAt: Date
     public var seenAt: Date
-    /// Whether the device is signed in to Claude, so could run the mind; nil from one that does
-    /// not say, as a Mac does not.
+    /// Whether the device could run the mind: signed in to Claude and, on a Mac, switched on. Nil
+    /// from a build that does not say.
     public var signedIn: Bool?
 
     public init(id: DeviceID, name: String, kind: Kind, publicKey: String, endpoints: [String] = [],
@@ -181,9 +181,12 @@ public struct DeviceDirectory: Sendable {
             .sorted { ($0.name, $0.id.rawValue) < ($1.name, $1.id.rawValue) }
     }
 
-    /// Updates `seenAt` on a device's record.
-    public func touch(_ id: DeviceID, at now: Date) async throws {
-        _ = try await update(id) { $0.seenAt = now }
+    /// Updates `seenAt` on a device's record and, where it is given, `signedIn`.
+    public func touch(_ id: DeviceID, at now: Date, signedIn: Bool? = nil) async throws {
+        _ = try await update(id) {
+            $0.seenAt = now
+            if let signedIn { $0.signedIn = signedIn }
+        }
     }
 
     /// The scanner's half of pairing: checks the code against the record it

@@ -11,8 +11,7 @@
 # compiled model with it) before installing, so it needs --app or --build naming a Topo bundle (an
 # --app that is not one deletes nothing), and the app waits for
 # every setup line to be done (TOPO_PERF_SETUP=1, `perf.setup.done`) before its first question.
-# A reinstalled phone is a new device to the lease, so it usually opens as a viewer: make it the
-# primary at the phone ("Make this device the primary…"). Its timeout is an hour unless --timeout says.
+# A reinstalled phone opens signed out: sign in to Claude at the phone. Its timeout is an hour unless --timeout says.
 # The app is Topo Test (Distribution/TopoTest.xcconfig), beside the released Topo and never over it: an --app that is
 # any other bundle, or that scripts/check-built-plist.sh refuses as Topo Test, signatures included, is refused before
 # the phone is asked anything.

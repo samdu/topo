@@ -258,7 +258,10 @@ struct ChatView: View {
                 // field.
                 if !barIsInThings { badgeItem.sharedBackgroundVisibility(.hidden).inSideStrip() }
             }
-            .sheet(isPresented: $showSettings) { SettingsView(signOut: signOut) }
+            .sheet(isPresented: $showSettings, onDismiss: {
+                // Once the settings have gone: one sheet is not put up while another comes down.
+                if arrival.asksToSignIn { arrival.asksToSignIn = false; arrival.signingIn = true }
+            }) { SettingsView(signOut: signOut) }
             // The diagnostics are the badge's own, held rather than tapped, so they open from
             // here as well as from the sheet: a screen that will not draw is still reachable.
             .sheet(isPresented: $showDiagnostics) { DiagnosticsView() }
@@ -537,10 +540,11 @@ struct ChatView: View {
     /// The way out, built here because this is where the things it ends are in scope, and
     /// handed to the settings sheet. On a device that stays a client of the person's others, what is waiting goes into the log first and the transcript stays.
     private var signOut: SignOut {
-        SignOut(moveEpoch: { signIn.beginSignOut(); LoginLife.shared.moveEpoch() }, stopSpeaking: { speaker.stop() }, forgetShares: { ShareStore.shared()?.close() }, forgetHarness: { if arrival.others == true { await harness.becomeClient() } else { await harness.forget() } },
-                forgetMemory: { memory.forget() }, runTeardowns: { LoginLife.shared.runTeardowns() }, forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .signOut) },
-                forgetConnections: { connections.forget() },
-                forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })
+        var signOut = SignOut.ofApp(signIn: signIn, memory: memory, connections: connections, stopSpeaking: { speaker.stop() },
+                                    // Not known to be alone is not alone: what waits is kept.
+                                    forgetHarness: { if arrival.others == false { await harness.forget() } else { await harness.becomeClient() } })
+        signOut.moveEpoch = { signIn.beginSignOut(); LoginLife.shared.moveEpoch() }
+        return signOut
     }
 
     /// What a session of the microphone heard, sent where the session was going when it began

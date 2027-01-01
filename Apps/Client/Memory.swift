@@ -26,7 +26,7 @@ import TopoCore
 /// stops at the last thing it did and writes nothing after it, and the folder goes once it has
 /// stopped, so a pass cannot put a file back after the folder was taken away. Nor can a later cue: the mirror runs only while this
 /// device holds a login, the same condition the harness answers under, and a cue arriving without
-/// one — a foreground, a launch as a viewer — takes away any folder it finds instead of filling
+/// one — a foreground, a launch with no login — takes away any folder it finds instead of filling
 /// one, so an interrupted sign-out settles at the next cue rather than standing.
 @MainActor
 @Observable
@@ -255,7 +255,7 @@ final class Memory {
         guard !paused else { return }
         guard isSignedIn() else {
             // A cue can reach a phone with no login — the foreground after a sign-out, a
-            // launch as a viewer — and nothing of the memory belongs on one. A folder a
+            // launch with none — and nothing of the memory belongs on one. A folder a
             // sign-out did not get to the end of goes here instead of filling up.
             await removeFolder()
             return

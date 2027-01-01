@@ -66,7 +66,18 @@ final class ArrivalTests: XCTestCase {
         try await register(db, pad, .pad, signedIn: true)
         let signed = await others(db)
         XCTAssertEqual(signed, true)
-        // A Mac does not say, and counts.
+        // A Mac with its mind switched off or signed out, lease or not. Mutant: every Mac counted.
+        let off = InMemoryRecordDatabase(), hub = DeviceID("mac-test")
+        try await register(off, hub, .mac, signedIn: false)
+        let switchedOff = await others(off)
+        XCTAssertEqual(switchedOff, false)
+        try await lease(off, holder: hub)
+        let ran = await others(off)
+        XCTAssertEqual(ran, false)
+        try await register(off, hub, .mac, signedIn: true)
+        let on = await others(off)
+        XCTAssertEqual(on, true)
+        // One whose build does not say counts.
         let macs = InMemoryRecordDatabase()
         try await register(macs, DeviceID("mac-test"), .mac, signedIn: nil)
         let mac = await others(macs)
@@ -91,6 +102,19 @@ final class ArrivalTests: XCTestCase {
         login = false
         let ended = await keep()
         XCTAssertEqual(ended, false)
+    }
+
+    /// The teardown runs while the cache still says signed in. Mutant: the record written from the
+    /// cache there, so the device is down as able to answer until it is next opened.
+    func testALoginsEndIsWrittenByItsTeardown() async throws {
+        let db = InMemoryRecordDatabase(), now = Date(timeIntervalSinceNow: 4 * DeviceRecord.interval)
+        await DeviceRecord.keep(database: db, device: me, ensureZone: {}, signedIn: { true }, now: now)
+        let login = LoginLife()
+        DeviceRecord.follow(login, database: db, device: me, ensureZone: {})
+        login.runTeardowns()
+        await login.tornDown()
+        let says = try await DeviceDirectory(database: db).device(me)?.signedIn
+        XCTAssertEqual(says, false)
     }
 
     func testALookWritesNothingAndIsKept() async throws {
