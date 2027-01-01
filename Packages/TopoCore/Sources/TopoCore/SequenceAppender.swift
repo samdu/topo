@@ -122,7 +122,9 @@ actor SequenceAppender {
     func syncWithStore() async throws {
         let asked = next
         if try await database.fetch(naming.recordID(device, asked)) != nil {
-            next = max(next, try await firstFreeSequence(from: asked + 1))
+            // Read after the await: an append can have moved it meanwhile.
+            let free = try await firstFreeSequence(from: asked + 1)
+            next = max(next, free)
         }
     }
 
@@ -153,7 +155,8 @@ actor SequenceAppender {
                     next = max(next, sequence + 1)
                     return server
                 }
-                next = max(next, try await firstFreeSequence(from: sequence + 1))
+                let free = try await firstFreeSequence(from: sequence + 1)
+                next = max(next, free)
                 if exact != nil { throw SequenceError.taken(sequence) }
             }
         }
