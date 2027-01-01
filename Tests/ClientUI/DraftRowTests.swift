@@ -280,6 +280,26 @@ final class DraftRowTests: XCTestCase {
         XCTAssertLessThanOrEqual(last.frame.maxY + 20, again.frame.minY, "the control covers the last turn")
     }
 
+    func testProbeShort() throws {
+        let dir = try XCTUnwrap(ProcessInfo.processInfo.environment["PROBE_DIR"])
+        for v in 0...4 {
+            let log = dir + "/v\(v).log"
+            func say(_ s: String) {
+                let y = app.staticTexts["see the docs"].frame.minY
+                let line = String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + "#### \(s): docs at \(y)\n"
+                if let h = FileHandle(forWritingAtPath: log) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+            }
+            let app = ChatReading.launch(transcript: "links", tuning: "", softwareKeyboard: true, environment: ["PROBE_V": "\(v)", "PROBE_LOG": log])
+            XCTAssertTrue(app.buttons["Type instead"].waitForExistence(timeout: 60))
+            RunLoop.current.run(until: Date().addingTimeInterval(2)); say("rest")
+            ChatReading.raiseKeyboard(app)
+            RunLoop.current.run(until: Date().addingTimeInterval(2)); say("keyboard")
+            ChatReading.field(app).typeText("bins")
+            RunLoop.current.run(until: Date().addingTimeInterval(2)); say("typed")
+            app.terminate()
+        }
+    }
+
     /// The keyboard goes down by a tap on the transcript's own empty space and by a drag down the
     /// transcript, with the pane back at rest each time. A tap on a turn's words is no such tap:
     /// the keyboard stays where it is.

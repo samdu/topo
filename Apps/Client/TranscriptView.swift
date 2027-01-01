@@ -82,6 +82,16 @@ struct TranscriptView: View {
     @State private var layouts = KeptLayouts()
 
     @MainActor final class MadeRows {
+        nonisolated(unsafe) static var variant = Int(ProcessInfo.processInfo.environment["PROBE_V"] ?? "") ?? 0
+        nonisolated(unsafe) static var path = ProcessInfo.processInfo.environment["PROBE_LOG"]
+        nonisolated(unsafe) static var lines: [String] = []
+        nonisolated static func note(_ s: String) {
+            let line = String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + s
+            lines.append(line)
+            guard let path else { return }
+            if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+            if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(Data((line + "\n").utf8)); try? h.close() }
+        }
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
         #if os(iOS)
@@ -150,6 +160,7 @@ struct TranscriptView: View {
             #if os(iOS)
             .onScrollGeometryChange(for: ReaderPlace.Seen.self) { .init($0) } action: { was, now in
                 made.seen = now
+                MadeRows.note("seen size \(now.size) content \(now.content) below \(now.below) TOP \(now.content - now.below - now.size.height) phase \(made.phase) place \(made.place)")
                 if now.size != was.size {
                     if made.place == .end || now.size.width != was.size.width {
                         keep(proxy)
@@ -274,7 +285,7 @@ struct TranscriptView: View {
                     }
                 }
                 #if os(iOS)
-                .scrollTargetLayout()
+                .modifier(ProbeTargets())
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { made.stackBottom = $0 }
                 #endif
                 ForEach(queued.before) { queued($0, drawing) }
@@ -399,6 +410,8 @@ struct TranscriptView: View {
     /// Puts the reader back where they were, after the transcript is laid out at another size: once
     /// that pass has measured the rows, and again while making others moves theirs.
     private func keep(_ proxy: ScrollViewProxy) {
+        MadeRows.note("keep")
+        if MadeRows.variant == 4 { return }
         made.settle = { put(proxy) }
         made.last = lastRow
         made.settling?.cancel()
@@ -433,6 +446,7 @@ struct TranscriptView: View {
     /// A new scroll view for one that draws nothing or is stuck short of its end, which puts the
     /// reader back as it appears.
     private func drawAgain() {
+        MadeRows.note("drawAgain")
         (made.redraws, made.redrawsInVain, made.isRedrawn) = (made.redraws + 1, made.redrawsInVain + 1, true)
         (made.frames, made.phase, made.askedToEnd) = ([:], .idle, .distantPast)
         rebuilt += 1
@@ -487,6 +501,7 @@ struct TranscriptView: View {
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
+        MadeRows.note("scroll to \(end) animated \(animated)")
         #if os(iOS)
         if made.top.id != nil { made.top.id = nil }
         made.place = .end
@@ -512,7 +527,15 @@ struct TranscriptView: View {
 private struct TopRowStays: ViewModifier {
     @Bindable var top: TopRow
 
-    func body(content: Content) -> some View { content.scrollPosition(id: $top.id, anchor: .top) }
+    @ViewBuilder func body(content: Content) -> some View {
+        if [1, 3].contains(TranscriptView.MadeRows.variant) { content } else { content.scrollPosition(id: $top.id, anchor: .top) }
+    }
+}
+
+private struct ProbeTargets: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if [2, 3].contains(TranscriptView.MadeRows.variant) { content } else { content.scrollTargetLayout() }
+    }
 }
 
 /// Observed by `TopRowStays` alone, so a row passing the top runs nothing of the transcript.

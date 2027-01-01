@@ -816,6 +816,7 @@ final class MascotGeometryTests: XCTestCase {
         if atEnd, let scroll = find(UIScrollView.self, in: window) {
             // As a finger does it, which SwiftUI hears of from the scroll view's delegate: the transcript
             // undoes any other move (`TranscriptView.keep`, `TopRowStays`).
+            TranscriptView.MadeRows.note("FINGER")
             scroll.delegate?.scrollViewWillBeginDragging?(scroll)
             let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
             scroll.setContentOffset(CGPoint(x: 0, y: max(end, -scroll.adjustedContentInset.top)), animated: false)
@@ -823,6 +824,7 @@ final class MascotGeometryTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             window.layoutIfNeeded()
         }
+        if atEnd, let s = find(UIScrollView.self, in: window) { print("[probe] v\(TranscriptView.MadeRows.variant) offset \(s.contentOffset.y) content \(s.contentSize.height)\n  " + TranscriptView.MadeRows.lines.joined(separator: "\n  ")); TranscriptView.MadeRows.lines = [] }
         let canvas = find(MascotCanvas.self, in: window)
         // The field the caller waits for, up to five seconds: a text's lines are reported after it
         // is drawn (`MascotLines`), so on a loaded runner a field read at a fixed time can still
@@ -990,6 +992,17 @@ final class MascotGeometryTests: XCTestCase {
         let shortBubble = try XCTUnwrap(shortField.obstacles.first { $0.minX > 150 }, "\(shortField.obstacles)")
         XCTAssertTrue(MascotRoost.holds(shortField, frame: beside(shortBubble, width: 74), clearance: clearance),
                       "the room left of the narrow bubble is not room: \(shortField.covering)")
+    }
+
+    func testProbeEnd() throws {
+        for v in 0...4 {
+            TranscriptView.MadeRows.variant = v
+            var original = Look.Mascot()
+            original.scale = 1
+            let chat = try stage(PreviewTurns.ragged, mascot: original, size: CGSize(width: 393, height: 852), atEnd: true)
+            chat.window.isHidden = true
+        }
+        TranscriptView.MadeRows.variant = 0
     }
 
     /// Topo's reply reports its lines and not its frame, which is as wide as its widest line, and
