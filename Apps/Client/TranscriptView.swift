@@ -490,7 +490,7 @@ struct TranscriptView: View {
         let queued = (queued.before + queued.after).flatMap { turn in
             [Unsaved.Row(id: turn.id, nonce: turn.nonce)] + (turn.reply.map { [.init(id: $0.ref, nonce: turn.nonce, isReply: true)] } ?? [])
         }
-        let draft = draft.flatMap { $0.state == .inFlight && $0.drawer == .row ? Unsaved.Row(id: Self.draftID) : nil }
+        let draft = draft.flatMap { $0.drawer == .row ? Unsaved.Row(id: Self.draftID) : nil }
         let replies = [answer, writing].compactMap { $0 }.map { Unsaved.Row(id: $0.ref, isReply: true) }
         return Unsaved(rows: queued + (draft.map { [$0] } ?? []) + replies,
                        newest: turns.last?.ref, asked: turns.last { $0.role == .person }?.ref)
@@ -509,7 +509,7 @@ struct TranscriptView: View {
         } else {
             writing ?? turns.last { $0.role == .assistant }
         }
-        // Words taken back, or a reply that stopped, have no other row.
+        // Words taken back or moved to the pane, or a reply that stopped, have no other row here.
         guard let turn, turn.ref != was.newest, turn.ref != was.asked else { return looked() }
         made.place = .row(turn.ref, down: down)
         if !made.isInHand { keep(proxy) }
