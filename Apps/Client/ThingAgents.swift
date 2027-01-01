@@ -184,12 +184,16 @@ struct ThingAgents: Sendable {
     /// broken into lines or not: as it is, and in a JSON string, an address, or one inside another.
     private static func without(_ written: Set<[UInt8]>, encoded: Set<[UInt8]>, in text: String) -> String {
         let plain = Reading(text)
-        // What was written one way and then another is undone in every order, the shallowest first. The
-        // most is for a text that is nothing but escapes.
-        var readings = [plain], undone = 0
-        while undone < readings.count, readings.count < 12 {
+        // What was written one way and then another is undone in every order, to the last. A text with more
+        // in it than is worth undoing is left out whole, since what is under the rest was not looked for.
+        var readings = [plain], undone = 0, size = 0
+        while undone < readings.count {
             for one in [readings[undone].fromString, readings[undone].fromAddress].compactMap(\.self)
-            where !readings.contains(where: { $0.bytes == one.bytes }) { readings.append(one) }
+            where !readings.contains(where: { $0.bytes == one.bytes }) {
+                size += one.bytes.count
+                guard readings.count < 64, size <= 32 << 20 else { return "[redacted]" }
+                readings.append(one)
+            }
             undone += 1
         }
         var hidden: [Range<Int>] = []

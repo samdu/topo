@@ -139,7 +139,13 @@ public enum VaultTransfer {
         let found = entries(in: source)
         outcome.skipped = found.skipped
         for relative in found.files {
-            let from = url(of: relative, under: source)
+            var from = url(of: relative, under: source)
+            // A keep cut off left what is said of the transcript waiting beside what was said of the last.
+            if ThingAgent.isKept(relative), let id = ThingAgent.id(ofAbout: from.lastPathComponent) {
+                let waiting = from.deletingLastPathComponent().appendingPathComponent(ThingAgent.waiting(id))
+                let transcript = from.deletingLastPathComponent().appendingPathComponent(ThingAgent.transcript(id))
+                if let date = second(of: waiting), date == second(of: transcript) { from = waiting }
+            }
             guard let data = disk.contents(atPath: from.path(percentEncoded: false)) else {
                 // A transcript iCloud Drive has not brought here is not worth the move, and the
                 // person cannot see the file it would be refused over.

@@ -235,6 +235,58 @@ import TopoCoreTesting
         }
     }
 
+    /// A keep cut off at any step leaves the transcript with what was said of it: the two that were, or the
+    /// new two. A move carries them so, and the next keep leaves nothing else there. Mutants: what is said
+    /// put in place before the transcript, or after it with no word of which it is of.
+    @Test func aKeepCutOffLeavesTwoOfOneVersion() async throws {
+        struct CutOff: Error {}
+        func agent(_ purpose: String, at seconds: TimeInterval) throws -> ThingAgent {
+            try #require(ThingAgent(id: "a1", about: #"{"description":"things/packing: \#(purpose)"}"#, changed: then.addingTimeInterval(seconds), bytes: 2))
+        }
+        for step in VaultMirror.KeepStep.allCases {
+            try await inVault { url, mirror, _ in
+                try makeThing(in: url)
+                #expect(try await mirror.keep(agent("old", at: 0), transcript: Data("{}".utf8)))
+                await #expect(throws: CutOff.self) {
+                    _ = try await mirror.keep(agent("new", at: 60), transcript: Data("[]".utf8)) { if $0 == step { throw CutOff() } }
+                }
+                let isNew = step == .replaced || step == .kept
+                func holdsOneVersion(_ mirror: VaultMirror) async throws {
+                    let all = try await mirror.agents(of: "packing")
+                    #expect(try all == [agent(isNew ? "new" : "old", at: isNew ? 60 : 0)], "\(step)")
+                    #expect(try await mirror.transcript(of: #require(all.first)) == Data((isNew ? "[]" : "{}").utf8), "\(step)")
+                }
+                try await holdsOneVersion(mirror)
+                try await inVault { to, moved, _ in
+                    _ = try VaultTransfer.copy(from: url, to: to, device: DeviceID("phone"), at: then)
+                    try await holdsOneVersion(moved)
+                }
+                // Another agent's keep puts it right too.
+                let other = try #require(ThingAgent(id: "b2", about: about, changed: then, bytes: 2))
+                #expect(try await mirror.keep(other, transcript: Data("{}".utf8)))
+                #expect(try FileManager.default.contentsOfDirectory(atPath: url.appendingPathComponent("things/packing/.agents").path).sorted()
+                    == ["agent-a1.jsonl", "agent-a1.meta.json", "agent-b2.jsonl", "agent-b2.meta.json"], "\(step)")
+                #expect(try await mirror.agents(of: "packing").first { $0.id == "a1" } == agent(isNew ? "new" : "old", at: isNew ? 60 : 0), "\(step)")
+                #expect(try await mirror.keep(agent("new", at: 60), transcript: Data("[]".utf8)))
+                #expect(try await mirror.agents(of: "packing").first == agent("new", at: 60))
+            }
+        }
+    }
+
+    /// A transcript that cannot be put in place leaves what was said there as it was, and nothing waiting.
+    @Test func aKeepThatCannotReplaceTheTranscriptChangesNothing() async throws {
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            let agents = url.appendingPathComponent("things/packing/.agents")
+            try FileManager.default.createDirectory(at: agents.appendingPathComponent("agent-a1.jsonl/full"), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: agents.appendingPathComponent("agent-a1.meta.json"))
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)) == false)
+            #expect(try String(contentsOf: agents.appendingPathComponent("agent-a1.meta.json"), encoding: .utf8) == "old")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: agents.path).sorted() == ["agent-a1.jsonl", "agent-a1.meta.json"])
+        }
+    }
+
     /// Dated as the agent is from the moment it is there.
     @Test func bothFilesAreDatedAsTheAgentIs() async throws {
         try await inVault { url, mirror, _ in

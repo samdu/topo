@@ -129,6 +129,25 @@ final class ThingAgentsTests: XCTestCase {
         for text in [#"C:\temp\u12 100% é %zz \"#, "%", #"\ud83d\n"#] { XCTAssertEqual(hide(text), text) }
     }
 
+    /// Written one way in another, however many deep. Past what is undone the text is left out whole. Mutant:
+    /// what was read by then gone by.
+    func testAKeyIsHiddenHoweverDeepItIsWritten() {
+        let hide = ThingAgents.hiding(["pa/ss+word="])
+        func address(_ text: String) -> String { text.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F") }
+        func string(_ text: String) -> String { text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "/", with: "\\/") }
+        var addresses = "pa/ss+word=", strings = "pa/ss+word=", both = "pa/ss+word="
+        for depth in 1...100 {
+            addresses = address(addresses)
+            if depth <= 12 { strings = string(strings) }
+            if depth <= 6 { both = depth.isMultiple(of: 2) ? string(both) : address(both) }
+            for text in [addresses, strings, both] {
+                let hidden = hide("x \(text) y")
+                XCTAssertTrue(hidden == "x [redacted] y" || (depth > 12 && hidden == "[redacted]"), "\(depth): \(hidden.prefix(80))")
+            }
+        }
+        XCTAssertEqual(hide("x \(addresses) y"), "[redacted]")
+    }
+
     /// Encoded with something before or after it, and broken into lines. Mutants: only the whole of what is
     /// encoded alone looked for; a line's end left in the way.
     func testAKeyInsideBase64IsHidden() {

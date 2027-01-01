@@ -38,6 +38,15 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     public static func transcript(_ id: String) -> String { "agent-\(id).jsonl" }
     public static func about(_ id: String) -> String { "agent-\(id).meta.json" }
 
+    /// Where what is said of an agent waits while its transcript is put in place. It is the one to go by once
+    /// the transcript there has its date, and no version's until then (`VaultMirror.keep`).
+    static func waiting(_ id: String) -> String { VaultMirror.scratchPrefix + about(id) }
+
+    /// The id in the name of one that waits.
+    static func id(ofWaiting name: String) -> String? {
+        name.hasPrefix(VaultMirror.scratchPrefix) ? id(ofAbout: String(name.dropFirst(VaultMirror.scratchPrefix.count))) : nil
+    }
+
     /// The path of the transcript beside a file that says what an agent is; nil for any other file.
     static func transcript(besideAbout path: String) -> String? {
         path.hasSuffix(".meta.json") ? path.dropLast(".meta.json".count) + ".jsonl" : nil

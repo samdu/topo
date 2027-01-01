@@ -781,16 +781,22 @@ public actor VaultMirror {
             guard let descriptor = try self.openFolder(of: url.appendingPathComponent("any")) else { return [] }
             defer { close(descriptor) }
             let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? []
-            return names.compactMap { name -> ThingAgent? in
-                var status = stat()
-                guard let id = ThingAgent.id(ofAbout: name), case .text(let about) = self.reading(name, in: descriptor),
-                      fstatat(descriptor, ThingAgent.transcript(id), &status, AT_SYMLINK_NOFOLLOW) == 0,
-                      status.st_mode & S_IFMT == S_IFREG else { return nil }
+            return Set(names.compactMap { ThingAgent.id(ofAbout: $0) ?? ThingAgent.id(ofWaiting: $0) }).compactMap { id -> ThingAgent? in
+                guard let status = Self.file(ThingAgent.transcript(id), in: descriptor) else { return nil }
+                // A keep cut off once the transcript was in place left what is said of it waiting.
+                let isWaiting = Self.file(ThingAgent.waiting(id), in: descriptor)?.st_mtimespec.tv_sec == status.st_mtimespec.tv_sec
+                guard case .text(let about) = self.reading(isWaiting ? ThingAgent.waiting(id) : ThingAgent.about(id), in: descriptor) else { return nil }
                 let changed = Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec))
                 return ThingAgent(id: id, slug: slug, about: about, changed: changed, bytes: Int(status.st_size))
             }
             .sorted { ($0.changed, $0.id) > ($1.changed, $1.id) }
         }
+    }
+
+    /// A file there by that name, and not a link or a folder.
+    private static func file(_ name: String, in folder: Int32) -> stat? {
+        var status = stat()
+        return fstatat(folder, name, &status, AT_SYMLINK_NOFOLLOW) == 0 && status.st_mode & S_IFMT == S_IFREG ? status : nil
     }
 
     /// One agent's transcript as the folder has it; nil when it is not there or cannot be read.
@@ -804,9 +810,17 @@ public actor VaultMirror {
     }
 
     /// Keeps an agent's transcript in its Thing's folder, dated as the agent's own is, in place of
-    /// an earlier copy; a newer one stands. False when the Thing has no folder, which is not made for it, or the file
+    /// an earlier copy; one as new or newer stands. False when the Thing has no folder, which is not made for it, or the file
     /// could not be written.
     public func keep(_ agent: ThingAgent, transcript: Data) async throws -> Bool {
+        try await keep(agent, transcript: transcript) { _ in }
+    }
+
+    /// A step of a keep, told of once it is done.
+    enum KeepStep: CaseIterable { case written, waiting, replaced, kept }
+
+    /// `reached` throws to cut the keep off there, as the app's end would.
+    func keep(_ agent: ThingAgent, transcript: Data, reached: @escaping @Sendable (KeepStep) throws -> Void) async throws -> Bool {
         guard let folder = ThingAgent.folder(of: agent.slug), ThingAgent.isID(agent.id) else { return false }
         return try await Self.coordinated(url(of: folder), reading: false, options: 0, asking: asking) { url, cancellation in
             guard let thing = try self.openFolder(of: url) else { return false }
@@ -815,21 +829,36 @@ public actor VaultMirror {
             defer { close(descriptor) }
             // A pass sweeps no hidden folder, so what a write cut off left here goes with the next one.
             for left in (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? [] where left.hasPrefix(Self.scratchPrefix) {
+                // What is said of a transcript that did get there is put in its place.
+                if let id = ThingAgent.id(ofWaiting: left), let transcript = Self.file(ThingAgent.transcript(id), in: descriptor),
+                   Self.file(left, in: descriptor)?.st_mtimespec.tv_sec == transcript.st_mtimespec.tv_sec,
+                   renameat(descriptor, left, descriptor, ThingAgent.about(id)) == 0 { continue }
                 _ = unlinkat(descriptor, left, 0)
             }
-            let name = ThingAgent.transcript(agent.id)
-            // Another device's, in a folder both have, may be newer and not have been listed.
-            var there = stat()
-            if fstatat(descriptor, name, &there, AT_SYMLINK_NOFOLLOW) == 0, there.st_mode & S_IFMT == S_IFREG,
-               TimeInterval(there.st_mtimespec.tv_sec) > agent.changed.timeIntervalSince1970 { return true }
-            // The transcript is written whole first, so that once what is said of the agent is there only a
-            // rename is left, and one cut off leaves the two that were. It is the transcript's date that
-            // says this version is kept.
+            let name = ThingAgent.transcript(agent.id), about = ThingAgent.about(agent.id), waiting = ThingAgent.waiting(agent.id)
+            // Another device's, in a folder both have, may be as new and not have been listed.
+            if let there = Self.file(name, in: descriptor), Self.file(about, in: descriptor) != nil,
+               TimeInterval(there.st_mtimespec.tv_sec) >= agent.changed.timeIntervalSince1970 { return true }
+            // Two files cannot be replaced in one step, so the transcript's rename is the one that counts.
+            // What is said of it waits under another name until then, and is told by its date to be this
+            // transcript's: cut off before the rename, the two that were are there, and after it, these two.
             let ready = Self.scratchPrefix + UUID().uuidString
-            guard try Self.place(transcript, as: ready, in: descriptor, dated: agent.changed, check: cancellation.check),
-                  try Self.place(Data(agent.about.utf8), as: ThingAgent.about(agent.id), in: descriptor, dated: agent.changed,
-                                 check: cancellation.check) else { return false }
-            return renameat(descriptor, ready, descriptor, name) == 0
+            guard try Self.place(transcript, as: ready, in: descriptor, dated: agent.changed, check: cancellation.check) else { return false }
+            try reached(.written)
+            guard try Self.place(Data(agent.about.utf8), as: waiting, in: descriptor, dated: agent.changed, check: cancellation.check) else {
+                _ = unlinkat(descriptor, ready, 0)
+                return false
+            }
+            try reached(.waiting)
+            guard renameat(descriptor, ready, descriptor, name) == 0 else {
+                for left in [ready, waiting] { _ = unlinkat(descriptor, left, 0) }
+                return false
+            }
+            try reached(.replaced)
+            // Still waiting, it is read there, and the next keep puts it here.
+            _ = renameat(descriptor, waiting, descriptor, about)
+            try reached(.kept)
+            return true
         }
     }
 
