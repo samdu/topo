@@ -106,6 +106,17 @@ final class VaultHomeTests: XCTestCase {
                        "\(mobileDocuments)/com~apple~CloudDocs/Obsidian/Topo Test")
     }
 
+    /// The picker says `/private/var` and the app's own home `/var`, and Foundation makes them one only
+    /// for a folder that is there.
+    func testAVaultNotMadeYetHasItsPlaceHoweverTheRootIsNamed() {
+        let picked = folder("\(mobileDocuments)/com~apple~CloudDocs")
+        let vault = VaultHome.folder(for: .iCloudDriveRoot, picked: picked)
+        let root = VaultHome.ubiquityRoot(home: "/var/mobile/Containers/Data/Application/6C0F1F0A-0000-4000-8000-000000000000")
+        XCTAssertEqual(root?.path, "/var/mobile/Library/Mobile Documents")
+        XCTAssertEqual(VaultHome.place(of: vault, ubiquityRoot: root),
+                       .iCloudDrive(["com~apple~CloudDocs", "Obsidian", "Topo"]))
+    }
+
     // MARK: The root, and the picker's hint
 
     func testTheUbiquityRootIsReadOffThisAppsHome() {
