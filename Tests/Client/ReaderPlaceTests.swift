@@ -228,6 +228,53 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// A chat that fits on the screen stays at the top of it, whatever is laid out again, and one that
+    /// just does not is at one end or the other and never off it.
+    func testAChatThatFitsStaysAtTheTop() async throws {
+        func draft(_ text: String, typing: Bool) -> Draft { Draft(text: .constant(text), typing: .constant(typing), row: typing) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for spare in [nil, 40, 8, 0, -4, -12, -20] as [CGFloat?] {
+            let pane = Pane()
+            pane.size = CGSize(width: 393, height: 852)
+            pane.draft = draft("", typing: false)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+            window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: PreviewTurns.links))
+            window.isHidden = false
+            defer { window.isHidden = true }
+            func isInPlace(_ step: String) throws {
+                let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
+                let top = scroll.contentOffset.y + inset.top
+                let room = scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height
+                XCTAssertGreaterThan(top, -1, "spare \(String(describing: spare)), \(step): pushed down")
+                XCTAssertLessThan(top, max(room, 0) + 1, "spare \(String(describing: spare)), \(step): pushed up")
+            }
+            try await pause(600)
+            try isInPlace("opened")
+            if let spare {
+                // The pane as tall as the chat and this much more.
+                pane.size.height = try scrollView(in: window).contentSize.height + 160 + spare
+                try await pause(1300)
+                try isInPlace("as tall as the chat")
+                for width in [394.0, 393, 394, 393] { pane.size.width = width; try await pause(250); try isInPlace("a point wider and back") }
+                try await pause(1200)
+                try isInPlace("settled")
+            } else {
+                (pane.inset, pane.draft) = (400, draft("", typing: true))
+                for tenth in 1...13 { try await pause(100); try isInPlace("the keyboard, \(tenth)") }
+                pane.draft = draft("bins", typing: true)
+                try await pause(800)
+                try isInPlace("typed")
+                (pane.inset, pane.draft) = (100, draft("bins", typing: false))
+                for tenth in 1...13 { try await pause(100); try isInPlace("left, \(tenth)") }
+                withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 600) }
+                try await pause(1500)
+                try isInPlace("turned")
+            }
+            XCTAssertEqual(pane.made.redraws, 0)
+        }
+    }
+
     /// The lazy stack at times makes no row after its width changes, and the scroll view says it is at
     /// its end: a new one takes its place, with the reader where they were.
     func testAChatThatDrawsNothingIsDrawnAgain() async throws {

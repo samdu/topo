@@ -814,11 +814,12 @@ final class MascotGeometryTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         window.layoutIfNeeded()
         if atEnd, let scroll = find(UIScrollView.self, in: window) {
-            // The transcript holds its own place for up to 1.1 seconds after it is laid out, and would
-            // undo a move that is not a finger's (`TranscriptView.keep`).
-            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            // As a finger does it, which SwiftUI hears of from the scroll view's delegate: the transcript
+            // undoes any other move (`TranscriptView.keep`, `TopRowStays`).
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
             let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
             scroll.setContentOffset(CGPoint(x: 0, y: max(end, -scroll.adjustedContentInset.top)), animated: false)
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             window.layoutIfNeeded()
         }

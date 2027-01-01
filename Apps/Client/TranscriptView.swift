@@ -93,7 +93,7 @@ struct TranscriptView: View {
         var drawn: [AnyHashable: RowMark] = [:]
         var stackBottom: CGFloat = 0
         var last: AnyHashable?
-        var seen = ReaderPlace.Seen(size: .zero, below: 0)
+        var seen = ReaderPlace.Seen(size: .zero, content: 0, below: 0)
         var phase = ScrollPhase.idle
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
         /// finger's, which it would undo at the next layout.
@@ -134,7 +134,7 @@ struct TranscriptView: View {
         var isBack: Bool {
             guard !isBlank else { return false }
             return switch place {
-            case .end: abs(seen.below) < ReaderPlace.near && endsAtItsLastRow
+            case .end: seen.content <= seen.size.height || abs(seen.below) < ReaderPlace.near && endsAtItsLastRow
             case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, seen: seen.size.height) == nil } ?? false
             }
         }
@@ -443,6 +443,9 @@ struct TranscriptView: View {
         guard made.phase != .tracking, made.phase != .interacting else { return }
         switch made.place {
         case .end:
+            // All of it is on the screen, but for the padding under it: a second scroll to the end of
+            // one that fits puts it a top inset too low, and a third puts it back.
+            if made.seen.content <= made.seen.size.height + look.transcript.spacing { return }
             // One of its own on the way there is left to finish: another over it leaves the scroll
             // view in the middle of an animation that never ends. One asked for in this pass has not
             // said it has begun, and one that moves nothing never will, so it is given the time to.
@@ -532,6 +535,8 @@ enum ReaderPlace: Equatable {
 
     struct Seen: Equatable {
         var size: CGSize
+        /// How tall the content is.
+        var content: CGFloat
         /// How much of the content is below what is seen.
         var below: CGFloat
     }
@@ -559,7 +564,8 @@ extension ReaderPlace.Seen {
     init(_ geometry: ScrollGeometry) {
         // The container's size is without the insets.
         size = geometry.containerSize
-        below = geometry.contentSize.height - geometry.contentOffset.y - geometry.contentInsets.top - size.height
+        content = geometry.contentSize.height
+        below = content - geometry.contentOffset.y - geometry.contentInsets.top - size.height
     }
 }
 #endif
