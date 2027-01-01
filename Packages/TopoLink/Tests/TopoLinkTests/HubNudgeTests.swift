@@ -217,6 +217,17 @@ import TopoCore
         #expect(!unreached.recently("10.0.0.2:5"))
     }
 
+    /// Only a refusal for local network access is told to the app: a hub that is off changes no access.
+    @Test func aRefusalForLocalNetworkAccessIsTold() {
+        let heard = Clock(0)
+        HubNudge.onLocalNetworkDenied { heard.now += 1 }
+        defer { HubNudge.onLocalNetworkDenied(nil) }
+        for kind in ["connect", "connectTimeout", "handshake", "handshakeTimeout"] { HubNudge.tell(kind) }
+        #expect(heard.now == 0)
+        HubNudge.tell("localNetworkDenied")
+        #expect(heard.now == 1)
+    }
+
     final class Clock: @unchecked Sendable {
         private let lock = NSLock()
         private var value: TimeInterval

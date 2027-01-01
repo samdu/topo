@@ -138,6 +138,7 @@ struct TopoApp: App {
         // A control's request to the home network asks for local network access in the
         // foreground only, since a background one while it is undetermined is denied unasked.
         LocalNetworkAccess.shared.isActive = { UIApplication.shared.applicationState == .active }
+        HubNudge.onLocalNetworkDenied { Task { @MainActor in LocalNetworkAccess.shared.refused() } }
         // A limb's turn tells the hub that holds the lease that the log moved, over the LAN
         // (`HubNudge`), and asks for the reply as the hub's mind writes it, on the hub's channel,
         // which the hub's key in the zone opens (`NudgeKeys`, read once a lease epoch); a hub with

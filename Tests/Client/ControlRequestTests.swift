@@ -238,17 +238,17 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertFalse(LocalNetworkAccess.landedLocal(nil))
     }
 
-    /// A `LocalNetworkAccess` over defaults of its own, with a refusal kept, the app in front or
+    /// A `LocalNetworkAccess` over defaults of its own, with a refusal kept or `kept`, the app in front or
     /// not. The simulator has no local network privacy (TN3179), so a refusal is only ever the
     /// kept one here, and a listener on loopback stands for the hub.
-    private func refusedAccess(inFront: Bool = true, login: LoginLife = LoginLife()) throws -> LocalNetworkAccess {
+    private func refusedAccess(inFront: Bool = true, login: LoginLife = LoginLife(), kept: LocalNetworkAccess.State = .denied) throws -> LocalNetworkAccess {
         let suite = "local-network-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        defaults.set("denied", forKey: "topo.control.localNetwork")
+        defaults.set(kept.rawValue, forKey: "topo.control.localNetwork")
         let access = LocalNetworkAccess(defaults: defaults, login: login)
         access.isActive = { inFront }
-        XCTAssertEqual(access.state, .denied)
+        XCTAssertEqual(access.state, kept)
         return access
     }
 
@@ -271,6 +271,36 @@ final class ControlRequestTests: XCTestCase {
         let second = await access.askForHub(host: "127.0.0.1", port: server.port)
         XCTAssertEqual(second, .allowed)
         XCTAssertEqual(server.requests, [], "a check sent something")
+    }
+
+    /// An access kept as allowed and turned off in Settings is found out by the nudge the system refuses,
+    /// with the app in front, and one turned on again by the next. Mutant: the refusal only marked.
+    func testANudgeTheSystemRefusesIsKept() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess(inFront: false, kept: .allowed)
+        access.checkLanded = { $0 != nil }
+        access.refused()
+        XCTAssertEqual(access.state, .allowed, "one refused with the app away was kept")
+        access.isActive = { true }
+        access.refused()
+        XCTAssertEqual(access.state, .denied)
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        let again = try await wait { access.state == .allowed }
+        XCTAssertTrue(again, "a refusal a nudge found was not checked again")
+    }
+
+    /// A control's ask finds a refusal that came to the path after the connection last changed state.
+    /// Mutant: the reason read at those changes alone.
+    func testAnAskReadsTheRefusalAtItsEnd() async throws {
+        let access = try refusedAccess(kept: .allowed)
+        let late = OSAllocatedUnfairLock(initialState: false)
+        access.isRefused = { _ in late.withLock { $0 } }
+        access.askBound = .seconds(2)
+        access.ask(for: try XCTUnwrap(URL(string: "http://192.168.255.254:9/")))
+        try await Task.sleep(for: .seconds(1))
+        late.withLock { $0 = true }
+        let denied = try await wait { access.state == .denied }
+        XCTAssertTrue(denied, "the ask's end did not read the refusal")
     }
 
     /// The app coming forward checks a kept refusal at the hub it knows, before any turn.

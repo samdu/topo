@@ -179,7 +179,9 @@ struct ControlSecrets: Sendable {
 /// unsatisfied reason `localNetworkDenied` is denied only once the app is in front again at the
 /// ask's bound, since while the prompt is up the app is not active and the same reason is what a
 /// pending prompt shows. A host asked for while the app is away waits for the next foreground.
-/// What the last ask found is kept, and a kept refusal is checked again (`recheck`), since the
+/// A nudge's or a step's connection that the system refuses for it, with the app in front, is a
+/// refusal too (`refused`): an access kept as allowed is asked for no more, so nothing else would
+/// find it turned off. What was last found is kept, and a kept refusal is checked again (`recheck`), since the
 /// person can allow it in Settings and nothing tells the app: at each foreground once a hub is
 /// known, and behind each nudge or step once the hub's key is in hand. The system answers an
 /// operation from the choice it recorded and raises no prompt for it, so the check is silent; it
@@ -205,6 +207,9 @@ final class LocalNetworkAccess {
     /// Whether a check's ready connection says the access is allowed; a suite, whose listener is
     /// on loopback, hands its own.
     var checkLanded: @Sendable (NWPath?) -> Bool = { LocalNetworkAccess.landedOnLAN($0) }
+
+    /// Whether the system refuses a connection for local network access, which no simulator does.
+    var isRefused: @Sendable (NWConnection) -> Bool = { $0.currentPath?.unsatisfiedReason == .localNetworkDenied }
 
     private let login: LoginLife
 
@@ -304,7 +309,15 @@ final class LocalNetworkAccess {
     private var askingHub = false
 
     /// How long an ask watches its connection for the person's answer.
-    static let askBound: Duration = .seconds(30)
+    var askBound: Duration = .seconds(30)
+
+    /// The system refused a connection to a hub for local network access: an access kept as allowed was
+    /// turned off. Only with the app in front, and the next nudge checks it again.
+    func refused() {
+        guard state == .allowed, isActive(), login.epoch.isCurrent else { return }
+        Perf.mark("localNetwork.refused")
+        defaults.set(State.denied.rawValue, forKey: Self.key)
+    }
 
     /// Asks for access to a hub's `host`:`port`, the endpoint its lease names, when it has never
     /// been asked and the app is in front, and returns what the ask found once it is known or the
@@ -345,7 +358,8 @@ final class LocalNetworkAccess {
             self?.connections.removeAll { $0 === connection }
             answered?(found)
         }
-        let checkLanded = recheck ? checkLanded : nil
+        let checkLanded = recheck ? checkLanded : nil, isRefused = isRefused
+        let mark = recheck ? "localNetwork.check" : "localNetwork.ask"
         connection.stateUpdateHandler = { @Sendable state in
             let ready: Bool, denied: Bool
             switch state {
@@ -354,13 +368,13 @@ final class LocalNetworkAccess {
                 denied = false
             case .waiting, .failed:
                 ready = false
-                denied = connection.currentPath?.unsatisfiedReason == .localNetworkDenied
+                denied = isRefused(connection)
             default: return
             }
             let path = connection.currentPath
             let local = ready && (checkLanded?(path) ?? Self.landedLocal(path?.remoteEndpoint))
             Task { @MainActor in
-                if recheck, ready, !ask.done { Perf.mark("localNetwork.check \(local ? "landed" : "elsewhere")") }
+                if ready, !ask.done { Perf.mark("\(mark) \(local ? "landed" : "elsewhere")") }
                 if ready { finish(local ? .allowed : nil) } else { ask.refused = denied }
             }
         }
@@ -370,8 +384,11 @@ final class LocalNetworkAccess {
         // person's refusal; with the app not in front the prompt may still be up, and nothing is
         // recorded.
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.askBound)
-            if recheck, !ask.done { Perf.mark("localNetwork.check \(ask.refused ? "refused" : "unanswered")") }
+            try? await Task.sleep(for: self?.askBound ?? .zero)
+            guard !ask.done else { return }
+            // The reason can come to the path after the connection last changed its state.
+            if isRefused(connection) { ask.refused = true }
+            Perf.mark("\(mark) \(ask.refused ? "refused" : "unanswered")")
             finish(ask.refused && self?.isActive() == true ? .denied : nil)
         }
         return { finish(nil) }
