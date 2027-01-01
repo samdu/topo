@@ -102,8 +102,8 @@ struct TranscriptView: View {
         var settle: (() -> Void)?
         var settling: Task<Void, Never>?
         private var asked = false
-        /// When the transcript last asked for an animated scroll to its end, which one that stops within a
-        /// second of it is taken for.
+        /// When the transcript asked for an animated scroll to its end, until one stops, which is taken for
+        /// it however late that is, or a finger or the voice takes the reader elsewhere.
         var askedToEnd = Date.distantPast
         /// When the voice last reached a block, which it takes the reader to: where that is, is known once
         /// the scroll to it stops.
@@ -192,7 +192,7 @@ struct TranscriptView: View {
             .onScrollPhaseChange { was, now in
                 made.phase = now
                 guard now == .idle else { return }
-                let toEnd = was == .animating && Date.now.timeIntervalSince(made.askedToEnd) < 1
+                let toEnd = was == .animating && made.askedToEnd != .distantPast
                 made.askedToEnd = .distantPast
                 if toEnd {
                     // It can stop short, by the heights guessed for rows not made.
@@ -255,7 +255,7 @@ struct TranscriptView: View {
             .onChange(of: cue?.serial) { _, _ in
                 guard let cue else { return }
                 #if os(iOS)
-                (made.top.id, made.settle, made.cued) = (nil, nil, .now)
+                (made.top.id, made.settle, made.cued, made.askedToEnd) = (nil, nil, .now, .distantPast)
                 #endif
                 guard made.turns.contains(cue.reply) else {
                     made.pending = cue.place

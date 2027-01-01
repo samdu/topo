@@ -835,6 +835,23 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// A scroll to the end that the app is too busy to finish in time, and that stops short, has still been
+    /// asked for: the reader is at the end and is taken there.
+    func testAScrollToTheEndThatStopsShortLateIsStillToTheEnd() async throws {
+        for up in [800, 3000, 9000] as [CGFloat] {
+            try await check(up: up, "the way back, late and short", endsAtTheEnd: true) { pane in
+                let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+                pane.jumps += 1
+                for _ in 0..<50 where made.phase != .animating { try await self.pause(5) }
+                XCTAssertEqual(made.phase, .animating)
+                made.askedToEnd -= 2
+                scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 300), animated: false)
+                try await self.pause(1500)
+                XCTAssertEqual(made.place, .end, "up \(Int(up)): taken for where they went")
+            }
+        }
+    }
+
     /// Words said while others are on their way take their sender to them, and ones that have landed
     /// take nobody anywhere.
     func testWordsSentBehindOthersAreGoneToAndLandedOnesAreNot() async throws {
