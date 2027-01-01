@@ -143,6 +143,17 @@ struct TranscriptView: View {
         func edges(_ id: AnyHashable) -> [CGFloat] { drawn[id]?.edges ?? [] }
 
         func look() { place = .of(frames, edges: edges, seen: seen) ?? place }
+
+        /// After a finger's scroll has stopped: whether the reader is to be put back. One that rested on
+        /// the transcript and scrolled nothing leaves them where they were, and words that came at the
+        /// end under it are caught up with.
+        func stopped(_ was: ScrollPhase) -> Bool {
+            guard was == .tracking else { look(); return false }
+            return place == .end && seen.below >= ReaderPlace.near
+        }
+
+        /// Whether a finger is on the transcript, or its scroll still running.
+        var isInHand: Bool { [.tracking, .interacting, .decelerating].contains(phase) }
         #endif
     }
 
@@ -160,9 +171,10 @@ struct TranscriptView: View {
                         // Their turn is where it was, and the line is not.
                         DispatchQueue.main.async { if made.settle == nil { made.look() } }
                     }
-                } else if [.tracking, .interacting, .decelerating].contains(made.phase) {
+                } else if made.isInHand {
                     (made.settle, made.askedToEnd, made.redrawsInVain) = (nil, .distantPast, 0)
-                    made.look()
+                    // Under a finger that has not moved it, the rows have.
+                    if made.phase != .tracking { made.look() }
                 }
                 made.measured()
             }
@@ -178,8 +190,8 @@ struct TranscriptView: View {
                     // The system animates its own layouts, a turn of the device with the keyboard up,
                     // and those take nobody anywhere: after the pass, which says whether it was one.
                     DispatchQueue.main.async { if made.settle == nil { made.look() } }
-                } else {
-                    made.look()
+                } else if made.stopped(was) {
+                    DispatchQueue.main.async { put(proxy) }
                 }
             }
             // The control takes its room from the inset, which moves no turn, so the last would be
@@ -489,12 +501,12 @@ struct TranscriptView: View {
     }
 
     /// Whether the row coming, going or growing takes the transcript to its end: for a turn on its way,
-    /// and for a reader who is there and not scrolling. The keyboard moves unsent words between the row
+    /// and for a reader who is there with no finger on it. The keyboard moves unsent words between the row
     /// and the glass, and the microphone writes them there as they are said: a reader further up, or on
     /// the way, is left to read.
     private var followsDraft: Bool {
         #if os(iOS)
-        draft?.state == .inFlight || made.place == .end && ![.interacting, .decelerating].contains(made.phase)
+        draft?.state == .inFlight || made.place == .end && !made.isInHand
         #else
         true
         #endif
