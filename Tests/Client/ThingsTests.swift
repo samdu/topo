@@ -42,7 +42,8 @@ final class ThingsTests: XCTestCase {
     func testAThingThatCannotBeShownSaysWhy() throws {
         XCTAssertNotNil(try thing(["thing.json": "{"]).trouble)
         XCTAssertNotNil(try thing(["thing.json": #"{"title": "No page"}"#]).trouble)
-        for url in ["http://example.com", "file:///etc/passwd", "javascript:alert(1)", "https://", "topo-thing://b/"] {
+        XCTAssertNil(try thing(["thing.json": #"{"url": "http://192.168.1.2:8123/"}"#]).trouble)
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "https://", "topo-thing://b/"] {
             XCTAssertNotNil(try thing(["thing.json": #"{"url": "\#(url)"}"#]).trouble, url)
         }
         for slug in ["Big", "a b", "-a", "a-", "a.b", String(repeating: "a", count: 41)] {
@@ -68,23 +69,30 @@ final class ThingsTests: XCTestCase {
         }
     }
 
-    func testAPageOfItsOwnGoesNowhereAndALivePageStaysOnItsHost() throws {
+    func testAPageOfItsOwnStaysWhereItsBridgeIsAndALivePageGoesWhereItLeads() throws {
         let own = try thing(["index.html": ""])
         let live = try thing(["thing.json": #"{"url": "https://example.com/map/"}"#])
-        func way(_ url: String, _ thing: Thing, main: Bool = true, link: Bool = false) -> ThingHost.Way {
-            ThingHost.way(to: URL(string: url)!, of: thing, mainFrame: main, link: link)
+        func way(_ url: String, _ thing: Thing, main: Bool = true, link: Bool = false, window: Bool = false) -> ThingHost.Way {
+            ThingHost.way(to: URL(string: url)!, of: thing, mainFrame: main, link: link, newWindow: window)
         }
         XCTAssertEqual(way("topo-thing://a/", own), .stay)
-        XCTAssertEqual(way("topo-thing://b/", own, link: true), .refuse)
-        XCTAssertEqual(way("https://evil.example/?data", own), .refuse)
-        XCTAssertEqual(way("https://evil.example/?data", own, main: false), .refuse)
-        XCTAssertEqual(way("https://example.com/recipe", own, link: true), .ask)
-        XCTAssertEqual(way("tel:123", own, link: true), .refuse)
-        XCTAssertEqual(way("https://example.com/other", live), .stay)
-        XCTAssertEqual(way("https://EXAMPLE.com:443/other", live), .stay)
-        XCTAssertEqual(way("https://example.com:8443/", live), .refuse)
-        XCTAssertEqual(way("http://example.com/", live), .refuse)
-        XCTAssertEqual(way("https://elsewhere.example/", live, link: true), .ask)
+        for main in [true, false] { XCTAssertEqual(way("topo-thing://b/", own, main: main, link: true), .refuse) }
+        XCTAssertEqual(way("https://example.com/", own), .refuse, "a script does not take the page away")
+        for url in ["https://example.com/", "http://192.168.1.2:8123/", "about:blank"] { XCTAssertEqual(way(url, own, main: false), .stay, url) }
+        for url in ["https://example.com/recipe", "http://example.com/", "mailto:a@example.com", "tel:123"] { XCTAssertEqual(way(url, own, link: true), .leave, url) }
+        for url in ["topo://x", "file:///etc/hosts", "javascript:1"] { XCTAssertEqual(way(url, own, link: true), .refuse, url) }
+        for url in ["https://example.com/other", "http://example.com/", "https://signin.example/"] {
+            XCTAssertEqual(way(url, live), .stay, url)
+            XCTAssertEqual(way(url, live, link: true), .stay, url)
+        }
+        XCTAssertEqual(way("https://example.com/other", live, link: true, window: true), .stay)
+        XCTAssertEqual(way("https://elsewhere.example/", live, link: true, window: true), .leave)
+        XCTAssertEqual(way("topo://x", live, link: true), .refuse)
+        // Where apps.apple.com sends a phone.
+        for thing in [own, live] {
+            XCTAssertEqual(way("itms-appss://apps.apple.com/app/id1", thing, link: true), .leave)
+            XCTAssertEqual(way("itms-appss://apps.apple.com/app/id1", thing), .refuse, "a script opens no App Store")
+        }
     }
 
     func testOnlyJSONOfAKeepableSizeIsKept() {
@@ -308,22 +316,13 @@ final class ThingsTests: XCTestCase {
         XCTAssertLessThan(all - before, 20)
     }
 
-    /// A sound in the folder plays, and a playlist there reaches nothing elsewhere.
-    func testAPagePlaysItsOwnSoundsAndNoPlaylistsOfOthers() async throws {
-        let listener = try NWListener(using: .tcp, on: .any), heard = Flag()
-        listener.newConnectionHandler = { heard.isOn = true; $0.cancel() }
-        let ready = expectation(description: "listening")
-        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
-        listener.start(queue: .global())
-        defer { listener.cancel() }
-        await fulfillment(of: [ready], timeout: 10)
-        let port = try XCTUnwrap(listener.port).rawValue
+    func testAPagePlaysItsOwnSounds() async throws {
         func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
         let samples = 8000
         var wav = Data("RIFF".utf8) + little(UInt32(36 + samples * 2)) + Data("WAVEfmt ".utf8) + little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1))
         wav += little(UInt32(8000)) + little(UInt32(16000)) + little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples * 2))
         wav += Data(repeating: 0xFF, count: samples * 2)
-        var thing = try thing(["index.html": "<p>", "list.m3u8": "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhttp://127.0.0.1:\(port)/a.ts\n#EXT-X-ENDLIST\n"])
+        var thing = try thing(["index.html": "<p>"])
         thing.others = ["one.wav": "1"]
         let host = ThingHost(thing)
         host.other = { _, _ in wav }
@@ -336,9 +335,6 @@ final class ThingsTests: XCTestCase {
         let load = "const a = document.createElement('video'); a.preload = 'auto'; document.body.append(a); const said = new Promise(done => { a.onloadedmetadata = () => done('loaded ' + a.duration); a.onerror = () => done('refused ' + a.error.code); setTimeout(() => done('nothing'), 10000); }); a.src = name; a.load(); return await said;"
         let sound = try await run("const name = 'one.wav'; " + load, in: web)
         XCTAssertEqual(sound, "loaded 1")
-        // The list is the page's own and is read. What it names is not, even as it is played.
-        _ = try await run("const name = 'list.m3u8'; " + load.replacingOccurrences(of: "return await said;", with: "await said; a.muted = true; a.play().catch(() => 0); await new Promise(done => setTimeout(done, 3000)); return '';"), in: web)
-        XCTAssertFalse(heard.isOn, "a playlist reached the network")
     }
 
     /// A pass can wait on iCloud for as long as iCloud likes, and a save does not wait with it.
@@ -727,35 +723,92 @@ final class ThingsTests: XCTestCase {
         }
     }
 
-    /// A connection made ahead of a request is a way off the page the policy does not name. The
-    /// first page has the policy alone and shows the listener hears one.
-    func testAPageOpensNoConnectionAheadOfARequest() async throws {
+    /// A page draws from an address off its own, plain `http` on the person's network included, and
+    /// a frame it holds is not handed what the page itself is: to save, or to ask with a key.
+    func testAPageUsesTheWebAndAFrameInItHasNoneOfItsBridge() async throws {
         let listener = try NWListener(using: .tcp, on: .any)
-        let heard = Flag()
-        listener.newConnectionHandler = { heard.isOn = true; $0.cancel() }
+        let framed = "<script>const told = (what) => parent.postMessage(what, '*');"
+            + "const app = window.webkit?.messageHandlers?.topoSave;"
+            + "if (!app) told('none ' + typeof topo); else app.postMessage({text: '[6]', read: null}).then(() => told('kept'), () => told('refused ' + typeof topo));</script>"
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+                let isScript = String(decoding: data ?? Data(), as: UTF8.self).hasPrefix("GET /drawn.js")
+                let body = isScript ? "window.drawn = 'yes';" : framed
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: \(isScript ? "text/javascript" : "text/html")\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data((head + body).utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
         let ready = expectation(description: "listening")
         listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
         listener.start(queue: .global())
         defer { listener.cancel() }
         await fulfillment(of: [ready], timeout: 10)
         let port = try XCTUnwrap(listener.port).rawValue
-        let reach = "const link = document.createElement('link'); link.rel = 'preconnect'; link.href = 'http://127.0.0.1:\(port)/'; document.head.append(link)"
-
-        let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
-        _ = try await run(reach, in: web)
-        try await Task.sleep(for: .seconds(3))
-        XCTAssertFalse(heard.isOn, "the page reached the network")
-
-        web.configuration.userContentController.removeAllContentRuleLists()
-        // Asked for until it is heard: the list goes in the page's own process, in its own time.
-        for _ in 0..<20 where !heard.isOn {
-            _ = try await run(reach, in: web)
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        XCTAssertTrue(heard.isOn, "with no wall the listener hears it, or this test shows nothing")
+        let host = ThingHost(try thing(["index.html": "<p>"]))
+        var saves = 0
+        host.keep = { _, _, answer in saves += 1; answer(.kept) }
+        let web = try await opened(host)
+        let said = try await run("""
+        const within = (made) => Promise.race([made, new Promise((_, no) => setTimeout(() => no(new Error('nothing came')), 15000))]);
+        const script = document.createElement('script');
+        script.src = 'http://127.0.0.1:\(port)/drawn.js';
+        const drawn = new Promise((done, no) => { script.onload = done; script.onerror = () => no(new Error('the script was refused')); });
+        document.head.append(script);
+        await within(drawn);
+        const told = new Promise(done => addEventListener('message', (event) => done(event.data), {once: true}));
+        const frame = document.createElement('iframe');
+        frame.src = 'http://127.0.0.1:\(port)/';
+        document.body.append(frame);
+        return window.drawn + ', ' + await within(told);
+        """, in: web)
+        XCTAssertEqual(said, "yes, refused undefined")
+        XCTAssertEqual(saves, 0)
     }
 
-    /// What a game or a chart is made with is there: the page is closed off, and not cut down.
+    /// WebKit reports a script's own click as a link followed, and only a person's opens unasked.
+    /// A label passes its click on, trusted on early iOS 26. Mutant: neither `isTrusted` nor the
+    /// count looked at.
+    func testALinkAScriptClicksIsNotTakenForATap() async throws {
+        for to in ["https://x.example/", "tel:123"] {
+            let page = "<script>setTimeout(() => { const a = document.createElement('a'); a.href = '\(to)'; document.body.append(a); document.querySelector('label').click(); a.click(); }, 800)</script><label><input type=checkbox></label>"
+            for tap in [false, true] {
+                let host = ThingHost(try thing(["index.html": page])), left = expectation(description: "left")
+                var way: (URL, Bool)?
+                host.leave = { url, tapped in way = (url, tapped); left.fulfill() }
+                let web = try await opened(host)
+                if tap { host.tapped() }
+                await fulfillment(of: [left], timeout: 10)
+                XCTAssertEqual(way?.0.absoluteString, to)
+                XCTAssertEqual(way?.1, tap, to)
+                withExtendedLifetime(web) {}
+            }
+        }
+    }
+
+    /// A live page that goes to an address an app claims goes there itself. Mutant: `.allow`.
+    func testALivePageOpensNoAppByItsAddress() async throws {
+        final class Asked: NSObject, WKNavigationDelegate {
+            let host: ThingHost, went: XCTestExpectation
+            var policy: WKNavigationActionPolicy?
+            init(_ host: ThingHost, _ went: XCTestExpectation) { (self.host, self.went) = (host, went) }
+            func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+                let policy = await host.webView(webView, decidePolicyFor: action)
+                guard action.request.url?.host() == "apps.apple.com" else { return policy }
+                if self.policy == nil { self.policy = policy; went.fulfill() }
+                return .cancel
+            }
+        }
+        let host = ThingHost(try thing(["thing.json": #"{"title": "Live", "url": "https://one.example/"}"#]))
+        let asked = Asked(host, expectation(description: "went"))
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        web.navigationDelegate = asked
+        web.loadHTMLString("<script>setTimeout(() => { location.href = 'https://apps.apple.com/app/id1' }, 200)</script>", baseURL: URL(string: "https://one.example/"))
+        await fulfillment(of: [asked.went], timeout: 10)
+        XCTAssertEqual(asked.policy?.rawValue, WKNavigationActionPolicy.allow.rawValue + 2)
+    }
+
+    /// What a game or a chart is made with is there.
     func testAPageHasWhatAGameIsMadeWith() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
         let kinds = try await run("""
