@@ -161,11 +161,12 @@ public enum VaultTransfer {
                 // With its date, which is what says how new it is. The newer of two stands.
                 let date = Self.date(of: from), there = Self.date(of: url(of: relative, under: destination))
                 let stands: Bool
-                if there != nil, let transcript = ThingAgent.transcript(besideAbout: relative) {
+                if let transcript = ThingAgent.transcript(besideAbout: relative),
+                   let theirDate = Self.second(of: url(of: transcript, under: destination)) {
                     // What is said of an agent goes with its transcript, whatever its own date. The transcript
                     // has gone ahead of it, so it goes where this one's is the version there now.
                     let ours = url(of: transcript, under: source), theirs = url(of: transcript, under: destination)
-                    let isOurs = Self.second(of: ours) == Self.second(of: theirs)
+                    let isOurs = Self.second(of: ours) == theirDate
                         && disk.contentsEqual(atPath: plainPath(ours), andPath: plainPath(theirs))
                     stands = !isOurs || disk.contentsEqual(atPath: plainPath(from), andPath: plainPath(url(of: relative, under: destination)))
                 } else {

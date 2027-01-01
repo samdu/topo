@@ -332,6 +332,24 @@ import TopoCoreTesting
         }
     }
 
+    /// Nor does a move put what was said of an older one beside it. Mutant: it goes wherever there is none.
+    @Test func aMovePutsNothingOlderBesideANewerTranscript() async throws {
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            try await inVault { to, _, _ in
+                let folder = to.appendingPathComponent("things/packing/.agents"), file = folder.appendingPathComponent("agent-a1.jsonl")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Data("newer".utf8).write(to: file)
+                try FileManager.default.setAttributes([.modificationDate: then.addingTimeInterval(60)], ofItemAtPath: file.path)
+                _ = try VaultTransfer.copy(from: url, to: to, device: DeviceID("phone"), at: then)
+                #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["agent-a1.jsonl"])
+                #expect(try String(contentsOf: file, encoding: .utf8) == "newer")
+            }
+        }
+    }
+
     /// A transcript that cannot be put in place leaves what was said there as it was, and nothing waiting.
     @Test func aKeepThatCannotReplaceTheTranscriptChangesNothing() async throws {
         try await inVault { url, mirror, _ in
