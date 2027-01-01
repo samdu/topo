@@ -45,7 +45,7 @@ A key the person has in 1Password is named instead of pasted: `item` in `key` is
 
 **The one open goes with what is said.** A turn sent from the chat names the Thing open on that device (`ThingsDesk.open`), beside the chat or behind it, so "look at this" needs no more: a line in the turn's text under the spoken mark (`OpenThing`, written and read by `SpokenMark`), which the mind on either side is given in words of its own (`SpokenTurn.open`) and the transcript does not show. The shelf names none, and neither does a widget's or a share's turn, a photo or file added in the chat among them. A Thing's title can be someone else's, so brackets and quotes in it are written as others (`OpenThing.init`), and it cannot end the line. A build that predates it shows the line as written.
 
-**A live page** is an `http` or `https` address in a web view. It goes where it leads, so a sign-in on another host works, but a link that asks for a new window on another host opens in the browser; opening the Thing again from the shelf goes back to its address. Every live page shares one store that is not kept (`ThingSession`), so a sign-in on one lasts until Topo is closed or the login ends.
+**A live page** is an `http` or `https` address in a web view. It goes where it leads, so a sign-in on another host works, but a link that asks for a new window on another host opens in the browser, and no address it goes to opens another app (`ThingHost.within`); opening the Thing again from the shelf goes back to its address. Every live page shares one store that is not kept (`ThingSession`), so a sign-in on one lasts until Topo is closed or the login ends.
 
 ## Where it goes
 

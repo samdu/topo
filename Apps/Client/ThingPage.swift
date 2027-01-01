@@ -437,6 +437,11 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         return link && (web || ["mailto", "tel", "sms"].contains(kind)) ? .leave : .refuse
     }
 
+    /// Goes there in the page. By `.allow`, WebKit opens the app that claims an address on another host,
+    /// the App Store among them, for a script as for a tap. This is its
+    /// `_WKNavigationActionPolicyAllowWithoutTryingAppLink`, which has no public name.
+    static let within = WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
         // A link for a new window has no frame, and there is no other window: it is a way off.
@@ -444,7 +449,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         switch Self.way(to: url, of: thing, mainFrame: main, link: action.navigationType == .linkActivated,
                         newWindow: action.targetFrame == nil) {
         case .stay:
-            guard action.targetFrame == nil else { return .allow }
+            guard action.targetFrame == nil else { return Self.within }
             webView.load(action.request)
         case .leave:
             let asked = tap.map { ContinuousClock.now - $0 < Self.tapLasts } ?? false

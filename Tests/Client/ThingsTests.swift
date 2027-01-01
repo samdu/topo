@@ -781,6 +781,28 @@ final class ThingsTests: XCTestCase {
         }
     }
 
+    /// A live page that goes to an address an app claims goes there itself. Mutant: `.allow`.
+    func testALivePageOpensNoAppByItsAddress() async throws {
+        final class Asked: NSObject, WKNavigationDelegate {
+            let host: ThingHost, went: XCTestExpectation
+            var policy: WKNavigationActionPolicy?
+            init(_ host: ThingHost, _ went: XCTestExpectation) { (self.host, self.went) = (host, went) }
+            func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+                let policy = await host.webView(webView, decidePolicyFor: action)
+                guard action.request.url?.host() == "apps.apple.com" else { return policy }
+                if self.policy == nil { self.policy = policy; went.fulfill() }
+                return .cancel
+            }
+        }
+        let host = ThingHost(try thing(["thing.json": #"{"title": "Live", "url": "https://one.example/"}"#]))
+        let asked = Asked(host, expectation(description: "went"))
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        web.navigationDelegate = asked
+        web.loadHTMLString("<script>setTimeout(() => { location.href = 'https://apps.apple.com/app/id1' }, 200)</script>", baseURL: URL(string: "https://one.example/"))
+        await fulfillment(of: [asked.went], timeout: 10)
+        XCTAssertEqual(asked.policy?.rawValue, WKNavigationActionPolicy.allow.rawValue + 2)
+    }
+
     /// What a game or a chart is made with is there.
     func testAPageHasWhatAGameIsMadeWith() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
