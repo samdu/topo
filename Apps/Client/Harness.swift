@@ -2122,10 +2122,10 @@ final class Harness {
             // The guest is warmed as the chat runs, so it is up by the time the words are; this
             // waits for nothing.
             if let guest, runsMind() { Task { await guest.warm() } }
-            var next = interval
             let hasWork = await passHasWork(by: justRead)
             // Asked again after that wait: a pass begun now would be the next login's.
-            guard self.login == login else { return }
+            guard self.login == login, epoch.isCurrent else { return }
+            var next = interval
             if hasWork {
                 await answerPending()
                 // A turn waiting on this device's place in the order is answered then, not at the

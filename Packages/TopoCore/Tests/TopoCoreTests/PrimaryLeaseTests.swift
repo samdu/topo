@@ -691,6 +691,28 @@ import TopoCoreTesting
         guard case .primary = try await h.acquire() else { Issue.record("should claim"); return }
     }
 
+    /// `ifFree` claims what is nobody's or this device's own, and leaves another device's lease as
+    /// it is, live or lapsed, though the lease was free when it was last asked after.
+    @Test func aClaimOfAFreeLeaseLeavesAnotherDevicesAloneLiveOrLapsed() async throws {
+        let mine = lease(hub), other = lease(phone)
+        guard case .primary = try await mine.acquire(ifFree: true) else { Issue.record("nobody's is free"); return }
+        clock.advance(60)
+        guard case .primary = try await mine.acquire(ifFree: true) else { Issue.record("its own, lapsed, is free"); return }
+        clock.advance(60)
+        #expect(try await mine.isFree())
+        _ = try await other.takeOver()
+        await other.abandon()
+        let before = try #require(await db.current(Lease.recordID))
+        guard case .held(let by) = try await mine.acquire(ifFree: true) else { Issue.record("live"); return }
+        #expect(by.holder == phone)
+        clock.advance(60)
+        guard case .vacant(let last) = try await mine.acquire(ifFree: true) else { Issue.record("lapsed"); return }
+        #expect(last?.holder == phone)
+        #expect(try #require(await db.current(Lease.recordID)).changeTag == before.changeTag, "nothing written")
+        guard case .primary = try await mine.acquire() else { Issue.record("control: any other claim takes it"); return }
+        await mine.abandon()
+    }
+
     /// A claim asked for after an abandon, under a mark of `abandons` taken before it, is refused
     /// with nothing read or written; one under a mark taken since claims as ever.
     @Test func aClaimUnderAMarkFromBeforeAnAbandonIsRefused() async throws {

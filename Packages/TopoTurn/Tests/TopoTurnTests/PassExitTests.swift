@@ -297,6 +297,62 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         await pad.abandon()
     }
 
+    /// This device was the last to answer as the pass asked, and then a pad claims before the pass
+    /// does, and is still there or has lapsed: the mind has moved there, and unasked words do not
+    /// bring it back. Mutant: the claim made without `ifFree`.
+    @Test(arguments: [true, false])
+    func wordsSaidUnaskedClaimNothingFromADeviceThatRanTheMindSinceTheyAsked(lapsed: Bool) async throws {
+        let inner = InMemoryRecordDatabase(), store = Meanwhile(inner), clock = Elapsed()
+        let log = TurnLog(database: inner)
+        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        _ = try await log.writer(for: DeviceID("pad")).append(.assistant, "a1", parents: [p1.ref])
+        let brain = ScriptedBrain(.success("never"))
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        let (runner, lease) = try await makeRunner(database: store, brain: brain, clock: clock)
+        guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
+        clock.advance(60)
+        store.afterTheNextLookAtTheLease { try await padRuns(inner, clock, lapses: lapsed) }
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(store.ran, "control: the pad claimed inside the pass")
+        #expect(try await inner.fetch(Lease.recordID).flatMap(Lease.init(record:))?.holder == DeviceID("pad"))
+        #expect(try await log.read().ordered.map(\.text) == ["q1", "a1"])
+        #expect(brain.says != nil, "the words wait")
+        await lease.abandon()
+    }
+
+    /// A pad takes the lease and stops, and the lease lapses when it `lapses`.
+    private func padRuns(_ store: InMemoryRecordDatabase, _ clock: Elapsed, lapses: Bool) async throws {
+        let pad = PrimaryLease(database: store, device: DeviceID("pad"), endpoint: nil, probe: NoSocketProbe(),
+                               now: clock.now, monotonic: clock.uptime, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        guard case .primary = try await pad.takeOver() else { Issue.record("the pad should claim"); return }
+        await pad.abandon()
+        if lapses { clock.advance(60) }
+    }
+
+    /// Does something once, after a fetch of the lease was answered and before its caller has the
+    /// answer.
+    private final class Meanwhile: ForwardingDatabase, @unchecked Sendable {
+        typealias Act = @Sendable () async throws -> Void
+        let base: any RecordDatabase
+        private let lock = NSLock()
+        private var act: Act?
+        private var done = false
+        init(_ base: any RecordDatabase) { self.base = base }
+        var ran: Bool { lock.withLock { done } }
+        func afterTheNextLookAtTheLease(_ act: @escaping Act) { lock.withLock { self.act = act } }
+        func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+            let found = try await base.fetch(ids)
+            guard ids.contains(Lease.recordID) else { return found }
+            let due = lock.withLock { () -> Act? in
+                defer { act = nil }
+                if act != nil { done = true }
+                return act
+            }
+            try await due?()
+            return found
+        }
+    }
+
     /// The log's fetch by ID fails once the renewal has landed: the pass throws, the brain unasked.
     @Test func aProbeThatFailsAfterTheRenewalAsksTheBrainNothing() async throws {
         let store = InMemoryRecordDatabase()
