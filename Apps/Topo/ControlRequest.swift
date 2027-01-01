@@ -256,8 +256,12 @@ final class LocalNetworkAccess {
     /// Whether a check's connection landed on a local address over Wi-Fi or Ethernet. A VPN home
     /// reaches the same address with the access refused, being no local network (TN3179).
     nonisolated static func landedOnLAN(_ path: NWPath?) -> Bool {
-        guard let path, landedLocal(path.remoteEndpoint) else { return false }
-        return (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)) && !path.usesInterfaceType(.other)
+        guard let path else { return false }
+        return landedOnLAN(path.remoteEndpoint, over: path.usesInterfaceType)
+    }
+
+    nonisolated static func landedOnLAN(_ endpoint: NWEndpoint?, over uses: (NWInterface.InterfaceType) -> Bool) -> Bool {
+        landedLocal(endpoint) && (uses(.wifi) || uses(.wiredEthernet)) && !uses(.other)
     }
 
     /// Asks for access to `url`'s host if it may be local: now when the app is in front, else at
@@ -305,8 +309,8 @@ final class LocalNetworkAccess {
     /// An ask for a hub's endpoint is under way: a second turn meanwhile asks nothing.
     private var askingHub = false
 
-    /// How long an ask watches its connection for the person's answer.
-    static let askBound: Duration = .seconds(30)
+    /// How long an ask watches its connection for the person's answer; a suite hands its own.
+    var askBound: Duration = .seconds(30)
 
     /// The system refused a connection to a hub for local network access: an access kept as allowed was
     /// turned off. Only with the app in front, and the next nudge checks it again.
@@ -379,8 +383,8 @@ final class LocalNetworkAccess {
         // connection still refused for local network access with the app in front again is the
         // person's refusal; with the app not in front the prompt may still be up, and nothing is
         // recorded.
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.askBound)
+        Task { @MainActor [weak self, askBound] in
+            try? await Task.sleep(for: askBound)
             if recheck, !ask.done { Perf.mark("localNetwork.check \(ask.refused ? "refused" : "unanswered")") }
             finish(ask.refused && self?.isActive() == true ? .denied : nil)
         }

@@ -238,6 +238,21 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertFalse(LocalNetworkAccess.landedLocal(nil))
     }
 
+    /// A check says the access is allowed only from a local address over Wi-Fi or Ethernet, and not through a
+    /// VPN, which reaches one with the access refused. Mutants: never; the VPN let by.
+    func testACheckLandsOverWiFiOrEthernetAlone() {
+        let hub = NWEndpoint.hostPort(host: .ipv4(IPv4Address("192.168.1.214")!), port: 8123)
+        let away = NWEndpoint.hostPort(host: .ipv4(IPv4Address("93.184.216.34")!), port: 443)
+        func landed(_ endpoint: NWEndpoint?, _ over: NWInterface.InterfaceType...) -> Bool { LocalNetworkAccess.landedOnLAN(endpoint, over: over.contains) }
+        XCTAssertTrue(landed(hub, .wifi))
+        XCTAssertTrue(landed(hub, .wiredEthernet))
+        XCTAssertFalse(landed(hub, .other))
+        XCTAssertFalse(landed(hub, .wifi, .other))
+        XCTAssertFalse(landed(hub, .cellular))
+        XCTAssertFalse(landed(away, .wifi))
+        XCTAssertFalse(landed(nil, .wifi))
+    }
+
     /// A `LocalNetworkAccess` over defaults of its own, with a refusal kept or `kept`, the app in front or
     /// not. The simulator has no local network privacy (TN3179), so a refusal is only ever the
     /// kept one here, and a listener on loopback stands for the hub.
@@ -331,16 +346,57 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertEqual(access.state, .denied)
     }
 
-    /// One check at a time, and no nudge waits on it: while one hangs on a hub that never answers
+    /// A nudge is answered with its check still under way. Mutant: the check waited for.
+    func testANudgeDoesNotWaitForItsCheck() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        let held = OSAllocatedUnfairLock(initialState: false), gate = DispatchSemaphore(value: 0)
+        access.checkLanded = { _ in
+            held.withLock { $0 = true }
+            _ = gate.wait(timeout: .now() + 20)
+            return true
+        }
+        let answer = await access.askForHub(host: "127.0.0.1", port: server.port)
+        XCTAssertEqual(answer, .denied)
+        let reached = try await wait { held.withLock { $0 } }
+        XCTAssertTrue(reached, "no check began")
+        XCTAssertEqual(access.state, .denied, "the check had ended before it was let go")
+        gate.signal()
+        let allowed = try await wait { access.state == .allowed }
+        XCTAssertTrue(allowed)
+    }
+
+    /// A check nothing answers is given up on at the ask's bound, and the next nudge makes another. Mutant:
+    /// the bound's end not taken.
+    func testACheckNothingAnswersEndsAtTheBound() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        access.checkLanded = { $0 != nil }
+        access.askBound = .milliseconds(300)
+        _ = await access.askForHub(host: "192.0.2.1", port: 9)
+        access.askBound = .seconds(30)
+        let allowed = try await asked(access, at: server.port)
+        XCTAssertTrue(allowed, "the check that hung was the last")
+    }
+
+    /// Nudges until the access is allowed, or ten seconds.
+    private func asked(_ access: LocalNetworkAccess, at port: UInt16) async throws -> Bool {
+        let end = ContinuousClock.now + .seconds(10)
+        while access.state != .allowed, .now < end {
+            _ = await access.askForHub(host: "127.0.0.1", port: port)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return access.state == .allowed
+    }
+
+    /// One check at a time: while one hangs on a hub that never answers
     /// (an address kept for documentation) another begins nothing, and coming forward replaces it.
     func testOneCheckAtATimeReplacedAtTheForeground() async throws {
         let server = try await server(.stall)
         let access = try refusedAccess()
         access.checkLanded = { $0 != nil }
-        let started = ContinuousClock.now
         _ = await access.askForHub(host: "192.0.2.1", port: 9)
         _ = await access.askForHub(host: "127.0.0.1", port: server.port)
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10), "a nudge waited on the check")
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(server.connected, 0, "a second check began beside the first")
         access.becameActive(hub: ("127.0.0.1", server.port))
