@@ -1349,7 +1349,7 @@ enum ChatColumnRoom {
 }
 
 /// The way back to the newest turn, while the chat offers it (`JumpToLatest`): a button over the bottom
-/// of the transcript, drawn as the control that sends a turn again is, pressed to scroll to its end. It
+/// of the transcript, drawn as the control that sends a turn again is, in the flanks' ink, pressed to scroll to its end. It
 /// fades in and out, and comes and goes at once where motion is reduced.
 struct WayBack: View {
     var shown: Bool
@@ -1361,10 +1361,12 @@ struct WayBack: View {
         // A stack that stays, so that there is something to animate the button's coming and going in.
         VStack(spacing: 0) {
             if shown {
-                Button(action: press) { Image(systemName: look.composer.flank.jump) }
+                // The mark's room is what makes the button the 44 points a thumb needs.
+                Button(action: press) { Image(systemName: look.composer.flank.jump).frame(width: 26, height: 26) }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.circle)
                     .controlSize(.large)
+                    .tint(look.composer.flank.ink)
                     // The turns scroll behind it, and its own fill lets them through.
                     .background(Color(.systemBackground), in: Circle())
                     .accessibilityLabel("Jump to the newest message")

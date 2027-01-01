@@ -191,6 +191,8 @@ final class TopoPlacementTests: XCTestCase {
         let app = ChatReading.launch(transcript: "full", tuning: "", look: #"{"composer": {"jumpScreens": 0.25}}"#)
         let microphone = ChatReading.microphone(app), jump = app.buttons["chat-jump"], transcript = app.scrollViews.firstMatch
         XCTAssertTrue(microphone.waitForExistence(timeout: 60))
+        // Up the screen and back, so that wherever the fixture opens the reader has left the end.
+        transcript.swipeUp(velocity: .fast)
         transcript.swipeDown(velocity: .fast)
         transcript.swipeDown(velocity: .fast)
         XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered at the top")
