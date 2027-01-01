@@ -497,6 +497,8 @@ struct TranscriptView: View {
         // While a layout is settling the end moves with it, and an animation is aimed at where it was.
         let animated = animated && made.settle == nil
         made.askedToEnd = animated ? .now : .distantPast
+        #else
+        let fits = false
         #endif
         if animated {
             withAnimation { proxy.scrollTo(end, anchor: fits ? nil : .bottom) }
