@@ -459,6 +459,7 @@ struct TopoApp: App {
                 // Said in the audio log beside the interruption the lock posts, so a run says
                 // which of the two the lock reached first.
                 AudioLog.say("scene \(phase)")
+                harness.inFront = phase != .background
                 audio.warmRecord(phase == .active)
                 if phase == .active {
                     Perf.mark("scene.active")

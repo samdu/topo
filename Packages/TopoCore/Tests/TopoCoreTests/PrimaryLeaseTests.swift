@@ -123,6 +123,26 @@ import TopoCoreTesting
         #expect(await eventually { await ticker.sleeping == 1 })
     }
 
+    /// One renewal that fails does not lose the lease. Mutant: the next one an interval later, past
+    /// the duration.
+    @Test func aFailedHeartbeatIsTriedAgainInsideTheDuration() async throws {
+        let refusing = RefusesSaves(base: db), waits = Waits(clock)
+        let p = PrimaryLease(database: refusing, device: phone, endpoint: nil, probe: StubProbe.allAlive,
+                             now: clock.read, monotonic: clock.uptime, sleep: waits.sleep)
+        _ = try await p.acquire()
+        await refusing.refuseNext()
+        await waits.allow(1)
+        #expect(await eventually { await refusing.refused == 1 })
+        // The request took its time to fail.
+        clock.advance(1)
+        let due = clock.now + 1 + 10
+        await waits.allow(1)
+        #expect(await eventually { await p.held?.expiresAt == due })
+        #expect(await p.held?.epoch == 1)
+        #expect(await p.isPrimary())
+        #expect(await eventually { await waits.asked == [5, 1, 5] })
+    }
+
     @Test func heartbeatLoopEndsWhenDisplaced() async throws {
         let hubTicker = Ticker()
         let h = lease(hub, ticker: hubTicker)
@@ -1467,5 +1487,46 @@ import TopoCoreTesting
         #expect(by.holder == hub)
         #expect(!(await p.isPrimary()))
         #expect(await mover.isPrimary())
+    }
+}
+
+/// Refuses one save when told to, as iCloud does for a moment.
+private actor RefusesSaves: ForwardingDatabase {
+    let base: any RecordDatabase
+    private var refusing = false
+    private(set) var refused = 0
+    init(base: any RecordDatabase) { self.base = base }
+    func refuseNext() { refusing = true }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        if refusing {
+            refusing = false
+            refused += 1
+            throw RecordDatabaseError.unavailable(underlying: CancellationError())
+        }
+        return try await base.save(records)
+    }
+}
+
+/// The heartbeat loop's sleep: each wait it is allowed moves the clock by what was asked for.
+private actor Waits {
+    private let clock: ManualClock
+    private(set) var asked: [TimeInterval] = []
+    private var allowed = 0
+    private var parked: CheckedContinuation<Void, Never>?
+    init(_ clock: ManualClock) { self.clock = clock }
+
+    nonisolated var sleep: @Sendable (TimeInterval) async throws -> Void { { [self] in await self.wait($0) } }
+
+    private func wait(_ seconds: TimeInterval) async {
+        asked.append(seconds)
+        if allowed == 0 { await withCheckedContinuation { parked = $0 } }
+        allowed -= 1
+        clock.advance(seconds)
+    }
+
+    func allow(_ waits: Int) {
+        allowed += waits
+        parked?.resume()
+        parked = nil
     }
 }

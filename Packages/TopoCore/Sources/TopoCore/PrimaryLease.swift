@@ -86,6 +86,10 @@ public struct LeaseTiming: Hashable, Sendable {
     /// and is claimed afresh by the next turn or batch.
     public var patience: TimeInterval { max(duration - heartbeat - 1, 1) }
 
+    /// How soon a heartbeat that failed is tried again. A whole interval later would be past the
+    /// duration, so one failed request would lose the lease.
+    public var retry: TimeInterval { min(1, heartbeat) }
+
     public static let standard = LeaseTiming()
 }
 
@@ -884,13 +888,15 @@ public actor PrimaryLease {
     /// by then is nil or a later loop's.
     private func runHeartbeats(_ loop: Int) async {
         defer { if generation == loop { heartbeatTask = nil } }
+        var next = timing.heartbeat
         while heldRecord != nil, generation == loop, !Task.isCancelled {
-            do { try await sleep(timing.heartbeat) } catch { return }
+            do { try await sleep(next) } catch { return }
             guard heldRecord != nil, generation == loop else { return }
             // A transport failure is not a lost lease; the local expiry decides.
             let began = monotonic()
             let outcome: String
             do { outcome = try await heartbeat() ? "held" : "lost" } catch { outcome = "failed" }
+            next = outcome == "failed" ? timing.retry : timing.heartbeat
             Perf.mark("lease.heartbeat \(outcome) ms=\(Int((monotonic() - began) * 1000))")
         }
     }

@@ -2836,6 +2836,85 @@ final class HarnessIntegrationTests: XCTestCase {
         }
     }
 
+    /// The phone runs the mind with a Mac in the log, and its lease lapses with Topo in front.
+    /// Mutants: nothing taking it back, so the Mac is first for the next turn; one that lapsed
+    /// while the app was away taken back; and the Mac's claim taken from it.
+    func testALeaseThatLapsesInFrontIsTakenBackAndOneThatLapsesAwayIsNot() async throws {
+        let db = InMemoryRecordDatabase(), clock = LeaseClock(), beats = Beats(), me = DeviceID("ios-me")
+        let log = TurnLog(database: db), mac = DeviceID("mac-" + UUID().uuidString.lowercased())
+        try await limb(db, "one")
+        _ = try await log.writer(for: mac).append(.assistant, "one back", continuing: try await log.read())
+        let phone = harness(db, device: me, defaults: makeDefaults(), transport: ScriptedTransport((200, reply("two back"))),
+                            pause: { try await beats.pause($0) })
+        let lease = PrimaryLease(database: db, device: me, endpoint: nil, answers: true, probe: HolderProbe(for: me),
+                                 now: { clock.wall }, monotonic: { clock.elapsed }, sleep: parked)
+        phone.adopt(lease)
+        phone.inFront = true
+        let took = await phone.runHere()
+        XCTAssertTrue(took)
+        let loop = Task { await phone.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        try await eventually("the first pass") { await beats.passes == 1 }
+
+        // In front, by the loop.
+        clock.advance(60)
+        var holds = await lease.isPrimary()
+        XCTAssertFalse(holds, "control: the lease never lapsed")
+        await beats.tick()
+        try await eventually("the second pass") { await beats.passes == 2 }
+        holds = await lease.isPrimary()
+        XCTAssertTrue(holds)
+
+        // In front, by a send before the loop's next pass.
+        clock.advance(60)
+        await phone.send("two")
+        XCTAssertEqual(phone.turns.last?.text, "two back")
+        XCTAssertEqual(phone.turns.last?.ref.device, me)
+
+        // Away.
+        phone.inFront = false
+        clock.advance(60)
+        phone.inFront = true
+        await beats.tick()
+        try await eventually("the pass back in front") { await beats.passes == 3 }
+        holds = await lease.isPrimary()
+        XCTAssertFalse(holds)
+
+        // In front, with the Mac having claimed.
+        let again = await phone.runHere()
+        XCTAssertTrue(again)
+        try await eventually("the pass after the take") { await beats.passes == 4 }
+        clock.advance(60)
+        let macs = PrimaryLease(database: db, device: mac, endpoint: nil, answers: true, probe: HolderProbe(for: mac),
+                                now: { clock.wall }, monotonic: { clock.elapsed }, sleep: parked)
+        guard case .primary = try await macs.acquire() else { return XCTFail("claim") }
+        await beats.tick()
+        try await eventually("the pass after the claim") { await beats.passes == 5 }
+        let holder = await db.current(Lease.recordID).flatMap(Lease.init(record:))?.holder
+        XCTAssertEqual(holder, mac)
+    }
+
+    /// A harness no scene has put in front, as a Shortcut's in the background: its lapsed lease is
+    /// left. Mutant: in front until told otherwise.
+    func testALeaseThatLapsesWithNoSceneInFrontIsLeft() async throws {
+        let db = InMemoryRecordDatabase(), clock = LeaseClock(), beats = Beats(), me = DeviceID("ios-me")
+        let phone = harness(db, device: me, defaults: makeDefaults(), transport: ScriptedTransport(),
+                            pause: { try await beats.pause($0) })
+        let lease = PrimaryLease(database: db, device: me, endpoint: nil, answers: true, probe: HolderProbe(for: me),
+                                 now: { clock.wall }, monotonic: { clock.elapsed }, sleep: parked)
+        phone.adopt(lease)
+        let took = await phone.runHere()
+        XCTAssertTrue(took)
+        let loop = Task { await phone.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        try await eventually("the first pass") { await beats.passes == 1 }
+        clock.advance(60)
+        await beats.tick()
+        try await eventually("the second pass") { await beats.passes == 2 }
+        let holds = await lease.isPrimary()
+        XCTAssertFalse(holds)
+    }
+
     // MARK: The answering loop
 
     /// A login begins over the chat: the next chat's loop starts while the last one's is still in
@@ -4476,6 +4555,15 @@ private func reply(_ text: String) -> String {
 
 
 private struct Unexpected: Error {}
+
+/// A lease's two clocks, moved together by the test.
+private final class LeaseClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var passed: TimeInterval = 1_000
+    var elapsed: TimeInterval { lock.withLock { passed } }
+    var wall: Date { Date(timeIntervalSince1970: 1_800_000_000 + elapsed) }
+    func advance(_ seconds: TimeInterval) { lock.withLock { passed += seconds } }
+}
 
 /// A heartbeat loop that never beats inside a test: the lease is renewed by the turns themselves.
 private let parked: @Sendable (TimeInterval) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }
