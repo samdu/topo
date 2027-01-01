@@ -525,8 +525,9 @@ public actor VaultMirror {
     /// The text as a file of that name in that folder, landed the way an editor's save is:
     /// written whole beside it and renamed over it, so nobody ever reads half of it. Both
     /// steps are made through the folder's descriptor, so no part of the way to the file is
-    /// resolved again at the moment it is written.
-    static func place(_ data: Data, as name: String, in folder: Int32,
+    /// resolved again at the moment it is written. `date`, where there is one, is the file's from
+    /// the moment it is there.
+    static func place(_ data: Data, as name: String, in folder: Int32, dated date: Date? = nil,
                       check: () throws -> Void = {}) rethrows -> Bool {
         let temporary = Self.scratchPrefix + UUID().uuidString
         let descriptor = openat(folder, temporary, O_WRONLY | O_CREAT | O_EXCL, 0o600)
@@ -540,6 +541,10 @@ public actor VaultMirror {
                 return write(descriptor, base.advanced(by: written), buffer.count - written)
             }
             if count > 0 { written += count } else { wrote = false }
+        }
+        if wrote, let date {
+            let time = timespec(tv_sec: Int(date.timeIntervalSince1970), tv_nsec: 0)
+            wrote = futimens(descriptor, [time, time]) == 0
         }
         if wrote { wrote = fsync(descriptor) == 0 }
         close(descriptor)
@@ -817,11 +822,10 @@ public actor VaultMirror {
             var there = stat()
             if fstatat(descriptor, name, &there, AT_SYMLINK_NOFOLLOW) == 0, there.st_mode & S_IFMT == S_IFREG,
                TimeInterval(there.st_mtimespec.tv_sec) > agent.changed.timeIntervalSince1970 { return true }
-            guard try Self.place(transcript, as: name, in: descriptor, check: cancellation.check) else { return false }
-            let time = timespec(tv_sec: Int(agent.changed.timeIntervalSince1970), tv_nsec: 0)
-            _ = utimensat(descriptor, name, [time, time], AT_SYMLINK_NOFOLLOW)
-            // Last, since it is what lists the agent.
-            return try Self.place(Data(agent.about.utf8), as: ThingAgent.about(agent.id), in: descriptor, check: cancellation.check)
+            // The transcript last: its date is what says this version is kept, so one cut off before it is kept again.
+            guard try Self.place(Data(agent.about.utf8), as: ThingAgent.about(agent.id), in: descriptor, dated: agent.changed,
+                                 check: cancellation.check) else { return false }
+            return try Self.place(transcript, as: name, in: descriptor, dated: agent.changed, check: cancellation.check)
         }
     }
 

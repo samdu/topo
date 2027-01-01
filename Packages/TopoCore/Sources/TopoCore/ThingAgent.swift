@@ -38,6 +38,11 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     public static func transcript(_ id: String) -> String { "agent-\(id).jsonl" }
     public static func about(_ id: String) -> String { "agent-\(id).meta.json" }
 
+    /// The path of the transcript beside a file that says what an agent is; nil for any other file.
+    static func transcript(besideAbout path: String) -> String? {
+        path.hasSuffix(".meta.json") ? path.dropLast(".meta.json".count) + ".jsonl" : nil
+    }
+
     /// The id in the name of a file that says what an agent is.
     public static func id(ofAbout name: String) -> String? {
         guard let match = name.wholeMatch(of: /agent-(.+)\.meta\.json/), isID(String(match.1)) else { return nil }

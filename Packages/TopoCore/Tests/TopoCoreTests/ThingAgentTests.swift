@@ -189,4 +189,62 @@ import TopoCoreTesting
             }
         }
     }
+
+    /// The two files of an agent are of one version, whatever the date of the one that says what it is. Mutant:
+    /// each of the two judged by its own.
+    @Test func aMoveTakesAnAgentsTwoFilesTogether() async throws {
+        func agent(_ purpose: String, at seconds: TimeInterval) throws -> ThingAgent {
+            try #require(ThingAgent(id: "a1", about: #"{"description":"things/packing: \#(purpose)"}"#, changed: then.addingTimeInterval(seconds), bytes: 2))
+        }
+        func saidLast(_ url: URL, at seconds: TimeInterval) throws {
+            try FileManager.default.setAttributes([.modificationDate: then.addingTimeInterval(seconds)],
+                                                  ofItemAtPath: url.appendingPathComponent("things/packing/.agents/agent-a1.meta.json").path)
+        }
+        // Of one date and with other words in it, the one there stands, with what is said of it.
+        for (here, there, stands) in [(0.0, 60.0, "there"), (60, 0, "here"), (60, 60, "there")] {
+            for (ours, theirs) in [(100.0, 70.0), (70, 100)] {
+                try await inVault { url, mirror, _ in
+                    try makeThing(in: url)
+                    #expect(try await mirror.keep(agent("here", at: here), transcript: Data("{}".utf8)))
+                    try saidLast(url, at: ours)
+                    try await inVault { to, moved, _ in
+                        try makeThing(in: to)
+                        #expect(try await moved.keep(agent("there", at: there), transcript: Data("[]".utf8)))
+                        try saidLast(to, at: theirs)
+                        _ = try VaultTransfer.copy(from: url, to: to, device: DeviceID("phone"), at: then)
+                        let kept = try #require(try await moved.agents(of: "packing").first)
+                        #expect(kept.purpose == stands, "\(here) \(there) \(ours) \(theirs)")
+                        #expect(kept.changed == then.addingTimeInterval(max(here, there)))
+                        #expect(try await moved.transcript(of: kept) == Data((stands == "here" ? "{}" : "[]").utf8))
+                    }
+                }
+            }
+        }
+        // A move cut off between the two, and made again.
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            #expect(try await mirror.keep(agent("here", at: 60), transcript: Data("{}".utf8)))
+            try await inVault { to, moved, _ in
+                try makeThing(in: to)
+                #expect(try await moved.keep(agent("there", at: 60), transcript: Data("{}".utf8)))
+                _ = try VaultTransfer.copy(from: url, to: to, device: DeviceID("phone"), at: then)
+                #expect(try await moved.agents(of: "packing").first?.purpose == "here")
+                let again = try VaultTransfer.copy(from: url, to: to, device: DeviceID("phone"), at: then)
+                #expect(again.copied == [])
+            }
+        }
+    }
+
+    /// Dated as the agent is from the moment it is there.
+    @Test func bothFilesAreDatedAsTheAgentIs() async throws {
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            for name in ["agent-a1.jsonl", "agent-a1.meta.json"] {
+                let path = url.appendingPathComponent("things/packing/.agents/\(name)").path
+                #expect(try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date == then)
+            }
+        }
+    }
 }

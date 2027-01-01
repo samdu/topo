@@ -12,7 +12,8 @@ import TopoTools
 /// until a sign-out: a transcript can be kept long after the app that answered has closed.
 final class AnsweredSecrets: @unchecked Sendable {
     static let shared = AnsweredSecrets()
-    /// The most kept, in bytes of all of them, the oldest let go first.
+    /// The most kept, in bytes of all of them, the oldest let go first. One larger by itself, a file and
+    /// no key, is not remembered, and lets none of the others go.
     static let most = 512 * 1024
 
     private let item: KeychainItem
@@ -28,6 +29,7 @@ final class AnsweredSecrets: @unchecked Sendable {
     /// Never fails the call the value is for: one the keychain refuses is known until the app closes, and
     /// is written at the next chance.
     func remember(_ value: String) {
+        guard value.utf8.count <= Self.most else { return TopoLog(.cloud).notice("answered secrets: one too large to be remembered") }
         lock.withLock {
             waiting.removeAll { $0 == value }
             waiting.append(value)
@@ -52,7 +54,7 @@ final class AnsweredSecrets: @unchecked Sendable {
         guard !waiting.isEmpty else { return kept }
         var all = kept.filter { !waiting.contains($0) } + waiting
         var bytes = all.reduce(0) { $0 + $1.utf8.count }
-        while bytes > Self.most, all.count > 1 { bytes -= all.removeFirst().utf8.count }
+        while bytes > Self.most { bytes -= all.removeFirst().utf8.count }
         do {
             try item.write(JSONEncoder().encode(all))
             (values, waiting) = (all, [])

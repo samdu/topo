@@ -158,7 +158,18 @@ public enum VaultTransfer {
             if ThingAgent.isKept(relative) {
                 // With its date, which is what says how new it is. The newer of two stands.
                 let date = Self.date(of: from), there = Self.date(of: url(of: relative, under: destination))
-                if let there, there >= date ?? .distantPast {
+                let stands: Bool
+                if there != nil, let transcript = ThingAgent.transcript(besideAbout: relative) {
+                    // What is said of an agent goes with its transcript, whatever its own date. The transcript
+                    // has gone ahead of it, so it goes where this one's is the version there now.
+                    let ours = url(of: transcript, under: source), theirs = url(of: transcript, under: destination)
+                    let isOurs = Self.second(of: ours) == Self.second(of: theirs)
+                        && disk.contentsEqual(atPath: plainPath(ours), andPath: plainPath(theirs))
+                    stands = !isOurs || disk.contentsEqual(atPath: plainPath(from), andPath: plainPath(url(of: relative, under: destination)))
+                } else {
+                    stands = there.map { $0 >= date ?? .distantPast } ?? false
+                }
+                if stands {
                     outcome.identical.append(relative)
                 } else {
                     try place(data, at: relative, under: destination, dated: date)
@@ -256,6 +267,9 @@ public enum VaultTransfer {
     private static func date(of file: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: file.path(percentEncoded: false)))?[.modificationDate] as? Date
     }
+
+    /// To the second, which is what an agent's date is kept to (`ThingAgent.changed`).
+    private static func second(of file: URL) -> Int? { date(of: file).map { Int($0.timeIntervalSince1970.rounded(.down)) } }
 
     /// What one folder holds: the files to carry, and the names left alone.
     ///
