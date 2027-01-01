@@ -822,6 +822,7 @@ final class MascotGeometryTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             window.layoutIfNeeded()
         }
+        if atEnd, let s = find(UIScrollView.self, in: window) { print("[probe] mascot offset \(s.contentOffset.y) content \(s.contentSize.height) bounds \(s.bounds.height) insets \(s.adjustedContentInset) | \(TranscriptView.MadeRows.log.joined(separator: "; "))"); TranscriptView.MadeRows.log = [] }
         let canvas = find(MascotCanvas.self, in: window)
         // The field the caller waits for, up to five seconds: a text's lines are reported after it
         // is drawn (`MascotLines`), so on a loaded runner a field read at a fixed time can still

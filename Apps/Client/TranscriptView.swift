@@ -82,6 +82,8 @@ struct TranscriptView: View {
     @State private var layouts = KeptLayouts()
 
     @MainActor final class MadeRows {
+        nonisolated(unsafe) static var variant = 0
+        nonisolated(unsafe) static var log: [String] = []
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
         #if os(iOS)
@@ -452,6 +454,7 @@ struct TranscriptView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { made.settle?() }
                 return
             }
+            if MadeRows.variant == 3 { return }
             scroll(proxy, animated: false)
         case .row(let id, let down):
             guard let frame = made.frames[id] else {
@@ -485,7 +488,9 @@ struct TranscriptView: View {
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
         #if os(iOS)
-        if made.top.id != nil { made.top.id = nil }
+        if MadeRows.variant != 2, made.top.id != nil { made.top.id = nil }
+        MadeRows.log.append("scroll animated=\(animated) settle=\(made.settle != nil) below=\(Int(made.seen.below)) content=\(Int(made.seen.content)) seen=\(Int(made.seen.size.height))")
+        let fits = MadeRows.variant == 4 && made.seen.content > 0 && made.seen.content <= made.seen.size.height
         made.place = .end
         // To this end: one put in place in a pass before a turn landed knows only the turns before it.
         if made.settle != nil { (made.settle, made.last) = ({ put(proxy) }, lastRow) }
@@ -494,9 +499,9 @@ struct TranscriptView: View {
         made.askedToEnd = animated ? .now : .distantPast
         #endif
         if animated {
-            withAnimation { proxy.scrollTo(end, anchor: .bottom) }
+            withAnimation { proxy.scrollTo(end, anchor: fits ? nil : .bottom) }
         } else {
-            proxy.scrollTo(end, anchor: .bottom)
+            proxy.scrollTo(end, anchor: fits ? nil : .bottom)
         }
     }
 }
@@ -509,7 +514,9 @@ struct TranscriptView: View {
 private struct TopRowStays: ViewModifier {
     @Bindable var top: TopRow
 
-    func body(content: Content) -> some View { content.scrollPosition(id: $top.id, anchor: .top) }
+    @ViewBuilder func body(content: Content) -> some View {
+        if TranscriptView.MadeRows.variant == 1 { content } else { content.scrollPosition(id: $top.id, anchor: .top) }
+    }
 }
 
 /// Observed by `TopRowStays` alone, so a row passing the top runs nothing of the transcript.
@@ -534,6 +541,7 @@ enum ReaderPlace: Equatable {
         var size: CGSize
         /// How much of the content is below what is seen.
         var below: CGFloat
+        var content: CGFloat = 0
     }
 
     static func of(_ frames: [AnyHashable: CGRect], seen: Seen) -> ReaderPlace? {
@@ -559,6 +567,7 @@ extension ReaderPlace.Seen {
     init(_ geometry: ScrollGeometry) {
         // The container's size is without the insets.
         size = geometry.containerSize
+        content = geometry.contentSize.height
         below = geometry.contentSize.height - geometry.contentOffset.y - geometry.contentInsets.top - size.height
     }
 }

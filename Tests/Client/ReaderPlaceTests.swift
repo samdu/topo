@@ -310,4 +310,38 @@ final class ReaderPlaceTests: XCTestCase {
             }
         }
     }
+
+    func testProbeShortChat() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        defer { TranscriptView.MadeRows.variant = 0 }
+        func draft(_ text: String, typing: Bool) -> Draft { Draft(text: .constant(text), typing: .constant(typing), row: typing) }
+        for variant in 0...4 {
+            TranscriptView.MadeRows.variant = variant
+            for name in ["links", "continuity", "ragged"] {
+                let turns = name == "links" ? PreviewTurns.links : name == "ragged" ? PreviewTurns.ragged : PreviewTurns.continuity
+                let pane = Pane()
+                pane.size = CGSize(width: 393, height: 852)
+                pane.draft = draft("", typing: false)
+                TranscriptView.MadeRows.log = []
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+                window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
+                window.isHidden = false
+                let scroll = { try self.scrollView(in: window) }
+                func say(_ what: String) throws {
+                    let s = try scroll(), i = s.adjustedContentInset
+                    print("[probe] v\(variant) \(name) \(what): offset \(Int(s.contentOffset.y)) content \(Int(s.contentSize.height)) bounds \(Int(s.bounds.height)) insets \(Int(i.top))/\(Int(i.bottom)) top \(Int(s.contentOffset.y + i.top)) | \(TranscriptView.MadeRows.log.joined(separator: "; "))")
+                    TranscriptView.MadeRows.log = []
+                }
+                try await pause(50); try say("50ms")
+                try await pause(300); try say("350ms")
+                try await pause(1200); try say("opened")
+                (pane.inset, pane.draft) = (400, draft("", typing: true)); try await pause(1500); try say("keyboard")
+                pane.draft = draft("bins", typing: true); try await pause(800); try say("typed")
+                (pane.inset, pane.draft) = (100, draft("bins", typing: false)); try await pause(1500); try say("left")
+                pane.size.width = 340; try await pause(1500); try say("narrower")
+                window.isHidden = true
+            }
+        }
+    }
 }
