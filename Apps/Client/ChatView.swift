@@ -663,8 +663,7 @@ struct ChatView: View {
             // Whether the way back to the newest turn is offered: a `Bool` off the same geometry,
             // so the action runs when a scroll crosses the line and at none of its other frames.
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                JumpToLatest.shown(content: geometry.contentSize.height, seenBottom: geometry.visibleRect.maxY,
-                                   seen: geometry.visibleRect.height, screens: look.composer.jumpScreens)
+                JumpToLatest.shown(geometry, screens: look.composer.jumpScreens)
             } action: { _, shown in
                 jumpShown = shown
                 #if DEBUG
@@ -1345,6 +1344,16 @@ enum ChatColumnRoom {
     /// takes nothing.
     static func left(of tall: CGFloat, line: CGFloat, card: CGFloat) -> CGFloat {
         tall - (line.isFinite ? max(line, 0) : 0) - (card.isFinite ? max(card, 0) : 0)
+    }
+}
+
+extension JumpToLatest {
+    /// Off the scroll's own geometry. Its `visibleRect` is the scroll view's whole frame, which runs
+    /// under the bar, the pane and the keyboard, so the insets that hold those come off it.
+    static func shown(_ geometry: ScrollGeometry, screens: CGFloat) -> Bool {
+        let insets = geometry.contentInsets
+        return shown(content: geometry.contentSize.height, seenBottom: geometry.visibleRect.maxY - insets.bottom,
+                     seen: geometry.visibleRect.height - insets.top - insets.bottom, screens: screens)
     }
 }
 

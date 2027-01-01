@@ -146,6 +146,25 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(jump(280, content: 600, screens: 0.25), "20 points taller than seen, pulled 300 down")
     }
 
+    /// What the bar, the pane and the keyboard are over is not seen: a screen's 874 points with 116
+    /// under the bar and 391 under the pane and the keyboard is 367 of the transcript, so the way back
+    /// is offered that far above the end, and not at the end, whose turns stop above the pane.
+    func testWhatThePaneAndTheKeyboardCoverIsNotSeen() {
+        func shown(_ offset: CGFloat, bottom: CGFloat, screens: CGFloat = 1) -> Bool {
+            JumpToLatest.shown(ScrollGeometry(contentOffset: CGPoint(x: 0, y: offset), contentSize: CGSize(width: 402, height: 2051),
+                                              contentInsets: EdgeInsets(top: 116, leading: 0, bottom: bottom, trailing: 0),
+                                              containerSize: CGSize(width: 402, height: 874)), screens: screens)
+        }
+        let over = 2051.0 + 391 - 874, rest = 2051.0 + 122 - 874
+        XCTAssertFalse(shown(over, bottom: 391), "at the end, over the keyboard")
+        XCTAssertFalse(shown(over - 366, bottom: 391), "less than what is seen above it")
+        XCTAssertTrue(shown(over - 368, bottom: 391), "more than what is seen above it")
+        XCTAssertTrue(shown(971, bottom: 391, screens: 0.25), "597 points above it, at a quarter")
+        XCTAssertFalse(shown(rest, bottom: 122), "at the end, the keyboard down")
+        XCTAssertFalse(shown(rest - 635, bottom: 122))
+        XCTAssertTrue(shown(rest - 637, bottom: 122))
+    }
+
     /// With Reduce Motion on, the way back neither fades nor scrolls in motion: both happen at once.
     func testUnderReduceMotionTheWayBackMovesAtOnce() {
         XCTAssertFalse(JumpToLatest.moves(reduceMotion: true))

@@ -319,11 +319,9 @@ extension ReaderAtEnd {
 /// the scroll's numbers, so the chat reads it as a `Bool` off the scroll geometry and is told of a
 /// scroll only when it crosses the line, not at each of its frames.
 ///
-/// What is seen is the scroll geometry's `visibleRect`, which SwiftUI makes of the offset, the
-/// insets that hold the bar over the transcript and the pane under it, and the container, so how
-/// those three are counted is SwiftUI's and not this function's: at the end the rect's bottom is
-/// the content's, and nothing is below. A transcript that fits what is seen has no end to be away
-/// from, and a pull past either end is at that end and no further.
+/// What is seen is the transcript between the bar over it and the pane under it, or the keyboard:
+/// at the end its bottom is the content's, and nothing is below. A transcript that fits what is
+/// seen has no end to be away from, and a pull past either end is at that end and no further.
 enum JumpToLatest {
     static func shown(content: CGFloat, seenBottom: CGFloat, seen: CGFloat, screens: CGFloat) -> Bool {
         guard [content, seenBottom, seen, screens].allSatisfy(\.isFinite) else { return false }
