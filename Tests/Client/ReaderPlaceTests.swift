@@ -520,7 +520,7 @@ final class ReaderPlaceTests: XCTestCase {
             let scroll = try self.scrollView(in: try XCTUnwrap(self.window)), from = scroll.contentOffset.y
             scroll.delegate?.scrollViewWillBeginDragging?(scroll)
             // Up and back to just off the end: SwiftUI undoes a small jump from where it last scrolled.
-            for off in [60, 120, 60, 30] as [CGFloat] {
+            for off in [60, 120, 60, 20] as [CGFloat] {
                 scroll.setContentOffset(CGPoint(x: 0, y: from - off), animated: false)
                 try await self.pause(30)
             }
@@ -530,7 +530,7 @@ final class ReaderPlaceTests: XCTestCase {
             for more in [" a", " a b"] {
                 pane.draft = Draft(text: .constant(words + more), typing: .constant(false))
                 try await self.pause(500)
-                XCTAssertEqual(scroll.contentOffset.y, from - 30, accuracy: 2, "pulled back under the finger")
+                XCTAssertEqual(scroll.contentOffset.y, from - 20, accuracy: 2, "pulled back under the finger")
             }
             scroll.setContentOffset(CGPoint(x: 0, y: from - 200), animated: false)
             try await self.pause(30)
