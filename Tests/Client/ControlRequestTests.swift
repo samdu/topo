@@ -33,6 +33,8 @@ private final class LoopbackServer: @unchecked Sendable {
 
     /// Every request received, whole, in the order received.
     var requests: [String] { lock.withLock { _requests } }
+    /// How many connections have been made, whether or not anything came on them.
+    var connected: Int { lock.withLock { connections.count } }
     private var _closed = 0
     /// How many connections the client has closed after the server answered.
     var closed: Int { lock.withLock { _closed } }
@@ -234,6 +236,129 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertTrue(LocalNetworkAccess.landedLocal(.hostPort(host: .ipv4(IPv4Address("192.168.1.214")!), port: 8123)))
         XCTAssertFalse(LocalNetworkAccess.landedLocal(.hostPort(host: .ipv4(IPv4Address("93.184.216.34")!), port: 443)))
         XCTAssertFalse(LocalNetworkAccess.landedLocal(nil))
+    }
+
+    /// A `LocalNetworkAccess` over defaults of its own, with a refusal kept, the app in front or
+    /// not. The simulator has no local network privacy (TN3179), so a refusal is only ever the
+    /// kept one here, and a listener on loopback stands for the hub.
+    private func refusedAccess(inFront: Bool = true, login: LoginLife = LoginLife()) throws -> LocalNetworkAccess {
+        let suite = "local-network-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        defaults.set("denied", forKey: "topo.control.localNetwork")
+        let access = LocalNetworkAccess(defaults: defaults, login: login)
+        access.isActive = { inFront }
+        XCTAssertEqual(access.state, .denied)
+        return access
+    }
+
+    private func wait(_ seconds: TimeInterval = 10, until met: () -> Bool) async throws -> Bool {
+        let end = ContinuousClock.now + .seconds(seconds)
+        while !met(), .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        return met()
+    }
+
+    /// A refusal the person has since undone in Settings is found out by the check behind a
+    /// nudge: that nudge is answered `denied` at once, and the one after it is allowed the LAN.
+    func testAKeptRefusalIsCheckedAgainBehindANudge() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        access.checkLanded = { $0 != nil }
+        let first = await access.askForHub(host: "127.0.0.1", port: server.port)
+        XCTAssertEqual(first, .denied)
+        let allowed = try await wait { access.state == .allowed }
+        XCTAssertTrue(allowed, "the hub was not tried again, or a check that landed left the refusal kept")
+        let second = await access.askForHub(host: "127.0.0.1", port: server.port)
+        XCTAssertEqual(second, .allowed)
+        XCTAssertEqual(server.requests, [], "a check sent something")
+    }
+
+    /// The app coming forward checks a kept refusal at the hub it knows, before any turn.
+    func testAKeptRefusalIsCheckedAgainAtTheForeground() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        access.checkLanded = { $0 != nil }
+        access.becameActive(hub: ("127.0.0.1", server.port))
+        let allowed = try await wait { access.state == .allowed }
+        XCTAssertTrue(allowed, "coming forward left the refusal kept")
+    }
+
+    /// A nudge with the app away tries nothing, and the same one in front does.
+    func testAKeptRefusalIsNotCheckedInTheBackground() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess(inFront: false)
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(server.connected, 0)
+        access.isActive = { true }
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        let checked = try await wait { server.connected == 1 }
+        XCTAssertTrue(checked)
+    }
+
+    /// A check that reached somewhere other than the local network (loopback here) leaves the
+    /// refusal kept, and the next nudge checks again.
+    func testACheckThatDoesNotLandKeepsTheRefusalAndIsMadeAgain() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        let first = try await wait { server.connected == 1 }
+        XCTAssertTrue(first, "no check began")
+        // Asked again until the first check has been put away, which nothing outside can see.
+        let end = ContinuousClock.now + .seconds(10)
+        while server.connected < 2, .now < end {
+            let answer = await access.askForHub(host: "127.0.0.1", port: server.port)
+            XCTAssertEqual(answer, .denied)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThanOrEqual(server.connected, 2, "a check that did not land was the last")
+        XCTAssertEqual(access.state, .denied)
+    }
+
+    /// One check at a time, and no nudge waits on it: while one hangs on a hub that never answers
+    /// (an address kept for documentation) another begins nothing, and coming forward replaces it.
+    func testOneCheckAtATimeReplacedAtTheForeground() async throws {
+        let server = try await server(.stall)
+        let access = try refusedAccess()
+        access.checkLanded = { $0 != nil }
+        let started = ContinuousClock.now
+        _ = await access.askForHub(host: "192.0.2.1", port: 9)
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10), "a nudge waited on the check")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(server.connected, 0, "a second check began beside the first")
+        access.becameActive(hub: ("127.0.0.1", server.port))
+        let allowed = try await wait { access.state == .allowed }
+        XCTAssertTrue(allowed, "coming forward did not replace the check that hung")
+    }
+
+    /// A login's end ends the check under way, whose answer then records nothing, and no check
+    /// begins until the next sign-in.
+    func testALoginsEndEndsTheCheck() async throws {
+        let server = try await server(.stall)
+        let login = LoginLife()
+        let access = try refusedAccess(login: login)
+        let held = OSAllocatedUnfairLock(initialState: false)
+        let gate = DispatchSemaphore(value: 0)
+        access.checkLanded = { _ in
+            held.withLock { $0 = true }
+            _ = gate.wait(timeout: .now() + 20)
+            return true
+        }
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        let reached = try await wait { held.withLock { $0 } }
+        XCTAssertTrue(reached)
+        await SigningOut.midFlight(login, reached: { held.withLock { $0 } }) { gate.signal() }
+        access.checkLanded = { $0 != nil }
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        access.becameActive(hub: ("127.0.0.1", server.port))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(access.state, .denied, "an ended login's check was kept")
+        XCTAssertEqual(server.connected, 1, "a check began with no login")
+        login.began()
+        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
+        let allowed = try await wait { access.state == .allowed }
+        XCTAssertTrue(allowed, "the next login's check did not begin")
     }
 
     /// A server sending a byte a second never trips an inactivity timeout: the deadline is from
