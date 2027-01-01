@@ -230,7 +230,7 @@ struct TranscriptView: View {
                 #endif
                 scroll(proxy, animated: false)
             }
-            .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: newest?.ref) { _, _ in if isAtEnd { scroll(proxy, animated: true) } }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
             .onChange(of: draft?.drawer) { _, _ in if followsDraft { scroll(proxy, animated: true) } }
             // Only while the row draws them: words typed in the pane's field move nothing here,
@@ -238,13 +238,12 @@ struct TranscriptView: View {
             .onChange(of: draft?.followed) { _, _ in if followsDraft { scroll(proxy, animated: true) } }
             // Words said are in the row already, and sending them changes nothing else of it.
             .onChange(of: draft?.state == .inFlight) { _, sent in if sent { scroll(proxy, animated: true) } }
-            .onChange(of: queued.before.last?.id) { _, _ in scroll(proxy, animated: true) }
-            .onChange(of: queued.after.last?.id) { _, _ in scroll(proxy, animated: true) }
-            // A reply the guest wrote ahead of iCloud arrives under words already drawn.
-            .onChange(of: end) { was, now in
-                let isDraft = [was, now].contains(AnyHashable(Self.draftID))
-                if !isDraft || followsDraft { scroll(proxy, animated: true) }
+            // Words said here while the row holds others. One that has landed only leaves the line.
+            .onChange(of: (queued.before + queued.after).map(\.id)) { was, now in
+                if isAtEnd || !Set(now).isSubset(of: was) { scroll(proxy, animated: true) }
             }
+            // A reply the guest wrote ahead of iCloud arrives under words already drawn.
+            .onChange(of: end) { _, _ in if isAtEnd { scroll(proxy, animated: true) } }
             .onChange(of: growing) { _, _ in follow(proxy) }
             // The way back pressed: to the end, at once where motion is reduced.
             .onChange(of: jumps) { _, _ in scroll(proxy, animated: JumpToLatest.moves(reduceMotion: reduceMotion)) }
@@ -520,29 +519,30 @@ struct TranscriptView: View {
     /// the way, is left to read.
     private var followsDraft: Bool {
         #if os(iOS)
-        draft?.state == .inFlight || followsEnd
+        draft?.state == .inFlight || isAtEnd
         #else
         true
         #endif
     }
 
-    /// Whether what grows at the end of the transcript takes the reader along: a reply as it is
-    /// written and its work. One further up, or with a finger on the transcript, is left to read.
-    private var followsEnd: Bool {
+    /// Whether what comes at the end of the transcript, or leaves it, takes the reader to where it then
+    /// is: one who is there, with no finger on it. Any other is left to read, unless it is words of
+    /// their own they have just sent.
+    private var isAtEnd: Bool {
         #if os(iOS)
-        made.followsEnd
+        made.place == .end && !made.isInHand
         #else
         true
         #endif
     }
 
-    /// Takes the reader along as what is at the end grows (`followsEnd`), after the pass that lays it out
+    /// Takes the reader along as what is at the end grows (`MadeRows.followsEnd`), after the pass that lays it out
     /// and only where that put some of it below the screen: an animated scroll that moves nothing never
     /// ends.
     private func follow(_ proxy: ScrollViewProxy) {
         #if os(iOS)
         DispatchQueue.main.async {
-            if followsEnd, made.seen.below > look.transcript.spacing + 1 { scroll(proxy, animated: true) }
+            if made.followsEnd, made.seen.below > look.transcript.spacing + 1 { scroll(proxy, animated: true) }
         }
         #else
         scroll(proxy, animated: true)

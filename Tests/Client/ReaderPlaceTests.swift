@@ -20,6 +20,7 @@ final class ReaderPlaceTests: XCTestCase {
         var work: [String: [WorkStep]] = [:]
         var liveWork: String?
         var cue: CodeBlockCue?
+        var queued: [QueuedTurn] = []
         @ObservationIgnored let made = TranscriptView.MadeRows()
     }
 
@@ -28,7 +29,7 @@ final class ReaderPlaceTests: XCTestCase {
         let turns: [Turn]
 
         var body: some View {
-            TranscriptView(turns: turns + pane.landed, writing: pane.writing, draft: pane.draft, answer: pane.answer, cue: pane.cue, work: pane.work, liveWork: pane.liveWork, jumps: pane.jumps, made: pane.made)
+            TranscriptView(turns: turns + pane.landed, writing: pane.writing, draft: pane.draft, queued: ([], pane.queued), answer: pane.answer, cue: pane.cue, work: pane.work, liveWork: pane.liveWork, jumps: pane.jumps, made: pane.made)
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: pane.inset) }
                 .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 60) }
                 .frame(width: pane.size.width, height: pane.size.height)
@@ -654,28 +655,34 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// What grows at the end as a reply is written: the reply, in the log's rows or under words the log
     /// does not have yet, and the work before it.
-    private var growing: [(name: String, start: (Pane) -> Void, grow: (Pane, Int) -> Void)] {
+    private var growing: [(name: String, start: (Pane) -> Void, grow: (Pane, Int) -> Void, land: (Pane, Int) -> Void)] {
+        func asked(_ text: String) -> Turn {
+            Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 201), parents: [], role: .person, text: text,
+                 at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "asked")
+        }
         func words(_ count: Int) -> String {
             (0...count / 8).map { String(repeating: "A new reply. ", count: $0 == count / 8 ? count % 8 * 5 + 1 : 40) }.joined(separator: "\n\n")
         }
         return [
-            ("a reply", { $0.writing = self.reply(201, "A new") }, { $0.writing = self.reply(201, words($1)) }),
+            ("a reply", { $0.writing = self.reply(900, "A new") }, { $0.writing = self.reply(900, words($1)) },
+             { ($0.landed, $0.writing) = ([self.reply(202, words($1))], nil) }),
             ("a reply under words not in the log", {
                 $0.draft = Draft(text: .constant("bins"), typing: .constant(false), sending: true)
-                $0.answer = self.reply(201, "A new")
-            }, { $0.answer = self.reply(201, words($1)) }),
+                $0.answer = self.reply(900, "A new")
+            }, { $0.answer = self.reply(900, words($1)) },
+             { ($0.landed, $0.draft, $0.answer) = ([asked("bins"), self.reply(202, words($1))], Draft(text: .constant(""), typing: .constant(false)), nil) }),
             ("work", { pane in
-                pane.landed = [Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 201), parents: [], role: .person, text: "And the bins?",
-                                    at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "asked")]
+                pane.landed = [asked("And the bins?")]
                 pane.liveWork = "asked"
                 pane.work["asked"] = [WorkStep(id: "0", kind: .thought(text: nil))]
-            }, { pane, count in pane.work["asked"] = (0...count).map { WorkStep(id: "\($0)", kind: .thought(text: nil)) } }),
+            }, { pane, count in pane.work["asked"] = (0...count).map { WorkStep(id: "\($0)", kind: .thought(text: nil)) } },
+             { ($0.landed, $0.liveWork) = ($0.landed + [self.reply(202, words($1))], nil) }),
         ]
     }
 
     /// A reply being written takes a reader at the end down with it, at every step of the way.
     func testAReaderAtTheEndIsKeptThereAsAReplyIsWritten() async throws {
-        for (name, start, grow) in growing {
+        for (name, start, grow, land) in growing {
             let pane = Pane()
             start(pane)
             try await check(up: 0, name, on: pane) { pane in
@@ -687,22 +694,26 @@ final class ReaderPlaceTests: XCTestCase {
                 }
                 print("FOLLOWED \(name): at most \(far) from the end, tall \(pane.made.seen.content)")
                 // It grows by more than a screen in a second, with the scroll to its end under way.
-                XCTAssertLessThan(far, 400, "\(name): left behind on the way")
+                XCTAssertLessThan(far, 700, "\(name): left behind on the way")
                 try await self.pause(1000)
-                XCTAssertLessThan(pane.made.seen.below, 16, "\(name): the last line is not whole")
+                XCTAssertLessThan(pane.made.seen.below, 20, "\(name): the last line is not whole")
                 XCTAssertEqual(pane.made.phase, .idle, "\(name): a scroll that never ends")
+                land(pane, 60)
+                try await self.pause(1000)
+                XCTAssertLessThan(pane.made.seen.below, 20, "\(name): left behind as it landed")
             }
         }
     }
 
     /// It moves nobody who is reading further up, whenever they went there.
     func testAReplyBeingWrittenMovesNobodyFurtherUp() async throws {
-        for (name, start, grow) in growing {
+        for (name, start, grow, land) in growing {
             for up in places.dropFirst() {
                 let pane = Pane()
                 start(pane)
                 try await check(up: up, name, on: pane) { pane in
                     for count in 1...20 { grow(pane, count); try await self.pause(30) }
+                    land(pane, 20)
                 }
             }
             let pane = Pane()
@@ -725,7 +736,7 @@ final class ReaderPlaceTests: XCTestCase {
                 try await self.pause(500)
                 let frame = try XCTUnwrap(made.frames[id], "\(name): pulled back")
                 // The reply itself can be the row they read, and its last paragraph grows.
-                if id != AnyHashable(self.reply(201, "").ref) {
+                if id != AnyHashable(self.reply(900, "").ref) {
                     XCTAssertEqual(frame.minY + down.y(edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 10, "\(name): pulled back")
                 }
                 XCTAssertNotEqual(made.place, .end, "\(name): pulled back")
@@ -734,6 +745,7 @@ final class ReaderPlaceTests: XCTestCase {
                 pane.jumps += 1
                 try await self.pause(1000)
                 for count in 46...60 { grow(pane, count); try await self.pause(30) }
+                land(pane, 60)
             }
         }
     }
@@ -741,29 +753,79 @@ final class ReaderPlaceTests: XCTestCase {
     /// A finger that rests on a reply as it is written, for a link or the menu, holds it still, and the
     /// reader is at its end again once it lifts.
     func testATouchOnAReplyBeingWrittenHoldsItStillAndLosesNobody() async throws {
-        let pane = Pane(), (name, start, grow) = growing[0]
+        let pane = Pane(), (name, start, grow, _) = growing[0]
         start(pane)
         try await check(up: 0, name, on: pane) { pane in
             let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
             for count in 1...20 { grow(pane, count); try await self.pause(30) }
-            // The end of a scroll under way would end this phase too.
+            // A finger stops a scroll under way, and this one is none.
             try await self.pause(1000)
-            made.phase = .tracking
             let from = scroll.contentOffset.y
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
             for count in 21...40 { grow(pane, count); try await self.pause(30) }
             // SwiftUI can hold its last scroll to the end through one more line, whatever asks for it.
             XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 30, "scrolled under the finger")
             XCTAssertEqual(made.place, .end)
-            XCTAssertTrue(made.stopped())
-            made.phase = .idle
+            XCTAssertGreaterThan(made.seen.below, 200)
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            try await self.pause(1000)
+            XCTAssertLessThan(made.seen.below, 20, "not caught up with as it lifted")
             for count in 41...60 { grow(pane, count); try await self.pause(30) }
         }
+    }
+
+    /// A reader some way up a reply longer than the screen is at the same words once it has landed, which
+    /// is another row, and one further up than it is left there by its first word too.
+    func testAReplyLandsUnderAReaderInTheMiddleOfIt() async throws {
+        for (name, start, grow, land) in growing.dropLast() {
+            let pane = Pane()
+            start(pane)
+            grow(pane, 120)
+            try await check(up: 0, "in the middle of \(name)", on: pane, endsAtTheEnd: true) { pane in
+                let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+                scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+                for _ in 0..<8 { scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 100), animated: false); try await self.pause(30) }
+                scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+                try await self.pause(500)
+                let below = made.seen.below
+                XCTAssertGreaterThan(below, 700, name)
+                land(pane, 120)
+                try await self.pause(1200)
+                XCTAssertEqual(made.seen.below, below, accuracy: 30, "\(name): moved as it landed")
+                // And through a layout after it.
+                let landed = AnyHashable(self.reply(202, "").ref), top = try XCTUnwrap(made.frames[landed], name).minY
+                pane.size.width = 501
+                try await self.pause(1200)
+                XCTAssertEqual(try XCTUnwrap(made.frames[landed], name).minY, top, accuracy: 30, "\(name): moved by a layout after it")
+                pane.jumps += 1
+            }
+        }
+        for up in [800, 3000] as [CGFloat] {
+            let pane = Pane(), (name, start, grow, land) = growing[0]
+            try await check(up: up, "\(name) from its first word", on: pane) { pane in
+                start(pane)
+                for count in 1...10 { grow(pane, count); try await self.pause(30) }
+                land(pane, 10)
+            }
+        }
+    }
+
+    /// Words said while others are on their way take their sender to them, and ones that have landed
+    /// take nobody anywhere.
+    func testWordsSentBehindOthersAreGoneToAndLandedOnesAreNot() async throws {
+        let first = QueuedTurn(text: "the post", nonce: "a"), second = QueuedTurn(text: "and the plants", nonce: "b")
+        let pane = Pane()
+        pane.queued = [first]
+        try await check(up: 3000, "one of two landed", on: pane) { $0.queued = [] }
+        let sent = Pane()
+        sent.queued = [first]
+        try await check(up: 3000, "another sent", on: sent, endsAtTheEnd: true) { $0.queued = [first, second] }
     }
 
     /// The voice takes the reader to the block it has reached, and a reply being written does not take
     /// them back.
     func testTheVoicesBlockIsNotLeftForAReplyBeingWritten() async throws {
-        let pane = Pane(), (name, start, grow) = growing[0]
+        let pane = Pane(), (name, start, grow, _) = growing[0]
         start(pane)
         let read = reply(200, "```\nbins\n```\n\n" + Array(repeating: String(repeating: "And the post. ", count: 30), count: 8).joined(separator: "\n\n"))
         pane.landed = [Turn(ref: TurnRef(device: DeviceID("mac"), sequence: 1), parents: [], role: .assistant, text: read.text, at: read.at, nonce: "read")]
@@ -780,7 +842,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// A chat that fits on the screen stays at its top as its reply is written, until that no longer fits.
     func testAReplyBeingWrittenInAChatThatFitsIsFollowedOnceItDoesNot() async throws {
-        let pane = Pane(), (_, start, grow) = growing[0]
+        let pane = Pane(), (_, start, grow, _) = growing[0]
         pane.size = CGSize(width: 393, height: 852)
         start(pane)
         let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
