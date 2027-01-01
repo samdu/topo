@@ -54,8 +54,7 @@ final class ReaderPlaceTests: XCTestCase {
     private func pause(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
     private func scrollView(in window: UIWindow) throws -> UIScrollView {
-        func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-        return try XCTUnwrap(all(window).max { $0.contentSize.height < $1.contentSize.height })
+        try XCTUnwrap(window.tallestScrollView)
     }
 
     /// Opens at the end, scrolls `up` from it as a finger does, changes the pane, and says where the
@@ -602,6 +601,36 @@ final class ReaderPlaceTests: XCTestCase {
             try await self.pause(1000)
             for count in 11...30 { pane.draft = said(count); try await self.pause(80) }
         }
+    }
+
+    /// Words said under a finger that rests on the transcript and has not moved it: nothing scrolls while
+    /// it is there, and the reader is still at the end, where they are put when it lifts.
+    func testWordsSaidUnderAFingerAtRestAreCaughtUpWithWhenItLifts() async throws {
+        func said(_ count: Int) -> Draft {
+            Draft(text: .constant(Array(repeating: "and the bins go out on Tuesday", count: count).joined(separator: " ")), typing: .constant(false))
+        }
+        let pane = Pane()
+        pane.draft = said(0)
+        try await check(up: 0, "words under a finger", on: pane, endsAtTheEnd: true) { pane in
+            pane.draft = said(1)
+            try await self.pause(1000)
+            let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window)), from = scroll.contentOffset.y
+            // The phase a touch gives before it scrolls, which nothing but a touch does.
+            made.phase = .tracking
+            for count in 2...12 { pane.draft = said(count); try await self.pause(80) }
+            XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 1, "scrolled under the finger")
+            XCTAssertGreaterThan(made.seen.below, ReaderPlace.near)
+            XCTAssertEqual(made.place, .end, "the words took the reader from the end")
+            XCTAssertTrue(made.stopped(.tracking))
+            XCTAssertEqual(made.place, .end)
+            made.phase = .idle
+            for count in 13...20 { pane.draft = said(count); try await self.pause(80) }
+        }
+        let made = pane.made
+        made.seen.below = 500
+        XCTAssertFalse(made.stopped(.interacting), "a scroll leaves them where it stops")
+        XCTAssertNotEqual(made.place, .end)
+        XCTAssertFalse(made.stopped(.tracking), "further up, a touch moves nobody")
     }
 
     /// A reply growing at the end moves nobody who is reading further up.
