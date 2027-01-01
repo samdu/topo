@@ -2770,6 +2770,7 @@ final class HarnessIntegrationTests: XCTestCase {
         let lease = PrimaryLease(database: db, device: me, endpoint: nil, answers: true, probe: HolderProbe(for: me),
                                  now: { clock.wall }, monotonic: { clock.elapsed }, sleep: parked)
         phone.adopt(lease)
+        phone.inFront = true
         let took = await phone.runHere()
         XCTAssertTrue(took)
         let loop = Task { await phone.answering(every: .seconds(5)) }
@@ -2812,6 +2813,27 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("the pass after the claim") { await beats.passes == 5 }
         let holder = await db.current(Lease.recordID).flatMap(Lease.init(record:))?.holder
         XCTAssertEqual(holder, mac)
+    }
+
+    /// A harness no scene has put in front, as a Shortcut's in the background: its lapsed lease is
+    /// left. Mutant: in front until told otherwise.
+    func testALeaseThatLapsesWithNoSceneInFrontIsLeft() async throws {
+        let db = InMemoryRecordDatabase(), clock = LeaseClock(), beats = Beats(), me = DeviceID("ios-me")
+        let phone = harness(db, device: me, defaults: makeDefaults(), transport: ScriptedTransport(),
+                            pause: { try await beats.pause($0) })
+        let lease = PrimaryLease(database: db, device: me, endpoint: nil, answers: true, probe: HolderProbe(for: me),
+                                 now: { clock.wall }, monotonic: { clock.elapsed }, sleep: parked)
+        phone.adopt(lease)
+        let took = await phone.runHere()
+        XCTAssertTrue(took)
+        let loop = Task { await phone.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        try await eventually("the first pass") { await beats.passes == 1 }
+        clock.advance(60)
+        await beats.tick()
+        try await eventually("the second pass") { await beats.passes == 2 }
+        let holds = await lease.isPrimary()
+        XCTAssertFalse(holds)
     }
 
     // MARK: The answering loop

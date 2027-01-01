@@ -290,8 +290,9 @@ final class Harness {
     /// that is where anything a turn leaves in the memory goes out from. Nil on a screen that is
     /// not answering.
     var onPass: (@MainActor () async -> Void)?
-    /// Whether the app is in front, as the scene says (`TopoApp`).
-    var inFront = true { didSet { if !inFront { keepsLease = false } } }
+    /// Whether the app is in front, as the scene says (`TopoApp`): false until it has, since a
+    /// Shortcut can send with no scene.
+    var inFront = false { didSet { if !inFront { keepsLease = false } } }
     /// This device held the lease since the app last came to the front, so one that lapses is
     /// taken back (`keepLease`). One that lapsed while the app was away is not: nobody runs the
     /// mind then, and the next turn starts it in `ClaimOrder`'s order.
@@ -1188,7 +1189,7 @@ final class Harness {
     private func keepLease(under epoch: LoginLife.Epoch) async {
         guard inFront, runsMind(), let runner, let mark = try? await mark(of: runner, under: epoch) else { return }
         let holds = await runner.holdsLease
-        guard inFront else { return }
+        guard inFront, epoch.isCurrent else { return }
         if holds { keepsLease = true }
         guard !holds, keepsLease else { return }
         do {
