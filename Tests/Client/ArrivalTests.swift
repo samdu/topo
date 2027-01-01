@@ -110,6 +110,30 @@ final class ArrivalTests: XCTestCase {
         XCTAssertEqual(second.others, true)
     }
 
+    /// A phone that found no other device, and is opened after a Mac was set up while iCloud is out
+    /// of reach. Mutant: one attempt, and the sign-in up until the next launch. And while the
+    /// person is signing in, nothing found takes the screen from under them.
+    func testAReadThatFailedIsAskedAgainUntilTheRecordsAnswer() async throws {
+        let db = InMemoryRecordDatabase(), kept = defaults()
+        await Arrival(database: db, device: me, defaults: kept).look()
+        try await register(db, DeviceID("mac-test"), .mac, signedIn: nil)
+        let gate = Flaky(db, failures: 2)
+        let arrival = Arrival(database: gate, device: me, defaults: kept)
+        XCTAssertEqual(arrival.others, false)
+        let pauses = Slept()
+        await arrival.keepLooking(pause: { await pauses.add($0) })
+        XCTAssertEqual(arrival.others, true)
+        let slept = await pauses.all
+        XCTAssertEqual(slept, [5, 5])
+
+        let signing = Arrival(database: db, device: me, defaults: defaults())
+        var asked = 0
+        let found = await signing.look(unless: { asked += 1; return true })
+        XCTAssertFalse(found)
+        XCTAssertEqual(asked, 1)
+        XCTAssertNil(signing.others)
+    }
+
     func testNoZoneYetIsNoOtherDevice() async {
         let found = await others(ZoneGate(InMemoryRecordDatabase()))
         XCTAssertEqual(found, false)
@@ -148,6 +172,21 @@ final class ArrivalTests: XCTestCase {
         XCTAssertEqual(asked, [5, 10, 20])
         XCTAssertEqual((0...6).map(Arrival.readBound(after:)), [5, 10, 20, 40, 60, 60, 60])
     }
+}
+
+/// A database whose first `failures` listings fail.
+private actor Flaky: ForwardingDatabase {
+    let wrapped: InMemoryRecordDatabase
+    nonisolated var base: any RecordDatabase { wrapped }
+    private var failures: Int
+    init(_ wrapped: InMemoryRecordDatabase, failures: Int) { (self.wrapped, self.failures) = (wrapped, failures) }
+    private func check() throws {
+        guard failures > 0 else { return }
+        failures -= 1
+        throw RecordDatabaseError.unavailable(underlying: Failing.Down())
+    }
+    func query(_ query: RecordQuery, through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.query(query) }
+    func records(ofType type: String, through base: any RecordDatabase) async throws -> [Record] { try check(); return try await base.records(ofType: type) }
 }
 
 private struct Failing: RecordDatabase {

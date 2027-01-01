@@ -279,8 +279,15 @@ final class Harness {
     private let leaseSleep: @Sendable (TimeInterval) async throws -> Void
     /// How the answering loop waits between passes.
     private let pause: @Sendable (Duration) async throws -> Void
-    /// True while `answering(every:)` runs.
-    private var answeringLoop = false
+    /// The loops running (`answering(every:)`): two for a moment, when a login begins or ends over
+    /// the chat and the next chat's loop starts before the last one's has ended.
+    private var loops = 0
+    private var answeringLoop: Bool { loops > 0 }
+    /// The chat on screen, by number: one that ends clears what it put here only while it is
+    /// still the newest (`beginChat`).
+    private(set) var chat = 0
+    /// How long a sign-out waits for the log to take what was said (`becomeClient`).
+    var handOverBound: Duration = .seconds(5)
     /// The memory's mirror, where the loop is what drives it. Called at the top of every
     /// answering pass, before the log is read, so a revision written on another device reaches
     /// the folder within the interval with no push and no turn; and again after a reply is in
@@ -727,8 +734,8 @@ final class Harness {
     /// A sign-out on a device that stays a client of the person's others. The turn and the
     /// answering pass in flight are cancelled and the loop ends, as at a sign-out; what is waiting to be sent goes
     /// into the log as a limb's turns, in order, so nothing said is lost to it, and
-    /// whichever device runs the mind answers it there. A turn that will not go stays on disk for the
-    /// next launch. Then the harness is dropped as `forget` drops it, but the transcript stays on
+    /// whichever device runs the mind answers it there. A turn that will not go, or has not gone
+    /// within `handOverBound`, stays on disk, and the chat this device goes on with sends it. Then the harness is dropped as `forget` drops it, but the transcript stays on
     /// screen, and the brain forgets the conversation: a client holds no login, so it keeps none of
     /// the guest's session either.
     func becomeClient() async {
@@ -751,18 +758,10 @@ final class Harness {
         for entry in pending { await brain.stopHearing(nonce: entry.nonce) }
         status = nil
         turnOpen = false
-        do {
-            let writer: TurnWriter
-            if let existing = self.writer { writer = existing } else { writer = try await log.writer(for: device) }
-            while let next = pending.first {
-                let transcript = try await log.read()
-                let person = try await writer.append(.person, next.logged, continuing: transcript, nonce: next.nonce)
-                show(person)
-                if pending.first == next { pending.removeFirst() }
-            }
-        } catch {
-            failure = Failure(words: "Not everything said has reached the log yet: \(Self.describe(error))")
-        }
+        let ending = login
+        _ = await Bounded.within(handOverBound) { [self] in await handOver(under: ending); return true }
+        // What is still at the log past the bound finds the count moved, and touches nothing here.
+        login += 1
         // One made meanwhile, by a take that was on its way when this began.
         await lease?.abandon()
         runner = nil
@@ -779,6 +778,34 @@ final class Harness {
         dropWriting()
         forgetHeard()
         busy = false
+    }
+
+    /// Writes the line to the log as a limb's turns, in order, while `login` stands. Words whose
+    /// write has not answered stay on the line, and go again under the same nonce.
+    private func handOver(under login: Int) async {
+        var writer = self.writer
+        do {
+            while self.login == login, let next = pending.first {
+                let to: TurnWriter
+                if let writer { to = writer } else { to = try await log.writer(for: device) }
+                writer = to
+                let transcript = try await log.read()
+                guard self.login == login else { return }
+                let person = try await to.append(.person, next.logged, continuing: transcript, nonce: next.nonce)
+                guard self.login == login else { return }
+                show(person)
+                if pending.first == next { pending.removeFirst() }
+            }
+        } catch {
+            guard self.login == login else { return }
+            failure = Failure(words: "Not everything said has reached the log yet: \(Self.describe(error))")
+        }
+    }
+
+    /// A chat has come on screen: its number, by which it knows whether another has come since.
+    func beginChat() -> Int {
+        chat += 1
+        return chat
     }
 
     /// A sign-out: what the guest was given ahead of its turns went with the login.
@@ -2095,19 +2122,25 @@ final class Harness {
     /// interval. It never runs a pass of its own, so passes never overlap.
     func answering(every interval: Duration) async {
         let login = self.login, epoch = life.epoch
-        answeringLoop = true
+        loops += 1
+        // The wakes this loop's pass is serving.
+        var served: [CheckedContinuation<Void, Never>] = []
         defer {
-            answeringLoop = false
-            let left = wakers
-            wakers = []
-            left.forEach { $0.resume() }
+            loops -= 1
+            served.forEach { $0.resume() }
+            // A wake no pass has taken up is the other loop's to serve, while there is one.
+            if loops == 0 {
+                let left = wakers
+                wakers = []
+                left.forEach { $0.resume() }
+            }
         }
         // The login's end ends the loop: whatever answers next is the next login's.
         while !Task.isCancelled, self.login == login, goesOn(epoch) {
             // A wake asked for before this pass began is served by it; one asked for during it
             // may have missed what this pass read, so it gets the next.
             woken = false
-            let served = wakers
+            served = wakers
             wakers = []
             await passMemory()
             let read = await refresh()
@@ -2124,7 +2157,7 @@ final class Harness {
             if let guest, runsMind() { Task { await guest.warm() } }
             let hasWork = await passHasWork(by: justRead)
             // Asked again after that wait: a pass begun now would be the next login's.
-            guard self.login == login, epoch.isCurrent else { return }
+            guard self.login == login, goesOn(epoch) else { return }
             var next = interval
             if hasWork {
                 await answerPending()
@@ -2141,11 +2174,15 @@ final class Harness {
                 await refreshUnfinished()
             }
             served.forEach { $0.resume() }
+            served = []
+            // One that ended during its pass takes no pause: the one in progress may be the next
+            // loop's, which is the one a wake cuts short.
+            guard !Task.isCancelled, self.login == login, goesOn(epoch) else { return }
             if woken { continue }
             let pausing = Task { [pause, next] in try await pause(next) }
             sleeping = pausing
             let slept = await withTaskCancellationHandler { await pausing.result } onCancel: { pausing.cancel() }
-            sleeping = nil
+            if sleeping == pausing { sleeping = nil }
             if case .failure = slept, !woken { return }
         }
     }
@@ -2365,17 +2402,20 @@ final class Harness {
     @discardableResult
     func runHere() async -> Bool {
         guard runsMind(), leaving == 0 else { return false }
-        let login = self.login
+        let login = self.login, epoch = life.epoch
         do {
             if runner == nil {
                 try await ensureZone()
                 let made = try await makeRunner()
-                guard self.login == login, leaving == 0 else { return false }
+                guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }
                 if runner == nil { runner = made }
             }
             guard let runner else { return false }
-            let outcome = try await runner.takeHere()
-            guard self.login == login, leaving == 0 else { return false }
+            // The mark before the login is asked of, as in `mark(of:under:)`.
+            let mark = await runner.leaseMark
+            guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }
+            let outcome = try await runner.takeHere(since: mark)
+            guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }
             guard case .primary = outcome else {
                 failure = Failure(words: "Another device took Topo just now. Try again in a moment.")
                 return false
@@ -2384,7 +2424,7 @@ final class Harness {
             handedBack = false
             adopt(leaseOfThisDevice())
         } catch {
-            guard self.login == login else { return false }
+            guard self.login == login, epoch.isCurrent else { return false }
             failure = Failure(words: Self.describe(error))
             return false
         }

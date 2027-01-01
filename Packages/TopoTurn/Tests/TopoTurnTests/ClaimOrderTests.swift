@@ -305,6 +305,19 @@ import TopoCoreTesting
         }
     }
 
+    /// The login a take was asked under ended before the take began. Mutant: `since` dropped, and
+    /// the lease claimed by a mark from after the end.
+    @Test func aTakeAskedForBeforeTheLoginEndedClaimsNothing() async throws {
+        let db = InMemoryRecordDatabase(), clock = Elapsed()
+        let (runner, lease) = try await makeRunner(database: db, device: Self.phone.rawValue, brain: ScriptedBrain(.success("never")), probe: HolderProbe(), clock: clock)
+        let mark = await runner.leaseMark
+        await lease.abandon()
+        if case .primary = try await runner.takeHere(since: mark) { Issue.record("taken for a login that ended") }
+        #expect(await Self.lease(db) == nil)
+        guard case .primary = try await runner.takeHere() else { Issue.record("control: a take asked for now"); return }
+        await lease.abandon()
+    }
+
     /// The hub's inbox writes a person's turn, and a Mac that slept before answering it leaves it
     /// at the log's head. Mutant: a phone starting the mind for it.
     @Test func theInboxsWordsStartNoMindAndAPersonsAfterThemDo() async throws {

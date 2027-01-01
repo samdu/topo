@@ -11,7 +11,8 @@ import TopoCore
 /// Read from the private CloudKit records: a lease another device held, or another Mac on record
 /// (`Device`), or a phone or pad on record as signed in to Claude, in the last 30 days. A device
 /// on record as not signed in could answer nothing, so it does not count, lease or not. It claims nothing and writes nothing. What was found is kept, so a
-/// later launch draws at once, and is read again at each launch and each end of a login.
+/// later launch draws at once, and is read again each time the app comes to the front and each
+/// time a login begins or ends, until the records answer.
 @MainActor
 @Observable
 final class Arrival {
@@ -48,9 +49,10 @@ final class Arrival {
     }
 
     /// Reads the records, within `readBound(after:)`. True when they answered. A read that failed
-    /// or ran out changes nothing, and `trouble` says why where nothing is known yet.
+    /// or ran out changes nothing, and `trouble` says why where nothing is known yet; nor does one
+    /// that answers while `busy`.
     @discardableResult
-    func look() async -> Bool {
+    func look(unless busy: @MainActor () -> Bool = { false }) async -> Bool {
         let bound = Self.readBound(after: ranOut)
         do {
             let found = try await Self.within(bound, deadline: deadline) { [database, device] in
@@ -58,6 +60,7 @@ final class Arrival {
             }
             ranOut = 0
             trouble = nil
+            guard !busy() else { return false }
             others = found
             defaults.set(found, forKey: Self.othersKey)
             if !Self.hasDecided(defaults) { defaults.set("decided", forKey: Self.decidedKey) }
@@ -69,6 +72,16 @@ final class Arrival {
             trouble = TranscriptStore.message(for: error)
         }
         return false
+    }
+
+    /// Reads the records until they answer, 5 s after each attempt that did not. None is made while
+    /// the person is `busy` signing in, whose screen what it found could take down.
+    func keepLooking(unless busy: @MainActor () -> Bool = { false },
+                     pause: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) async {
+        while !Task.isCancelled {
+            if !busy(), await look(unless: busy) { return }
+            do { try await pause(5) } catch { return }
+        }
     }
 
     /// How lately another device was here to count: one put away for good answers nothing.

@@ -2632,6 +2632,21 @@ final class HarnessIntegrationTests: XCTestCase {
 
     // MARK: Handover
 
+    @MainActor private final class Passes { var count = 0 }
+
+    /// Holds whoever comes to it until it is opened.
+    private actor Door {
+        private var isOpen = false
+        private var waiter: CheckedContinuation<Void, Never>?
+        var waiting: Bool { waiter != nil }
+        func pass() async { if !isOpen { await withCheckedContinuation { waiter = $0 } } }
+        func open() {
+            isOpen = true
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
     /// "Run Topo here": the pad takes the mind from the phone that is answering, answers what is
     /// said on it, and the phone's next turn is the pad's to answer. Then back.
     func testRunningTopoHereMovesTheMindAndBack() async throws {
@@ -2742,7 +2757,142 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(read, ["bins?"])
     }
 
+    /// A sign-out with iCloud stalled. Mutants: the log asked with nothing waiting, and the wait
+    /// for it unbounded, either of which leaves the login in place for as long as iCloud is away.
+    func testASignOutWaitsForNoStalledLogAndKeepsTheWords() async throws {
+        let db = InMemoryRecordDatabase(), held = HeldReads(db)
+        let quiet = harness(held, defaults: makeDefaults(), transport: ScriptedTransport())
+        quiet.handOverBound = .milliseconds(100)
+        await held.holdNext()
+        await quiet.becomeClient()
+        let asked = await held.holding
+        XCTAssertFalse(asked, "the log was asked with nothing waiting")
+
+        // The hold set above is still to be taken: the hand-over's first read stalls.
+        let pad = harness(held, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport())
+        pad.handOverBound = .milliseconds(100)
+        pad.willSend("bins?")
+        let began = Date()
+        await pad.becomeClient()
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
+        let stalled = await held.holding
+        XCTAssertTrue(stalled, "control: the log never stalled")
+        XCTAssertEqual(pad.waiting, ["bins?"])
+        XCTAssertFalse(pad.busy)
+        XCTAssertEqual(pad.leaving, 0)
+        await held.release()
+        // The chat it goes on with sends them, once.
+        pad.runsMind = { false }
+        await pad.retry()
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertTrue(pad.waiting.isEmpty)
+        let read = try await log(db).map(\.text)
+        XCTAssertEqual(read, ["bins?"])
+    }
+
+    /// "Run Topo here" still at iCloud when its login ends and the next begins. Mutant: the lease
+    /// taken from the device that is answering, for a press the new login never made.
+    func testRunningTopoHereEndsWithTheLoginItWasPressedUnder() async throws {
+        let db = InMemoryRecordDatabase(), life = LoginLife(), door = Door()
+        let other = PrimaryLease(database: db, device: DeviceID("ios-other"), endpoint: nil, answers: true, probe: HolderProbe(), sleep: parked)
+        guard case .primary = try await other.acquire() else { return XCTFail("claim") }
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport(),
+                          ensureZone: { await door.pass() }, life: life)
+        life.onEnd(awaiting: { await pad.letLeaseGo() })
+        let press = Task { await pad.runHere() }
+        try await eventually("the press at iCloud") { await door.waiting }
+        await SigningOut.now(life)
+        await door.open()
+        let took = await press.value
+        XCTAssertFalse(took)
+        let holder = await db.current(Lease.recordID).flatMap(Lease.init(record:))?.holder
+        XCTAssertEqual(holder, DeviceID("ios-other"))
+        // Control: pressed under the next login, it is taken.
+        life.began()
+        let again = await pad.runHere()
+        XCTAssertTrue(again)
+        await other.abandon()
+    }
+
+    /// "Run Topo here" with the lease already asked for when its login ends. Mutant: the ended
+    /// login's take told as another device's, or as a failure, over what comes next.
+    func testATakeAtTheLeaseWhenItsLoginEndsSaysNothing() async throws {
+        let db = InMemoryRecordDatabase(), held = HeldReads(db), life = LoginLife()
+        let pad = harness(held, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport(), life: life)
+        life.onEnd(awaiting: { await pad.letLeaseGo() })
+        for error in [nil, Unexpected()] as [(any Error)?] {
+            // The runner is made by this one, so the next press's first read is the lease's.
+            let first = await pad.runHere()
+            XCTAssertTrue(first)
+            await held.holdNext()
+            let press = Task { await pad.runHere() }
+            try await eventually("the press at the lease") { await held.holding }
+            await SigningOut.now(life)
+            await held.release(throwing: error)
+            let took = await press.value
+            XCTAssertFalse(took)
+            XCTAssertNil(pad.failure)
+            life.began()
+        }
+    }
+
     // MARK: The answering loop
+
+    /// A login begins over the chat: the next chat's loop starts while the last one's is still in
+    /// its pass, and then that one ends. Mutant: the old loop's end taken for the end of the loop,
+    /// so a push wakes nothing; the old loop's pause put over the next one's, so a wake cuts short
+    /// a pause already over.
+    func testALoopThatEndsLateLeavesTheNextOneToWake() async throws {
+        let pauses = Passes()
+        let phone = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(),
+                            pause: { _ in
+                                await MainActor.run { pauses.count += 1 }
+                                try await Task.sleep(for: .seconds(3600))
+                            })
+        let door = Door()
+        let passes = Passes()
+        phone.onPass = {
+            passes.count += 1
+            if passes.count == 1 { await door.pass() }
+        }
+        let last = Task { await phone.answering(every: .seconds(5)) }
+        try await eventually("the first loop's pass") { await door.waiting }
+        last.cancel()
+        let next = Task { await phone.answering(every: .seconds(5)) }
+        defer { next.cancel() }
+        try await eventually("the next loop's pause") { passes.count == 2 && pauses.count == 1 }
+        await door.open()
+        await last.value
+        let push = Task { await phone.wake() }
+        defer { push.cancel() }
+        try await eventually("the wake's pass") { passes.count == 3 }
+        await push.value
+    }
+
+    /// A push's wake is told its pass is over when the login ends during that pass. Mutant: a loop
+    /// that returns without resuming the wakes it took.
+    func testAWakeIsLetGoWhenTheLoginEndsDuringItsPass() async throws {
+        let pauses = Passes(), passes = Passes(), done = Passes()
+        let phone = harness(InMemoryRecordDatabase(), defaults: makeDefaults(), transport: ScriptedTransport(),
+                            pause: { _ in
+                                await MainActor.run { pauses.count += 1 }
+                                try await Task.sleep(for: .seconds(3600))
+                            })
+        let door = Door()
+        phone.onPass = {
+            passes.count += 1
+            if passes.count == 2 { await door.pass() }
+        }
+        let loop = Task { await phone.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        try await eventually("the loop's pause") { pauses.count == 1 }
+        let push = Task { await phone.wake(); done.count = 1 }
+        defer { push.cancel() }
+        try await eventually("the wake's pass") { await door.waiting }
+        await phone.becomeClient()
+        await door.open()
+        try await eventually("the wake's return") { done.count == 1 }
+    }
 
     func testTheAnsweringLoopAnswersWhileRunningAndNothingOnceStopped() async throws {
         let db = InMemoryRecordDatabase()

@@ -614,11 +614,13 @@ public actor TurnRunner {
     }
 
     /// The person asked for the mind to run on this device: the lease is taken from whoever holds
-    /// it, live or not, and the device displaced yields.
-    public func takeHere() async throws -> LeaseOutcome {
+    /// it, live or not, and the device displaced yields. `since` is a mark of the lease from when
+    /// they asked (`leaseMark`); nil takes one as the call begins.
+    public func takeHere(since asked: Int? = nil) async throws -> LeaseOutcome {
         // Taken before the login is asked of: one that ends after the answer abandons the lease,
         // and this mark is then too old to claim with.
-        let mark = await lease.abandons
+        let mark: Int
+        if let asked { mark = asked } else { mark = await lease.abandons }
         guard runsMind() else { return .vacant(nil) }
         standsDownUntil = -.infinity
         let outcome = try await lease.takeOver(since: mark)
