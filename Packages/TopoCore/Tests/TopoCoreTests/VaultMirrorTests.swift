@@ -24,6 +24,44 @@ import TopoCoreTesting
         try Data(text.utf8).write(to: url)
     }
 
+    /// The same folder as iCloud Drive's are named on an iPhone.
+    private func underPrivate(_ directory: URL) -> URL {
+        let path = directory.path(percentEncoded: false)
+        return URL(filePath: path.hasPrefix("/private/") ? path : "/private" + path, directoryHint: .isDirectory)
+    }
+
+    /// Mutant: the last folder that is there resolved before it is compared as written.
+    @Test func aLinkInAVaultUnderPrivateVarIsNotFollowedToMakeAFolder() async throws {
+        try await inTemporaryDirectory { directory in
+            try FileManager.default.createDirectory(at: directory.appendingPathComponent("b"), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(atPath: directory.path(percentEncoded: false) + "/a", withDestinationPath: "b")
+            let linked = VaultPath("a/n/z.md")!, new = VaultPath("c/n/z.md")!
+            let writer = try await store.writer(for: hub)
+            try await writer.write("words", to: linked, continuing: store.read(), at: t0)
+            try await writer.write("more", to: new, continuing: store.read(), at: t0)
+            let mirror = VaultMirror(directory: underPrivate(directory), store: store, device: phone)
+            #expect(try await mirror.sync(at: t0 + 1).skipped.contains("a/n/z.md"))
+            try await mirror.sync(at: t0 + 2)
+            #expect(read("b/n/z.md", in: directory) == nil)
+            #expect(read("c/n/z.md", in: directory) == "more", "a new folder was not made")
+            #expect(try await store.read().text(at: linked) == "words")
+        }
+    }
+
+    /// Mutant: the scan naming a link to nothing by its own standard path.
+    @Test func aFileThatBecameALinkToNothingUnderPrivateVarIsNotDeleted() async throws {
+        try await inTemporaryDirectory { directory in
+            try write("words", to: "note.md", in: directory)
+            let mirror = VaultMirror(directory: underPrivate(directory), store: store, device: phone)
+            try await mirror.sync(at: t0)
+            try FileManager.default.removeItem(at: directory.appendingPathComponent("note.md"))
+            try FileManager.default.createSymbolicLink(atPath: directory.path(percentEncoded: false) + "/note.md", withDestinationPath: "/nowhere/note.md")
+            try await mirror.sync(at: t0 + 1)
+            try await mirror.sync(at: t0 + 2)
+            #expect(try await store.read().text(at: VaultPath("note.md")!) == "words")
+        }
+    }
+
     private func read(_ path: String, in directory: URL) -> String? {
         guard let data = try? Data(contentsOf: directory.appendingPathComponent(path)) else { return nil }
         return String(data: data, encoding: .utf8)

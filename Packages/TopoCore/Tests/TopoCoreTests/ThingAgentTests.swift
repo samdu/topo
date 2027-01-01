@@ -81,6 +81,20 @@ import TopoCoreTesting
         #expect(content[1]["input"] as? [String: String] == ["type": "[hidden]", "model": "[hidden]"])
     }
 
+    /// A vault at `/private/var`, as one in iCloud Drive is on an iPhone: the first transcript of a Thing
+    /// makes the folder it goes in.
+    @Test func aFirstTranscriptIsKeptUnderPrivateVar() async throws {
+        try await inVault { url, _, store in
+            try makeThing(in: url)
+            let path = url.path(percentEncoded: false)
+            let whole = URL(filePath: path.hasPrefix("/private/") ? path : "/private" + path, directoryHint: .isDirectory)
+            let mirror = VaultMirror(directory: whole, store: store, device: DeviceID("phone"))
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            #expect(try await mirror.agents(of: "packing") == [agent])
+        }
+    }
+
     /// A Thing whose folder has gone is not made again by its agent's transcript.
     @Test func aTranscriptMakesNoThing() async throws {
         try await inVault { url, mirror, _ in

@@ -500,8 +500,17 @@ public actor VaultMirror {
             return String(inside.dropFirst(root.count + 1))
         }
         if let plain = under(plainPath(folder), plainPath(directory)) { return plain }
-        return under(plainPath(folder.resolvingSymlinksInPath()),
-                     plainPath(directory.resolvingSymlinksInPath()))
+        // Foundation writes `/private/var` as `/var` only where something is there, so the names not made
+        // yet are put by, and the last folder that is there is the one compared. A folder in iCloud
+        // Drive is at `/private/var` on an iPhone.
+        var there = folder.standardizedFileURL, missing: [String] = []
+        while there.pathComponents.count > 1, !FileManager.default.fileExists(atPath: plainPath(there)) {
+            missing.insert(there.lastPathComponent, at: 0)
+            there.deleteLastPathComponent()
+        }
+        return (under(plainPath(there), plainPath(directory))
+            ?? under(plainPath(there.resolvingSymlinksInPath()), plainPath(directory.resolvingSymlinksInPath())))
+            .map { ($0.isEmpty ? missing : [$0] + missing).joined(separator: "/") }
     }
 
     /// A URL's path with nothing dressing it up: no percent escapes, no trailing slash a
@@ -1028,7 +1037,9 @@ public actor VaultMirror {
             return scan
         }
         for case let url as URL in walk {
-            let full = url.standardizedFileURL.path
+            // By its folder's, since a link to nothing is not written the vault's way (`wayDown`), and one
+            // dropped here would read as a file taken away.
+            let full = url.deletingLastPathComponent().standardizedFileURL.path + "/" + url.lastPathComponent
             guard full.hasPrefix(root + "/") else { continue }
             let relative = String(full.dropFirst(root.count + 1))
             let name = url.lastPathComponent
