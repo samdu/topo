@@ -260,11 +260,31 @@ final class ReaderPlaceTests: XCTestCase {
                 try await pause(1200)
                 try isInPlace("settled")
             } else {
-                (pane.inset, pane.draft) = (400, draft("", typing: true))
+                // The keyboard's room is taken a moment before the glass becomes the row it is typed in.
+                pane.inset = 400
+                try await pause(5)
+                pane.draft = draft("", typing: true)
                 for tenth in 1...13 { try await pause(100); try isInPlace("the keyboard, \(tenth)") }
-                pane.draft = draft("bins", typing: true)
-                try await pause(800)
-                try isInPlace("typed")
+                for text in ["b", "bi", "bin", "bins"] {
+                    pane.draft = draft(text, typing: true)
+                    try await pause(250)
+                    try isInPlace("typed \(text)")
+                }
+                // A turn too long for the screen is followed to its end.
+                let draftWas = pane.draft
+                pane.landed = [reply(900, String(repeating: "A new reply. ", count: 200))]
+                try await pause(1500)
+                XCTAssertLessThan(abs(pane.made.seen.below), ReaderPlace.near, "the long turn's end is not on the screen")
+                (pane.landed, pane.draft) = ([], draftWas)
+                try await pause(1500)
+                try isInPlace("the long turn gone")
+                pane.size.width = 380
+                try await pause(50)
+                pane.landed = [reply(900, String(repeating: "A new reply. ", count: 200))]
+                try await pause(1500)
+                XCTAssertLessThan(abs(pane.made.seen.below), ReaderPlace.near, "the long turn's end is not on the screen after one landed in a layout")
+                pane.landed = []
+                try await pause(1500)
                 (pane.inset, pane.draft) = (100, draft("bins", typing: false))
                 for tenth in 1...13 { try await pause(100); try isInPlace("left, \(tenth)") }
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 600) }

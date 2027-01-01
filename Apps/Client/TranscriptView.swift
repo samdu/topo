@@ -443,9 +443,6 @@ struct TranscriptView: View {
         guard made.phase != .tracking, made.phase != .interacting else { return }
         switch made.place {
         case .end:
-            // All of it is on the screen, but for the padding under it: a second scroll to the end of
-            // one that fits puts it a top inset too low, and a third puts it back.
-            if made.seen.content <= made.seen.size.height + look.transcript.spacing { return }
             // One of its own on the way there is left to finish: another over it leaves the scroll
             // view in the middle of an animation that never ends. One asked for in this pass has not
             // said it has begun, and one that moves nothing never will, so it is given the time to.
@@ -495,6 +492,9 @@ struct TranscriptView: View {
         // While a layout is settling the end moves with it, and an animation is aimed at where it was.
         let animated = animated && made.settle == nil
         made.askedToEnd = animated ? .now : .distantPast
+        // All of it is on the screen, but for the padding under it: a second scroll to the end of one
+        // that fits puts it a top inset too low. One that no longer fits is put at its end once measured.
+        if made.settle != nil, made.seen.content <= made.seen.size.height + look.transcript.spacing { return }
         #endif
         if animated {
             withAnimation { proxy.scrollTo(end, anchor: .bottom) }
