@@ -528,7 +528,7 @@ private struct TopRowStays: ViewModifier {
 enum ReaderPlace: Equatable {
     case end
     /// What is this far `down` the row is on the line they read at.
-    case row(AnyHashable, down: CGFloat)
+    case row(AnyHashable, down: Down)
 
     /// How far the end can be under the edge of what is seen, which the pane and the keyboard are
     /// not, in points, with the reader still at it.
@@ -549,34 +549,47 @@ enum ReaderPlace: Equatable {
         let line = seen.size.height * line
         func off(_ frame: CGRect) -> CGFloat { max(frame.minY - line, line - frame.maxY, 0) }
         return frames.filter { $0.value.height > 0 }.min { off($0.value) < off($1.value) }
-            .map { .row($0.key, down: down(line - $0.value.minY, edges: edges($0.key), height: $0.value.height)) }
+            .map { .row($0.key, down: Down(line - $0.value.minY, edges: edges($0.key), height: $0.value.height)) }
     }
 
-    /// How far down a row `y` is, counted in the stretches its blocks' edges cut it into and a share of
-    /// the one it is in: the blocks take other heights at another width each by its own measure, a
-    /// paragraph more and a picture the same, so a share of the whole row is other words there. Over
-    /// the row and under it, in points.
-    static func down(_ y: CGFloat, edges: [CGFloat], height: CGFloat) -> CGFloat {
-        let all = [0] + edges + [height]
-        guard y >= 0 else { return y }
-        guard y < height, let i = all.indices.dropLast().last(where: { all[$0] <= y }) else { return CGFloat(all.count - 1) + y - height }
-        let tall = all[i + 1] - all[i]
-        return CGFloat(i) + (tall > 0 ? min((y - all[i]) / tall, 1) : 0)
-    }
+    /// A place down a row, counted in the stretches its blocks' edges cut it into and a share of the one
+    /// it is in: the blocks take other heights at another width each by its own measure, a paragraph
+    /// more and a picture the same, so a share of the whole row is other words there. Over the row and
+    /// under it, in points. The count says nothing of a row cut otherwise, by a picture that has come
+    /// since or with no block marked yet, and there the share of the whole is the place.
+    struct Down: Equatable {
+        var count: CGFloat
+        var edges: Int
+        var share: CGFloat
 
-    /// Where in the row that is, with the edges and height it has now.
-    static func y(down: CGFloat, edges: [CGFloat], height: CGFloat) -> CGFloat {
-        let all = [0] + edges + [height]
-        guard down >= 0 else { return down }
-        let i = Int(down)
-        guard i < all.count - 1 else { return height + down - CGFloat(all.count - 1) }
-        return all[i] + (down - CGFloat(i)) * (all[i + 1] - all[i])
+        init(_ y: CGFloat, edges: [CGFloat], height: CGFloat) {
+            let all = [0] + edges + [height]
+            (self.edges, share) = (edges.count, height > 0 ? y / height : 0)
+            if y < 0 {
+                count = y
+            } else if y < height, let i = all.indices.dropLast().last(where: { all[$0] <= y }) {
+                let tall = all[i + 1] - all[i]
+                count = CGFloat(i) + (tall > 0 ? min((y - all[i]) / tall, 1) : 0)
+            } else {
+                count = CGFloat(all.count - 1) + y - height
+            }
+        }
+
+        /// Where in the row that is, with the edges and height it has now.
+        func y(edges: [CGFloat], height: CGFloat) -> CGFloat {
+            guard edges.count == self.edges else { return share * height }
+            let all = [0] + edges + [height]
+            guard count >= 0 else { return count }
+            let i = Int(count)
+            guard i < all.count - 1 else { return height + count - CGFloat(all.count - 1) }
+            return all[i] + (count - CGFloat(i)) * (all[i + 1] - all[i])
+        }
     }
 
     /// Where to scroll the row's top (`RowTop`) to, as both its share and the screen's, which puts the
     /// words on the line. Nil when they are there already.
-    static func anchor(down: CGFloat, frame: CGRect, edges: [CGFloat] = [], seen: CGFloat) -> CGFloat? {
-        let top = seen * line - y(down: down, edges: edges, height: frame.height)
+    static func anchor(down: Down, frame: CGRect, edges: [CGFloat] = [], seen: CGFloat) -> CGFloat? {
+        let top = seen * line - down.y(edges: edges, height: frame.height)
         guard abs(frame.minY - top) > 1, seen > RowTop.height else { return nil }
         return top / (seen - RowTop.height)
     }
@@ -938,7 +951,7 @@ private struct MarksBlock: ViewModifier {
 
 extension View {
     /// A part of a turn that takes its height by its own measure: a paragraph, a picture, a code block
-    /// (`ReaderPlace.down`).
+    /// (`ReaderPlace.Down`).
     func blockOfRow() -> some View {
         #if os(iOS)
         modifier(MarksBlock())

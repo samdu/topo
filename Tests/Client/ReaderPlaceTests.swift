@@ -93,7 +93,7 @@ final class ReaderPlaceTests: XCTestCase {
         case .row(let id, let down):
             XCTAssertGreaterThan(up, 0, "\(at): it did not open at its end")
             let frame = try XCTUnwrap(made.frames[id], "\(at): the turn being read is not made; kept \(made.place), shows \(String(describing: ReaderPlace.of(made.frames, edges: made.edges, seen: made.seen))), \(made.phase)")
-            XCTAssertEqual(frame.minY + ReaderPlace.y(down: down, edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 10, at)
+            XCTAssertEqual(frame.minY + down.y(edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 10, at)
         }
     }
 
@@ -304,12 +304,8 @@ final class ReaderPlaceTests: XCTestCase {
                 let window = try XCTUnwrap(self.window), before = try self.scrollView(in: window)
                 pane.size.width = 420
                 try await self.pause(500)
-                // It makes none until another takes its place.
-                for _ in 0..<40 where pane.made.redraws == 0 {
-                    pane.made.drawn = [:]
-                    XCTAssertTrue(pane.made.isBlank)
-                    try await self.pause(10)
-                }
+                pane.made.drawn = [:]
+                XCTAssertTrue(pane.made.isBlank)
                 try await self.pause(900)
                 XCTAssertFalse(try self.scrollView(in: window) === before, "up \(Int(up)): the scroll view is the same one")
                 XCTAssertFalse(pane.made.isBlank, "up \(Int(up)): nothing is drawn")
@@ -490,7 +486,7 @@ final class ReaderPlaceTests: XCTestCase {
         try await pause(1300)
         let frame = try XCTUnwrap(made.frames[id])
         XCTAssertEqual(frame.height, made.seen.size.height, accuracy: 0.5, "the row is not as tall as the screen")
-        XCTAssertEqual(frame.minY + ReaderPlace.y(down: down, edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 3)
+        XCTAssertEqual(frame.minY + down.y(edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 3)
         XCTAssertEqual(made.redraws, 0)
     }
 
