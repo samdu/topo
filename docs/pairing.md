@@ -13,10 +13,12 @@ The hub, and every iPhone and iPad, writes one record about itself at every laun
 | `publicKey` | Base64 of the device's Curve25519 public key, made once and kept in its keychain, for the tunnel layer |
 | `endpoints` | Where it answers on the LAN, `host:port`, newest first |
 | `pairedWith` | Device IDs it is paired with |
+| `build` | The build of Topo it runs, its `CFBundleVersion` |
+| `commit` | The commit that build was cut from (`TopoSourceCommit`), `-dirty` after it from a tree with changes; absent from a build no script cut |
 | `registeredAt` | First launch against this database |
 | `seenAt` | Last launch or refresh |
 
-The hub's ID is made once per install and kept in the keychain (`mac-<uuid>`; a phone's or a pad's name is `docs/cloudkit.md`, *The records*); a keychain that cannot be read makes neither the ID nor the key again (`KeychainItem.readOrMake`), and the hub registers nothing until it reads. The record is created if absent and otherwise updated with the current name, kind, key, endpoints and `seenAt`; `pairedWith` and `registeredAt` survive the update. Roles are not stored: primary is whoever holds the lease, the hub is the device of kind `mac`, and an iPhone or iPad can run the mind when it is signed in to Claude.
+The hub's ID is made once per install and kept in the keychain (`mac-<uuid>`; a phone's or a pad's name is `docs/cloudkit.md`, *The records*); a keychain that cannot be read makes neither the ID nor the key again (`KeychainItem.readOrMake`), and the hub registers nothing until it reads. The record is created if absent and otherwise updated with the current name, kind, key, endpoints, build and `seenAt`; `pairedWith` and `registeredAt` survive the update. Roles are not stored: primary is whoever holds the lease, the hub is the device of kind `mac`, and an iPhone or iPad can run the mind when it is signed in to Claude.
 
 Beside its device record the hub keeps the key of the nudge's channel, `nudge-key/<id>` (`NudgeKey`, `docs/hub.md`, *The channel*): a secret it mints at each launch, which the code on its screen never carries and the device record does not hold.
 

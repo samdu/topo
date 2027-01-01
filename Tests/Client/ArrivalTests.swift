@@ -91,6 +91,10 @@ final class ArrivalTests: XCTestCase {
         login = false
         let ended = await keep()
         XCTAssertEqual(ended, false)
+        // And says the build that wrote it. Mutant: left out.
+        let build = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+        let said = try await DeviceDirectory(database: db).device(me)?.build
+        XCTAssertEqual(said, build)
     }
 
     func testALookWritesNothingAndIsKept() async throws {

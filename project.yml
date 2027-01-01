@@ -805,6 +805,8 @@ targets:
         # passes on the command line.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The commit the build was cut from, which `topo devices` says (`BuildFacts`).
+        TopoSourceCommit: $(TOPO_SOURCE_COMMIT)
         # The hub's updates: the feed it asks and the key an update must be signed by, asked
         # hourly and downloaded without asking. Both are empty but in a build scripts/hub-release.sh
         # cuts, and a hub with no feed asks for no update (HubUpdates): a development-signed hub
@@ -824,6 +826,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: zone.hexagon.topo.hub
+        TOPO_SOURCE_COMMIT: ""
         GENERATE_INFOPLIST_FILE: false
         # The hub's alone, named by scripts/hub-release.sh: a profile set on the command line
         # would be every target's, and a package's target takes none.

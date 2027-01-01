@@ -4331,6 +4331,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.hub;
 				PROVISIONING_PROFILE_SPECIFIER = "$(TOPO_HUB_PROFILE)";
 				SDKROOT = macosx;
+				TOPO_SOURCE_COMMIT = "";
 				TOPO_UPDATE_FEED = "";
 				TOPO_UPDATE_KEY = "";
 			};
@@ -4929,6 +4930,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = zone.hexagon.topo.hub;
 				PROVISIONING_PROFILE_SPECIFIER = "$(TOPO_HUB_PROFILE)";
 				SDKROOT = macosx;
+				TOPO_SOURCE_COMMIT = "";
 				TOPO_UPDATE_FEED = "";
 				TOPO_UPDATE_KEY = "";
 			};

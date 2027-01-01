@@ -22,6 +22,10 @@
 # device to register, and a team with no Mac registered gets no profile. It needs the login
 # keychain, so run it from a GUI-session shell, not a bare ssh one.
 #
+# It carries its build number, minutes since 2026 as every build's (BUILD gives another: the phone
+# build's it is paired with), and the commit it was cut from, with -dirty after it where the tree has
+# changes no commit holds.
+#
 # Derived data and packages are under build/hub; the packages are kept for the pins they were
 # resolved from and made afresh for any other, as scripts/archive-upload.sh keeps them. The product
 # is checked before its path is printed: signed by the team, the entitlements above, the launch
@@ -36,11 +40,15 @@ source "$root/scripts/secret-env.sh"
 
 case "${1-}" in
   "") ;;
-  -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 
 team=4A5NSJ6Y3G
+build="${BUILD:-$(( ($(date +%s) - 1767225600) / 60 ))}"
+commit="$(git rev-parse HEAD)"
+changes="$(git status --porcelain)"
+[ -z "$changes" ] || commit="$commit-dirty"
 out="$root/build/hub"
 derived="$out/DerivedData"
 app="$derived/Build/Products/Release/TopoHub.app"
@@ -79,12 +87,17 @@ cp "$pins" "$packages/Package.resolved" 2>/dev/null || true
   CODE_SIGN_STYLE=Automatic \
   DEVELOPMENT_TEAM="$team" \
   CODE_SIGN_IDENTITY="Apple Development" \
-  CODE_SIGN_ENTITLEMENTS="$entitlements"
+  CODE_SIGN_ENTITLEMENTS="$entitlements" \
+  CURRENT_PROJECT_VERSION="$build" \
+  TOPO_SOURCE_COMMIT="$commit"
 
 # The product is the proof, not the settings.
 [ -d "$app" ] || { echo "no app at $app" >&2; exit 1; }
 signed="$(codesign -dv "$app" 2>&1)"
 grep -qx "TeamIdentifier=$team" <<<"$signed" || { echo "$app is not signed by team $team" >&2; exit 1; }
+info="$app/Contents/Info.plist"
+[ "$(plist -c 'Print :CFBundleVersion' "$info" 2>/dev/null)" = "$build" ] || { echo "$app is not build $build" >&2; exit 1; }
+[ "$(plist -c 'Print :TopoSourceCommit' "$info" 2>/dev/null)" = "$commit" ] || { echo "$app does not name commit $commit" >&2; exit 1; }
 built="$out/built.entitlements"
 codesign -d --entitlements - --xml "$app" 2>/dev/null > "$built"
 entitled() { plist -c "Print :$1" "$built" 2>/dev/null; }  # keys hold dots, which plutil reads as a path
