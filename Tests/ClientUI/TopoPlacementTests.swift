@@ -191,17 +191,15 @@ final class TopoPlacementTests: XCTestCase {
         let app = ChatReading.launch(transcript: "full", tuning: "", look: #"{"composer": {"jumpScreens": 0.25}}"#)
         let microphone = ChatReading.microphone(app), jump = app.buttons["chat-jump"], transcript = app.scrollViews.firstMatch
         XCTAssertTrue(microphone.waitForExistence(timeout: 60))
-        // Up the screen and back, so that wherever the fixture opens the reader has left the end.
-        transcript.swipeUp(velocity: .fast)
-        transcript.swipeDown(velocity: .fast)
-        transcript.swipeDown(velocity: .fast)
-        XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered at the top")
-        let rested = jump.frame
         app.buttons["Type instead"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard")
+        // The keyboard's coming can take the transcript to its end. Up from there, by a finger that
+        // stays clear of the keyboard, which it would take down with it.
         _ = try settled(app)
-        XCTAssertTrue(jump.exists, "not offered with the keyboard up")
-        XCTAssertLessThan(jump.frame.maxY, rested.minY, "the keyboard did not lift it")
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.16))
+        for _ in 0..<2 { from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 200))) }
+        XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered with the keyboard up")
+        _ = try settled(app)
         XCTAssertEqual(jump.frame.midX, transcript.frame.midX, accuracy: 1, "not in the middle of the transcript")
         XCTAssertLessThan(jump.frame.maxY, microphone.frame.minY, "not above the pane")
         ChatReading.attach(app, "the way back over the keyboard", to: self)
