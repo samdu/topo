@@ -372,11 +372,12 @@ public struct TurnLog: Sendable {
 
     /// Writes a turn at every sequence number `device` stepped over: one below its newest turn that
     /// no record has, asked by ID, since the query's index can be behind. A record there that does
-    /// not parse is left alone. Each fill is create-only and continues the device's turn before it;
-    /// the next person's turn joins it to the rest as it joins any fork.
+    /// not parse is left alone. Each fill is create-only and continues the device's turn before it
+    /// when that is the mind's; after a person's it continues nothing, or it would read as the
+    /// reply they are owed. The next person's turn joins it to the rest as it joins any fork.
     private func fillHoles(in written: [Turn], of device: DeviceID) async throws {
         guard let last = written.last?.ref.sequence else { return }
-        let held = Dictionary(written.map { ($0.ref.sequence, $0) }, uniquingKeysWith: { first, _ in first })
+        var held = Dictionary(written.map { ($0.ref.sequence, $0) }, uniquingKeysWith: { first, _ in first })
         let unseen = (1...last).filter { held[$0] == nil }
         var at = written[0].at
         for start in stride(from: 0, to: unseen.count, by: 200) {
@@ -385,12 +386,14 @@ public struct TurnLog: Sendable {
             for sequence in some {
                 let ref = TurnRef(device: device, sequence: sequence)
                 guard there[Turn.recordID(for: ref)] == nil else { continue }
-                at = held[sequence - 1]?.at ?? at
+                let previous = held[sequence - 1]
+                at = previous?.at ?? at
                 let nonce = "hole/\(ref)"
-                let turn = Turn(ref: ref, parents: sequence > 1 ? [TurnRef(device: device, sequence: sequence - 1)] : [],
+                let turn = Turn(ref: ref, parents: previous.flatMap { $0.role == .assistant ? [$0.ref] : nil } ?? [],
                                 role: .assistant, text: Self.holeText, at: at, nonce: nonce)
                 do {
                     _ = try await database.save([Turn.naming.marker(nonce: nonce, device: device, sequence: sequence), turn.record])
+                    held[sequence] = turn
                     Perf.mark("log.hole.filled \(ref)")
                 } catch RecordDatabaseError.serverRecordChanged {
                     // Another writer of this device's filled it first.

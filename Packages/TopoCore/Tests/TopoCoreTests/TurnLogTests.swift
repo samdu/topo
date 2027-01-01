@@ -451,7 +451,9 @@ import TopoCoreTesting
         let db = InMemoryRecordDatabase()
         let log = TurnLog(database: db)
         for (seq, parents) in [(Int64(1), []), (2, ["hub/1"]), (4, ["hub/2"])] {
-            _ = try await db.save(turnRecord(device: "hub", seq: seq, parents: parents))
+            var record = turnRecord(device: "hub", seq: seq, parents: parents)
+            record["role"] = .string("assistant")
+            _ = try await db.save(record)
         }
         let p = try await log.writer(for: phone)
         do {
@@ -476,6 +478,24 @@ import TopoCoreTesting
         let before = await db.writes.count
         _ = try await log.writer(for: hub)
         #expect(await db.writes.count == before)
+    }
+
+    /// The hub's inbox speaks as the person: a fill after such a turn leaves it waiting for its
+    /// reply. Mutant: the fill continues whatever comes before it.
+    @Test func aFillAfterAPersonsTurnIsNotItsReply() async throws {
+        let db = InMemoryRecordDatabase()
+        let log = TurnLog(database: db)
+        for (seq, role) in [(Int64(1), "assistant"), (2, "person"), (5, "assistant")] {
+            var record = turnRecord(device: "hub", seq: seq, parents: seq == 1 ? [] : ["hub/1"])
+            record["role"] = .string(role)
+            _ = try await db.save(record)
+        }
+        _ = try await log.writer(for: hub)
+        let healed = try await log.read()
+        #expect(healed.isComplete)
+        #expect(healed[.ref("hub", 3)]?.parents == [])
+        #expect(healed[.ref("hub", 4)]?.parents == [.ref("hub", 3)])
+        #expect(healed.heads.contains(.ref("hub", 2)))
     }
 
     /// A turn the query's index has not caught up with is there by ID, and one that does not parse
