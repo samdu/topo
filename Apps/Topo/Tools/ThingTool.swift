@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import TopoCore
 import TopoTools
 
@@ -12,12 +13,23 @@ struct ThingTool: Tool {
     let agents: @MainActor @Sendable (_ slug: String) async -> [ThingAgent]?
     /// Puts one where the conversation finds it, answering why it could not.
     let putBack: @MainActor @Sendable (ThingAgent) async -> String?
+    /// One of a Thing's files that is not text.
+    var file: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
+    var home: @Sendable () -> URL = { GuestResident.homeDirectory }
 
     let name = "thing"
     let summary = "the Things you made for the person: list them, or open one beside the chat"
     let usage = """
     topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
     topo thing show NAME                open that Thing in front of the person, once its files are written
+    topo thing draw NAME [WIDTH...] [--appearance light|dark]
+                                        draw that Thing without the person seeing it, the whole page to its end,
+                                        at each width in points, 240 to 950, at most 4 (320, the width it has on
+                                        this screen and 700 when none is named), in this phone's appearance
+                                        when none is named: a PNG for each piece, to Read, and in words
+                                        what does not fit and what scrolls inside a box of its own; not for a live page
+    topo thing look NAME                the part of it the person has scrolled to, as it stands, as PNGs, and in words what is
+                                        scrolled out of sight
     topo thing shelf                    show the shelf of all of them
     topo thing agents NAME              the agents that worked on it: each one's id, when, and what for
     topo thing resume NAME ID           make that agent one you can go on with, by SendMessage to its ID
@@ -43,6 +55,29 @@ struct ThingTool: Tool {
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(thing.slug)
             return .ok("open: \(thing.title)\n" + (thing.isBriefed ? "" : "It has no \(Thing.brief) yet, which every Thing has: write it.\n"))
+        case ("look", 2):
+            return await picture(arguments[1], as: "open") { thing in
+                var seen = try await ThingCamera.live(thing.slug)
+                if ThingsPlan.plan(for: Self.screen.size, inFront: desk.inFront, putAway: desk.putAway) == .chat {
+                    seen.notes.insert("the chat is in front of it now; this is the page behind, where they left it", at: 0)
+                }
+                return [seen]
+            }
+        case ("draw", 2...):
+            guard let asked = Self.asked(Array(arguments.dropFirst(2))) else { return .usage("topo: thing draw takes NAME, at most 4 widths from 240 to 950 and --appearance light or dark\n") }
+            let file = file
+            return await picture(arguments[1], as: "drawn") { thing in
+                let widths = asked.widths.isEmpty ? usualWidths(for: thing.slug) : asked.widths
+                let dark = asked.dark ?? (PreviewSheet.Appearance.current == .dark)
+                let drawing = widths.map { width in Task { try await ThingCamera.draw(thing, width: width, dark: dark, other: file) } }
+                // One that fails ends the others.
+                defer { drawing.forEach { $0.cancel() } }
+                return try await withTaskCancellationHandler {
+                    var seen: [ThingCamera.Seen] = []
+                    for one in drawing { seen.append(try await one.value) }
+                    return seen
+                } onCancel: { drawing.forEach { $0.cancel() } }
+            }
         case ("agents", 2), ("resume", 3):
             let slug = arguments[1]
             guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
@@ -57,7 +92,62 @@ struct ThingTool: Tool {
             if let why = await putBack(agent) { return .failed("topo: \(why)\n") }
             return .ok("ready: go on with it by SendMessage to \(agent.id)\n")
         default:
-            return .usage("topo: thing takes list, show NAME, shelf, agents NAME or resume NAME ID\n\n\(usage)\n")
+            return .usage("topo: thing takes list, show NAME, draw NAME, look NAME, shelf, agents NAME or resume NAME ID\n\n\(usage)\n")
+        }
+    }
+
+    // MARK: Pictures
+
+    static func asked(_ arguments: [String]) -> (widths: [Int], dark: Bool?)? {
+        var rest = arguments[...], widths: [Int] = [], dark: Bool?
+        while let one = rest.popFirst() {
+            if one == "--appearance" {
+                guard dark == nil, let named = rest.popFirst(), ["light", "dark"].contains(named) else { return nil }
+                dark = named == "dark"
+            } else {
+                guard let width = Int(one), ThingCamera.widths.contains(width), widths.count < 4 else { return nil }
+                if !widths.contains(width) { widths.append(width) }
+            }
+        }
+        return (widths, dark)
+    }
+
+    @MainActor private static var screen: CGRect {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }.first ?? CGRect(x: 0, y: 0, width: 402, height: 874)
+    }
+
+    /// The narrowest phone, the width a Thing has here, and half a large iPad.
+    @MainActor func usualWidths(for slug: String) -> [Int] {
+        let screen = Self.screen
+        // Open, it has what the divider and the fold leave it; closed, what the divider will.
+        let open = ThingHost.opened[slug]?.host?.web.flatMap { $0.window == nil ? nil : Int($0.bounds.width) }
+        let plan = ThingsPlan.plan(for: screen.size, inFront: true, putAway: false)
+        let here = open ?? Int(plan.frames(in: screen, chatFirst: desk.chatFirst, share: desk.share(for: plan, folded: false)).things.width)
+        return [320, min(max(here, ThingCamera.widths.lowerBound), ThingCamera.widths.upperBound), 700].reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    private func picture(_ slug: String, as how: String, _ take: @MainActor (Thing) async throws -> [ThingCamera.Seen]) async -> ToolReply {
+        guard let login = ToolCall.context as? LoginLife.Epoch else { return .failed("topo: this call carries no login; nothing was drawn\n") }
+        guard let thing = await things().first(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
+        if let trouble = thing.trouble { return .failed("topo: \(slug) cannot be shown: \(trouble)\n") }
+        let all: [ThingCamera.Seen]
+        do { all = try await take(thing) } catch let refusal as ThingRefusal {
+            return .failed("topo: \(refusal.words)\n")
+        } catch {
+            return .failed("topo: the page could not be pictured: \(error.localizedDescription)\n")
+        }
+        var pictures = PreviewPictures()
+        for seen in all {
+            for (index, piece) in seen.pieces.enumerated() {
+                pictures.drawn.append(("w\(seen.width)p\(index + 1)", piece.png,
+                                       "\(seen.width) points wide, piece \(index + 1) of \(seen.pieces.count), \(piece.from) to \(piece.to) of \(seen.height)"))
+            }
+        }
+        switch await pictures.keep(slot: String(slug.prefix(32)), at: Date(), under: home(), login: login) {
+        case .answered(let reply): return reply
+        case .kept(let paths):
+            let notes = all.flatMap { seen in seen.notes.map { "at \(seen.width): \($0)" } }
+            return .ok((["\(how): \(thing.title)"] + pictures.lines(paths) + notes + ["Read each picture; the person sees none of them."]).joined(separator: "\n") + "\n")
         }
     }
 
