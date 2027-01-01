@@ -273,6 +273,65 @@ import TopoCoreTesting
         }
     }
 
+    /// The first keep of an agent cut off leaves none, or one whole, and a move takes it so. Mutant: what
+    /// waits moved only in place of what was said before.
+    @Test func aFirstKeepCutOffLeavesNoneOrTheWholeOfOne() async throws {
+        struct CutOff: Error {}
+        let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+        for step in VaultMirror.KeepStep.allCases {
+            try await inVault { url, mirror, _ in
+                try makeThing(in: url)
+                await #expect(throws: CutOff.self) {
+                    _ = try await mirror.keep(agent, transcript: Data("{}".utf8)) { if $0 == step { throw CutOff() } }
+                }
+                let kept = step == .replaced || step == .kept ? [agent] : []
+                #expect(try await mirror.agents(of: "packing") == kept, "\(step)")
+                try await inVault { to, moved, _ in
+                    _ = try VaultTransfer.copy(from: url, to: to, device: DeviceID("phone"), at: then)
+                    #expect(try await moved.agents(of: "packing") == kept, "\(step)")
+                }
+                #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+                #expect(try await mirror.agents(of: "packing") == [agent])
+            }
+        }
+    }
+
+    /// A link by the name something waits under is not read through, by a move or a listing. Mutant: the
+    /// move told by its date alone.
+    @Test func aLinkInPlaceOfWhatWaitsIsNotFollowed() async throws {
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            let folder = url.appendingPathComponent("things/packing/.agents"), link = folder.appendingPathComponent(ThingAgent.waiting("a1"))
+            let other = url.appendingPathComponent("other.txt")
+            try Data(#"{"description":"things/packing: another file"}"#.utf8).write(to: other)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+            let times = [timeval(tv_sec: Int(then.timeIntervalSince1970), tv_usec: 0), timeval(tv_sec: Int(then.timeIntervalSince1970), tv_usec: 0)]
+            #expect(lutimes(link.path, times) == 0)
+            #expect(try await mirror.agents(of: "packing") == [agent])
+            try await inVault { to, moved, _ in
+                _ = try VaultTransfer.copy(from: url, to: to, device: DeviceID("phone"), at: then)
+                #expect(try await moved.agents(of: "packing") == [agent])
+            }
+        }
+    }
+
+    /// Another device's newer transcript stands before what is said of it has come. Mutant: it stands only
+    /// with that.
+    @Test func aNewerTranscriptStandsWithNothingSaidOfIt() async throws {
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            let file = url.appendingPathComponent("things/packing/.agents/agent-a1.jsonl")
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("newer".utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: then.addingTimeInterval(60)], ofItemAtPath: file.path)
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            #expect(try String(contentsOf: file, encoding: .utf8) == "newer")
+        }
+    }
+
     /// A transcript that cannot be put in place leaves what was said there as it was, and nothing waiting.
     @Test func aKeepThatCannotReplaceTheTranscriptChangesNothing() async throws {
         try await inVault { url, mirror, _ in

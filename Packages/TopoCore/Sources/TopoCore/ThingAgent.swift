@@ -52,6 +52,11 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
         path.hasSuffix(".meta.json") ? path.dropLast(".meta.json".count) + ".jsonl" : nil
     }
 
+    /// The path of the file that says what an agent is, beside its transcript; nil for any other file.
+    static func about(besideTranscript path: String) -> String? {
+        isKept(path) && path.hasSuffix(".jsonl") ? path.dropLast(".jsonl".count) + ".meta.json" : nil
+    }
+
     /// The id in the name of a file that says what an agent is.
     public static func id(ofAbout name: String) -> String? {
         guard let match = name.wholeMatch(of: /agent-(.+)\.meta\.json/), isID(String(match.1)) else { return nil }

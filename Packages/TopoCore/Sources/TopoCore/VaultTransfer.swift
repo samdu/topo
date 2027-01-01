@@ -138,14 +138,10 @@ public enum VaultTransfer {
 
         let found = entries(in: source)
         outcome.skipped = found.skipped
-        for relative in found.files {
-            var from = url(of: relative, under: source)
-            // A keep cut off left what is said of the transcript waiting beside what was said of the last.
-            if ThingAgent.isKept(relative), let id = ThingAgent.id(ofAbout: from.lastPathComponent) {
-                let waiting = from.deletingLastPathComponent().appendingPathComponent(ThingAgent.waiting(id))
-                let transcript = from.deletingLastPathComponent().appendingPathComponent(ThingAgent.transcript(id))
-                if let date = second(of: waiting), date == second(of: transcript) { from = waiting }
-            }
+        // After a first keep cut off, what is said of the agent is only where it waits.
+        let waits = found.files.compactMap(ThingAgent.about(besideTranscript:)).filter { waiting(for: $0, under: source) != nil }
+        for relative in Set(found.files + waits).sorted() {
+            let from = waiting(for: relative, under: source) ?? url(of: relative, under: source)
             guard let data = disk.contents(atPath: from.path(percentEncoded: false)) else {
                 // A transcript iCloud Drive has not brought here is not worth the move, and the
                 // person cannot see the file it would be refused over.
@@ -276,6 +272,17 @@ public enum VaultTransfer {
 
     /// To the second, which is what an agent's date is kept to (`ThingAgent.changed`).
     private static func second(of file: URL) -> Int? { date(of: file).map { Int($0.timeIntervalSince1970.rounded(.down)) } }
+
+    /// What is said of an agent where a keep cut off left it: waiting, with its transcript in place.
+    private static func waiting(for about: String, under root: URL) -> URL? {
+        let file = url(of: about, under: root), folder = file.deletingLastPathComponent()
+        guard ThingAgent.isKept(about), let id = ThingAgent.id(ofAbout: file.lastPathComponent) else { return nil }
+        let waiting = folder.appendingPathComponent(ThingAgent.waiting(id))
+        // The walk leaves a hidden name out, so that this is a file and no link is looked at here.
+        guard (try? FileManager.default.attributesOfItem(atPath: waiting.path(percentEncoded: false)))?[.type] as? FileAttributeType == .typeRegular,
+              let date = second(of: waiting), date == second(of: folder.appendingPathComponent(ThingAgent.transcript(id))) else { return nil }
+        return waiting
+    }
 
     /// What one folder holds: the files to carry, and the names left alone.
     ///

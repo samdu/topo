@@ -139,7 +139,7 @@ final class ThingAgentsTests: XCTestCase {
         for depth in 1...100 {
             addresses = address(addresses)
             if depth <= 12 { strings = string(strings) }
-            if depth <= 6 { both = depth.isMultiple(of: 2) ? string(both) : address(both) }
+            if depth <= 6 { both = depth.isMultiple(of: 2) ? address(both) : string(both) }
             for text in [addresses, strings, both] {
                 let hidden = hide("x \(text) y")
                 XCTAssertTrue(hidden == "x [redacted] y" || (depth > 12 && hidden == "[redacted]"), "\(depth): \(hidden.prefix(80))")

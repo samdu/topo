@@ -836,9 +836,12 @@ public actor VaultMirror {
                 _ = unlinkat(descriptor, left, 0)
             }
             let name = ThingAgent.transcript(agent.id), about = ThingAgent.about(agent.id), waiting = ThingAgent.waiting(agent.id)
-            // Another device's, in a folder both have, may be as new and not have been listed.
-            if let there = Self.file(name, in: descriptor), Self.file(about, in: descriptor) != nil,
-               TimeInterval(there.st_mtimespec.tv_sec) >= agent.changed.timeIntervalSince1970 { return true }
+            // Another device's, in a folder both have, may be newer and not have been listed. One as new
+            // stands with what is said of it, and is written again without.
+            if let there = Self.file(name, in: descriptor).map({ TimeInterval($0.st_mtimespec.tv_sec) }) {
+                let date = agent.changed.timeIntervalSince1970
+                if there > date || (there == date && Self.file(about, in: descriptor) != nil) { return true }
+            }
             // Two files cannot be replaced in one step, so the transcript's rename is the one that counts.
             // What is said of it waits under another name until then, and is told by its date to be this
             // transcript's: cut off before the rename, the two that were are there, and after it, these two.
