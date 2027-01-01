@@ -195,25 +195,9 @@ struct ChatView: View {
             ChatColumn(keyboard: keyboard) {
                 transcript(draft)
             } over: {
-                WayBack(press: jumpShown ? { jumps += 1 } : nil)
+                wayBack
             } line: {
-                if harness.hasWaiting {
-                    // The line stopped on a failure; what was said is kept and goes again from here.
-                    lineButton(harness.waiting.count == 1 ? "Send \"\(harness.waiting[0])\" again"
-                                                          : "Send \(harness.waiting.count) waiting") {
-                        await harness.retry()
-                    }
-                } else if let unfinished = harness.unfinishedWords, !harness.busy {
-                    // The guest was cut off answering this turn. It may have run tools, so it is
-                    // never asked again by itself: only this, which the person chooses.
-                    lineButton("Unfinished: ask \"\(unfinished)\" again") {
-                        await harness.askAgain()
-                    }
-                } else if asking {
-                    FirstRunLine(denied: voice.denied, unheld: topoNowhere,
-                                 hearsFirst: FirstRun.hearsFirst(earReady: voice.ear.ready, voice: speaker.voice.state,
-                                                                 installing: !standingSetup.isEmpty))
-                }
+                line
             } card: {
                 // Once, and only while the memory is still in this app's own folder and has
                 // more than a handful in it. Not now is for good: no nag, no timer.
@@ -412,6 +396,29 @@ struct ChatView: View {
         .onDisappear {
             if conversation.inFront { conversation.stop("the chat went", sending: false) }
             if !conversation.on { voice.cancel(.chat) }
+        }
+    }
+
+    private var wayBack: WayBack { WayBack(press: jumpShown ? { jumps += 1 } : nil) }
+
+    /// What stands over the pane: a turn to send or ask again, or the first-run question's line.
+    @ViewBuilder private var line: some View {
+        if harness.hasWaiting {
+            // The line stopped on a failure; what was said is kept and goes again from here.
+            lineButton(harness.waiting.count == 1 ? "Send \"\(harness.waiting[0])\" again"
+                                                  : "Send \(harness.waiting.count) waiting") {
+                await harness.retry()
+            }
+        } else if let unfinished = harness.unfinishedWords, !harness.busy {
+            // The guest was cut off answering this turn. It may have run tools, so it is
+            // never asked again by itself: only this, which the person chooses.
+            lineButton("Unfinished: ask \"\(unfinished)\" again") {
+                await harness.askAgain()
+            }
+        } else if asking {
+            FirstRunLine(denied: voice.denied, unheld: topoNowhere,
+                         hearsFirst: FirstRun.hearsFirst(earReady: voice.ear.ready, voice: speaker.voice.state,
+                                                         installing: !standingSetup.isEmpty))
         }
     }
 
