@@ -165,7 +165,7 @@ final class PanePresenceTests: XCTestCase {
     func testAReaderIsAtTheEndOrSoFarDownARow() {
         func place(_ frames: [String: ClosedRange<CGFloat>], below: CGFloat = 900) -> ReaderPlace? {
             .of(Dictionary(uniqueKeysWithValues: frames.map { (AnyHashable($0), CGRect(x: 0, y: $1.lowerBound, width: 300, height: $1.upperBound - $1.lowerBound)) }),
-                seen: .init(size: CGSize(width: 300, height: 600), below: below))
+                seen: .init(size: CGSize(width: 300, height: 600), content: 5000, below: below))
         }
         XCTAssertEqual(place(["a": 0...600], below: 0), .end)
         XCTAssertEqual(place(["a": 0...600], below: 39), .end, "near it")
