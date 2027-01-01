@@ -615,6 +615,17 @@ final class ReaderPlaceTests: XCTestCase {
             pane.draft = said(1)
             try await self.pause(1000)
             let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window)), from = scroll.contentOffset.y
+            // Up and back to the end: until the reader scrolls, SwiftUI can hold the last scroll to the end
+            // through one more line, whatever asks for it.
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+            for off in [60, 120, 60, 0] as [CGFloat] {
+                scroll.setContentOffset(CGPoint(x: 0, y: from - off), animated: false)
+                try await self.pause(30)
+            }
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            try await self.pause(300)
+            XCTAssertEqual(made.place, .end)
+            XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 1)
             // The phase a touch gives before it scrolls, which nothing but a touch does.
             made.phase = .tracking
             for count in 2...12 { pane.draft = said(count); try await self.pause(80) }
