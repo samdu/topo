@@ -806,7 +806,7 @@ final class ReaderPlaceTests: XCTestCase {
                     try await self.pause(500)
                     guard case .row(let id, let down) = made.place else { return XCTFail("\(name): the scroll up did not leave the end") }
                     XCTAssertEqual(id, AnyHashable(written.ref), name)
-                    func isThere(_ turn: Turn, _ when: String) throws {
+                    @MainActor func isThere(_ turn: Turn, _ when: String) throws {
                         let id = AnyHashable(turn.ref), frame = try XCTUnwrap(made.frames[id], "\(name), up \(up), \(when): not made")
                         XCTAssertEqual(frame.minY + down.y(edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line,
                                        accuracy: 10, "\(name), up \(up), \(when)")
