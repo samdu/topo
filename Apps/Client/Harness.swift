@@ -1794,7 +1794,7 @@ final class Harness {
     /// behind, or the log's own refusal (`TurnLogError`), which is not iCloud's.
     static func behind(_ error: any Error) -> String {
         error is TurnLogError
-            ? "Part of this conversation is missing. What was said here is kept, and tried again."
+            ? "Part of this chat is missing; what was said here is kept."
             : "iCloud is behind; what was said here is saved when it is back."
     }
 
