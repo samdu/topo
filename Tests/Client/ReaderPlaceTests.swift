@@ -313,6 +313,54 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// A new scroll view opens at the end of what it draws, whatever the one before it held: the log
+    /// arriving over an empty chat still being laid out, and a chat drawn again that had come to nothing.
+    func testANewScrollViewOpensAtItsEndWhileALayoutSettles() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        func check(_ name: String, turns: [Turn], _ change: (Pane) async throws -> Void) async throws {
+            let pane = Pane()
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+            window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await pause(600)
+            try await change(pane)
+            for wait in [400, 1500] {
+                try await pause(wait)
+                let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
+                let below = scroll.contentSize.height + inset.bottom - scroll.bounds.maxY
+                XCTAssertLessThan(abs(below), ReaderPlace.near, "\(name), \(wait): the end is not on the screen")
+                let last = try XCTUnwrap(pane.made.frames[AnyHashable(self.turns[199].ref)], "\(name), \(wait): the last turn is not made")
+                XCTAssertEqual(last.maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near, "\(name), \(wait)")
+            }
+        }
+        for wait in [0, 5, 50, 150, 300, 600, 950] {
+            try await check("the log \(wait) ms after a resize", turns: []) { pane in
+                pane.size.width = 420
+                if wait > 0 { try await self.pause(wait) }
+                XCTAssertTrue(wait < 50 || pane.made.settle != nil, "\(wait): the layout had settled")
+                pane.landed = self.turns
+            }
+            try await check("the log \(wait) ms after the keyboard", turns: []) { pane in
+                pane.inset = 400
+                if wait > 0 { try await self.pause(wait) }
+                pane.landed = self.turns
+            }
+        }
+        try await check("drawn again", turns: turns) { pane in
+            pane.size.width = 420
+            try await self.pause(500)
+            // As an empty chat says it is.
+            for _ in 0..<40 where pane.made.redraws == 0 {
+                pane.made.drawn = [:]
+                pane.made.seen.content = 0
+                try await self.pause(10)
+            }
+            XCTAssertEqual(pane.made.redraws, 1)
+        }
+    }
+
     /// A scroll view that never gets there is not drawn again for ever.
     func testAChatIsDrawnAgainTwiceAtMost() async throws {
         let pane = Pane()
