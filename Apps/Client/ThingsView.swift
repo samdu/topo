@@ -72,19 +72,23 @@ struct ThingsView: View {
     private func row(_ thing: Thing) -> some View {
         NavigationLink(value: thing.slug) {
             Label {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(thing.title)
-                        if let trouble = thing.trouble {
-                            Text("Can't be shown: \(trouble)").font(.caption).foregroundStyle(.secondary)
+                TimelineView(.everyMinute) { time in
+                    let state = work?.state(of: thing.slug, at: time.date), agent = work?.agent(of: thing.slug)
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(thing.title)
+                            if let trouble = thing.trouble {
+                                Text("Can't be shown: \(trouble)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let state, let agent {
+                                Text(ThingWorkWords.line(state, agent, now: time.date)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
                         }
-                    }
-                    Spacer(minLength: 0)
-                    if thing.pinned {
-                        Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
-                    }
-                    if let state = work?.state(of: thing.slug) {
-                        HalfTopo(pose: work?.pose(of: thing.slug) ?? .idle).accessibilityLabel(state.label)
+                        if thing.pinned || state != nil { Spacer(minLength: 0) }
+                        if thing.pinned {
+                            Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                        }
+                        if state != nil { HalfTopo(pose: work?.pose(of: thing.slug) ?? .idle, model: agent?.model).accessibilityHidden(true) }
                     }
                 }
             } icon: {

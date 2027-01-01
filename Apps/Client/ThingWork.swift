@@ -3,60 +3,81 @@ import Foundation
 import Observation
 import SwiftUI
 import TopoCore
+import TopoUserland
 
 /// Which Things an agent is at work on, and which had one (`docs/things.md`).
 ///
 /// That one is at work is Claude Code's word for it, by the agent's id (`GuestSession`), and which
 /// Thing it is for is in what the guest's home says of that id. So only the device whose guest
-/// runs it knows; another has the transcripts that are kept, and shows a Thing with one as finished.
+/// runs it knows; another has the transcripts that are kept, and goes by when those were last written.
 @MainActor @Observable
 final class ThingWork {
     enum State: Equatable, Sendable {
-        case busy, finished
+        case busy(since: Date)
+        case finished(at: Date)
+        var isBusy: Bool { if case .busy = self { true } else { false } }
+    }
 
-        var label: String { self == .busy ? "An agent is working on it" : "An agent has finished" }
+    /// One call an agent made.
+    struct Step: Identifiable, Equatable, Sendable {
+        var id: String
+        var name: String
+        var summary: String
+        var at: Date?
     }
 
     struct Latest: Equatable, Sendable {
         var working: ThingAgents.Working
-        /// The last it did, oldest first.
-        var steps: [WorkStep] = []
+        var began: Date
+        var ended: Date?
+        /// The last it did, newest first.
+        var steps: [Step] = []
         var read: Date?
         var agent: ThingAgent { working.agent }
     }
 
-    /// The Things with a transcript kept in their folder, as `Memory` last looked.
-    var worked: Set<String> = []
+    /// The newest agent with a transcript kept in each Thing's folder, as `Memory` last looked.
+    var kept: [String: ThingAgent] = [:]
     private(set) var busy: Set<String> = []
     /// The agent last seen at work on each Thing since the app started, at work still or not.
     private(set) var latest: [String: Latest] = [:]
     @ObservationIgnored var agents: ThingAgents?
     @ObservationIgnored private var looking: Task<Void, Never>?
 
+    /// How long Topo stays by a Thing its agent has finished with.
+    static let lingers: TimeInterval = 60 * 60
     /// Claude Code can say an agent has begun before the files that say what it is for are there.
     static let tries = 10
     static let between = Duration.seconds(1)
     /// How often what a working agent has written is read, while it is shown.
     static let readEvery = Duration.seconds(3)
-    nonisolated private static let stepsShown = 3
+    nonisolated private static let stepsShown = 4
     /// How much of the end of a transcript the last steps are looked for in.
     nonisolated private static let tail = 256 << 10
 
-    func state(of slug: String) -> State? {
-        if busy.contains(slug) { return .busy }
-        return latest[slug] != nil || worked.contains(slug) ? .finished : nil
+    /// Nil with no agent at work and none that finished within the hour.
+    func state(of slug: String, at now: Date = .now) -> State? {
+        if busy.contains(slug), let latest = latest[slug] { return .busy(since: latest.began) }
+        guard let ended = [latest[slug]?.ended, kept[slug]?.changed].compactMap(\.self).max(), now.timeIntervalSince(ended) < Self.lingers else { return nil }
+        return .finished(at: ended)
     }
+
+    /// The agent at work, or the last there was.
+    func agent(of slug: String) -> ThingAgent? { latest[slug]?.agent ?? kept[slug] }
 
     /// The pose for what its agent is doing: the last tool it called, and thinking before the first.
     func pose(of slug: String) -> MascotState.Activity {
         guard busy.contains(slug) else { return .idle }
-        guard case .call(let name, let summary, _)? = latest[slug]?.steps.last?.kind else { return .thinking }
-        return MascotMapping.activity(tool: name, path: summary) ?? .thinking
+        guard let step = latest[slug]?.steps.first else { return .thinking }
+        return MascotMapping.activity(tool: step.name, path: step.summary) ?? .thinking
     }
 
     /// The agents at work now, whosever they are.
     func running(_ ids: Set<String>) {
-        busy = busy.filter { latest[$0].map { ids.contains($0.agent.id) } ?? false }
+        for slug in busy where !(latest[slug].map { ids.contains($0.agent.id) } ?? false) {
+            latest[slug]?.ended = .now
+            busy.remove(slug)
+        }
         looking?.cancel()
         guard let agents else { return }
         looking = Task {
@@ -67,22 +88,23 @@ final class ThingWork {
                 let found = await Task.detached { agents.working().filter { ids.contains($0.agent.id) } }.value
                 guard !Task.isCancelled else { return }
                 // The last to write, where a Thing has two.
-                for one in found.sorted(by: { $0.agent.changed < $1.agent.changed }) where latest[one.agent.slug]?.agent.id != one.agent.id {
-                    latest[one.agent.slug] = Latest(working: one)
+                for one in Dictionary(found.map { ($0.agent.slug, $0) }, uniquingKeysWith: { $0.agent.changed < $1.agent.changed ? $1 : $0 }).values {
+                    let slug = one.agent.slug
+                    if latest[slug]?.agent.id != one.agent.id || latest[slug]?.ended != nil { latest[slug] = Latest(working: one, began: .now) }
+                    busy.insert(slug)
                 }
-                let now = Set(found.map(\.agent.slug))
-                if busy != now { busy = now }
                 // One of no Thing is never found, so it is not looked for without end.
                 if found.count == ids.count { break }
                 do { try await Task.sleep(for: Self.between) } catch { return }
             }
+            await readSteps()
         }
     }
 
     /// The login is over, and its Things with it.
     func forget() {
         looking?.cancel()
-        (busy, latest, worked) = ([], [:], [])
+        (busy, latest, kept) = ([], [:], [:])
     }
 
     /// Reads what the agents at work go on writing, until it is called off.
@@ -98,7 +120,7 @@ final class ThingWork {
         for (slug, one) in latest {
             let (id, folder, about) = (one.agent.id, one.working.folder, one.agent.about), name = ThingAgent.transcript(id)
             let read = one.read
-            let steps = await Task.detached { () -> (Date, [WorkStep])? in
+            let steps = await Task.detached { () -> (Date, [Step])? in
                 guard let changed = HomeFile.facts(named: name, in: folder, under: agents.home)?.changed else { return nil }
                 // A time is to the second, so one just written may have been written again since.
                 if let read, changed < read.addingTimeInterval(-1) { return nil }
@@ -113,18 +135,44 @@ final class ThingWork {
         }
     }
 
-    /// The last calls a transcript, or the end of one, has.
-    nonisolated static func steps(in transcript: Data, about: String) -> [WorkStep] {
-        AgentConversation(transcript, about: about).parts
-            .flatMap { part -> [WorkStep] in if case .did(let steps) = part.kind { steps } else { [] } }
-            .filter(\.isCall).suffix(stepsShown)
-            .map { step in
-                var step = step
-                // What is shown is the call and not what it was given or brought back.
-                if case .call(let name, let summary, _) = step.kind { step.kind = .call(name: name, summary: summary, input: "") }
-                step.outcome = nil
-                return step
+    /// The last calls a transcript, or the end of one, has, newest first. A fork's has the call that made it too.
+    nonisolated static func steps(in transcript: Data, about: String) -> [Step] {
+        let made = ((try? JSONSerialization.jsonObject(with: Data(about.utf8))) as? [String: Any])?["toolUseId"] as? String
+        var steps: [Step] = []
+        for line in transcript.split(separator: UInt8(ascii: "\n")).reversed() {
+            guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], entry["type"] as? String == "assistant" else { continue }
+            let at = (entry["timestamp"] as? String).flatMap { try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) }
+            for case .toolInput(let id, let name, let summary, _) in StreamJSON.events(in: String(decoding: line, as: UTF8.self)).reversed() where id != made {
+                steps.append(Step(id: id, name: name, summary: summary, at: at))
+                if steps.count == stepsShown { return steps }
             }
+        }
+        return steps
+    }
+}
+
+/// The words for an agent's work on a Thing.
+enum ThingWorkWords {
+    static func line(_ state: ThingWork.State, _ agent: ThingAgent, now: Date) -> String {
+        switch state {
+        case .busy(let since): "\(agent.title) · \(length(from: since, to: now))"
+        case .finished(let at): "Finished \(ago(at, now: now))"
+        }
+    }
+
+    static func doing(_ pose: MascotState.Activity) -> String { pose == .idle ? "Working" : pose.rawValue.capitalized }
+
+    static func length(from: Date, to: Date) -> String {
+        let seconds = to.timeIntervalSince(from)
+        guard seconds >= 60 else { return "just started" }
+        return Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 1))
+    }
+
+    static func ago(_ date: Date, now: Date) -> String {
+        guard now.timeIntervalSince(date) >= 60 else { return "just now" }
+        let words = RelativeDateTimeFormatter()
+        (words.unitsStyle, words.dateTimeStyle) = (.short, .named)
+        return words.localizedString(for: date, relativeTo: now)
     }
 }
 
@@ -145,29 +193,35 @@ private struct FollowsWork: ViewModifier {
     }
 }
 
-/// What a Thing's agent is doing or did last, at the top of its details.
+/// At the top of a Thing's details: Topo, what its agent is for, for how long it has been at work or
+/// when it finished, and the last it did. With none about, when the last one finished.
 struct ThingWorkCard: View {
-    var state: ThingWork.State
-    var pose: MascotState.Activity
     var agent: ThingAgent
-    var steps: [WorkStep]
-    @Environment(\.look) private var look
+    var state: ThingWork.State?
+    var pose: MascotState.Activity
+    var steps: [ThingWork.Step]
+    /// When the last one finished, and how long it took where that is known.
+    var ended: Date
+    var took: String?
+    var now: Date
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
-            HalfTopo(pose: pose).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(state == .busy ? "Working on it now" : "Finished").font(.headline)
-                Text(agent.title).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                if state != nil { HalfTopo(pose: pose, model: agent.model).accessibilityHidden(true) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(state == nil ? "No agent is at work" : agent.title).font(.headline)
+                    Text(words).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if state != nil {
                 ForEach(steps) { step in
-                    if case .call(let name, let summary, _) = step.kind {
-                        HStack(alignment: .firstTextBaseline, spacing: look.work.lineSpacing) {
-                            Text(step.glyph).font(look.work.glyphFont).accessibilityHidden(true)
-                            Text(summary.isEmpty ? name : summary).lineLimit(1).truncationMode(.middle)
-                        }
-                        .font(look.work.font)
-                        .foregroundStyle(look.work.ink)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        if let at = step.at { Text(at, format: .dateTime.hour().minute()).monospacedDigit().foregroundStyle(.secondary) }
+                        Text(step.summary.isEmpty ? step.name : step.summary).lineLimit(1).truncationMode(.middle)
+                            .fontWeight(step == steps.first && state?.isBusy == true ? .semibold : nil)
                     }
+                    .font(.footnote)
                 }
             }
         }
@@ -175,5 +229,18 @@ struct ThingWorkCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("thing-work")
     }
+
+    private var words: String {
+        switch state {
+        case .busy(let since): "\(ThingWorkWords.doing(pose)) · \(ThingWorkWords.length(from: since, to: now))"
+        case .finished(let at): "Finished \(ThingWorkWords.ago(at, now: now))" + (took.map { " · took \($0)" } ?? "")
+        case nil: "The last one finished \(ThingWorkWords.ago(ended, now: now))."
+        }
+    }
+}
+
+extension ThingAgent {
+    /// The model it runs on, which is his head.
+    var model: String? { ((try? JSONSerialization.jsonObject(with: Data(about.utf8))) as? [String: Any])?["model"] as? String }
 }
 #endif

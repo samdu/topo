@@ -27,7 +27,7 @@ struct ThingDetails: View {
     @State private var agents: [ThingAgent]?
     @State private var unread = false
     /// The last steps of the newest agent kept.
-    @State private var steps: [WorkStep] = []
+    @State private var steps: [ThingWork.Step] = []
     @Environment(\.thingRecords) private var records
     @Environment(ThingWork.self) private var work: ThingWork?
     @Environment(\.dismiss) private var dismiss
@@ -35,8 +35,15 @@ struct ThingDetails: View {
     var body: some View {
         NavigationStack {
             List {
-                if let state, let agent = work?.latest[thing.slug]?.agent ?? agents?.first {
-                    Section { ThingWorkCard(state: state, pose: work?.pose(of: thing.slug) ?? .idle, agent: agent, steps: work?.latest[thing.slug]?.steps ?? steps) }
+                if let work, let agent = work.agent(of: thing.slug) ?? agents?.first {
+                    Section {
+                        TimelineView(.everyMinute) { time in
+                            let latest = work.latest[thing.slug], state = work.state(of: thing.slug, at: time.date)
+                            ThingWorkCard(agent: agent, state: state, pose: work.pose(of: thing.slug), steps: latest?.steps ?? steps,
+                                          ended: latest?.ended ?? agent.changed,
+                                          took: latest.flatMap { one in one.ended.map { ThingWorkWords.length(from: one.began, to: $0) } }, now: time.date)
+                        }
+                    }
                 }
                 if thing.isBriefed, let brief = thing.files[Thing.brief] {
                     Section {
@@ -75,8 +82,6 @@ struct ThingDetails: View {
         }
         .followsWork(work)
     }
-
-    private var state: ThingWork.State? { work?.state(of: thing.slug) ?? (agents?.isEmpty == false ? .finished : nil) }
 }
 
 extension ThingAgent {

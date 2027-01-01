@@ -7,13 +7,14 @@ import TopoMascot
 /// takes the room he has at rest; what a pose draws past it is drawn over what is beside him.
 struct HalfTopo: View {
     var pose: MascotState.Activity
+    /// Whose head he has; the engine's own without one.
+    var model: String?
     @State private var image: CGImage?
     /// Kept as his work changes, so he goes from one pose to the next.
     @State private var engine: Topo?
     @Environment(\.thingIsShown) private var isShown
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
 
     static let scale: CGFloat = 0.5
     /// Half the pace he works at on the chat: there can be a row of him to each Thing.
@@ -26,11 +27,11 @@ struct HalfTopo: View {
         Color.clear
             .frame(width: box.width * Self.scale, height: box.height * Self.scale)
             .overlay(alignment: .topLeading) {
-                if let image = moves ? image ?? Self.still(pose) : Self.still(pose) {
+                if let image = moves ? image ?? Self.still(pose, model) : Self.still(pose, model) {
                     Image(decorative: image, scale: 1)
                         .resizable()
-                        // A pixel of his is one and a half of a phone's, which can only be drawn even by blending.
-                        .interpolation((displayScale * Self.scale).truncatingRemainder(dividingBy: 1) == 0 ? .none : .medium)
+                        // Never blended: on a phone, where a pixel of his is one and a half, they take turns at one and two.
+                        .interpolation(.none)
                         .frame(width: whole.width * Self.scale, height: whole.height * Self.scale)
                         .offset(x: -box.minX * Self.scale, y: -box.minY * Self.scale)
                         .allowsHitTesting(false)
@@ -38,13 +39,13 @@ struct HalfTopo: View {
             }
             .accessibilityElement()
             .accessibilityAddTraits(.isImage)
-            .task(id: moves ? pose : nil) {
+            .task(id: moves ? "\(pose) \(model ?? "")" : nil) {
                 guard moves else { return image = nil }
-                let engine = engine ?? Self.engine(pose)
+                let engine = engine ?? Self.engine(input)
                 self.engine = engine
                 var rgba = [UInt8](repeating: 0, count: Topo.width * Topo.height * 4)
                 while !Task.isCancelled {
-                    engine.update(Self.interval, Self.input(pose))
+                    engine.update(Self.interval, input)
                     engine.draw(&rgba)
                     image = MascotDriver.picture(rgba)
                     try? await Task.sleep(for: .seconds(Self.interval))
@@ -52,24 +53,24 @@ struct HalfTopo: View {
             }
     }
 
-    /// He is at the end of a line, so he faces back along it.
-    private static func input(_ pose: MascotState.Activity) -> TopoInput { TopoInput(activity: pose.rawValue, facing: "right") }
+    private var input: TopoInput { TopoInput(model: model, activity: pose.rawValue) }
 
-    /// One that has got into `pose`.
-    private static func engine(_ pose: MascotState.Activity) -> Topo {
+    /// One that has got into its pose.
+    private static func engine(_ input: TopoInput) -> Topo {
         let engine = Topo(random: { 0.5 })
-        for _ in 0..<MascotDriver.stillSteps { engine.update(1.0 / 30, input(pose)) }
+        for _ in 0..<MascotDriver.stillSteps { engine.update(1.0 / 30, input) }
         return engine
     }
 
-    private static var stills: [MascotState.Activity: CGImage] = [:]
+    private static var stills: [String: CGImage] = [:]
 
-    static func still(_ pose: MascotState.Activity) -> CGImage? {
-        if let still = stills[pose] { return still }
+    static func still(_ pose: MascotState.Activity, _ model: String? = nil) -> CGImage? {
+        let key = "\(pose) \(model ?? "")"
+        if let still = stills[key] { return still }
         var rgba = [UInt8](repeating: 0, count: Topo.width * Topo.height * 4)
-        engine(pose).draw(&rgba)
+        engine(TopoInput(model: model, activity: pose.rawValue)).draw(&rgba)
         let still = MascotDriver.picture(rgba)
-        stills[pose] = still
+        stills[key] = still
         return still
     }
 }
