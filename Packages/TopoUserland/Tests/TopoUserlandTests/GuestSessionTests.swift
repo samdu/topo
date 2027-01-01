@@ -407,7 +407,7 @@ final class GuestSessionTests: XCTestCase {
         await eventually("one that ended between turns") { told.all == [["t1"], []] }
         process.emit(tasks("local_agent"))
         await eventually("another") { told.all == [["t1"], [], ["t0"]] }
-        process.exit()
+        process.close()
         await eventually("gone with its process") { told.all == [["t1"], [], ["t0"], []] }
     }
 
