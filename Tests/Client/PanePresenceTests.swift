@@ -171,16 +171,27 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertEqual(place(["a": 0...600], below: 39), .end, "near it")
         XCTAssertEqual(place(["a": -100...100, "b": 110...310]), .row("b", down: 0.45))
         XCTAssertEqual(place(["a": -1800...600]), .row("a", down: 2000 / 2400), "one taller than the screen")
-        XCTAssertEqual(place(["a": 100...196, "b": 208...300]), .row("a", down: 100 / 96), "between two, the nearer")
+        XCTAssertEqual(place(["a": 100...196, "b": 208...300]), .row("a", down: 1 + 4), "between two, the nearer, and the points under it")
         XCTAssertNil(place([:]))
     }
 
     /// The words on the line stay there when the row they are in has another height.
     func testARowIsScrolledToWhereItsWordsAreOnTheLine() throws {
-        for (height, seen) in [(3700.0, 640.0), (200, 640), (900, 300)] {
+        for (height, seen) in [(3700.0, 640.0), (200, 640), (900, 300), (640, 640), (639.5, 640)] {
             let anchor = try XCTUnwrap(ReaderPlace.anchor(down: 0.6, frame: CGRect(x: 0, y: 5000, width: 300, height: height), seen: seen))
-            XCTAssertEqual(anchor * (seen - height) + 0.6 * height, seen / 3, accuracy: 0.01)
+            XCTAssertEqual(anchor * (seen - RowTop.height) + 0.6 * height, seen / 3, accuracy: 0.01)
         }
         XCTAssertNil(ReaderPlace.anchor(down: 0.5, frame: CGRect(x: 0, y: 100, width: 300, height: 200), seen: 600), "there already")
+    }
+
+    /// A picture keeps its height where the paragraph under it takes twice its own: what is a quarter of
+    /// the way down the paragraph still is, and what is on the picture, between the two or off the row.
+    func testAPlaceInARowIsInTheBlockItIsIn() {
+        let was: [CGFloat] = [10, 310, 320, 420], now: [CGFloat] = [10, 310, 320, 520]
+        for (y, then) in [(345.0, 370.0), (160, 160), (315, 315), (425, 525), (-7, -7), (436, 536), (430, 530), (0, 0), (320, 320)] as [(CGFloat, CGFloat)] {
+            let down = ReaderPlace.down(y, edges: was, height: 430)
+            XCTAssertEqual(ReaderPlace.y(down: down, edges: was, height: 430), y, accuracy: 0.01, "\(y), laid out the same")
+            XCTAssertEqual(ReaderPlace.y(down: down, edges: now, height: 530), then, accuracy: 0.01, "\(y)")
+        }
     }
 }

@@ -135,11 +135,14 @@ struct TranscriptView: View {
             guard !isBlank else { return false }
             return switch place {
             case .end: seen.content <= seen.size.height || abs(seen.below) < ReaderPlace.near && endsAtItsLastRow
-            case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, seen: seen.size.height) == nil } ?? false
+            case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, edges: edges(id), seen: seen.size.height) == nil } ?? false
             }
         }
 
-        func look() { place = .of(frames, seen: seen) ?? place }
+        /// Where the blocks of a row start and end, down the row.
+        func edges(_ id: AnyHashable) -> [CGFloat] { drawn[id]?.edges ?? [] }
+
+        func look() { place = .of(frames, edges: edges, seen: seen) ?? place }
         #endif
     }
 
@@ -458,8 +461,8 @@ struct TranscriptView: View {
                 proxy.scrollTo(id, anchor: .top)
                 return
             }
-            guard let anchor = ReaderPlace.anchor(down: down, frame: frame, seen: made.seen.size.height) else { return }
-            proxy.scrollTo(id, anchor: UnitPoint(x: 0, y: anchor))
+            guard let anchor = ReaderPlace.anchor(down: down, frame: frame, edges: made.edges(id), seen: made.seen.size.height) else { return }
+            proxy.scrollTo(RowTop(row: id), anchor: UnitPoint(x: 0, y: anchor))
         }
     }
     #endif
@@ -524,7 +527,7 @@ private struct TopRowStays: ViewModifier {
 /// Where the reader is in the transcript: at its end, or so far down a row.
 enum ReaderPlace: Equatable {
     case end
-    /// This share of the way down the row is on the line they read at.
+    /// What is this far `down` the row is on the line they read at.
     case row(AnyHashable, down: CGFloat)
 
     /// How far the end can be under the edge of what is seen, which the pane and the keyboard are
@@ -541,22 +544,49 @@ enum ReaderPlace: Equatable {
         var below: CGFloat
     }
 
-    static func of(_ frames: [AnyHashable: CGRect], seen: Seen) -> ReaderPlace? {
+    static func of(_ frames: [AnyHashable: CGRect], edges: (AnyHashable) -> [CGFloat] = { _ in [] }, seen: Seen) -> ReaderPlace? {
         if seen.below < near { return .end }
         let line = seen.size.height * line
         func off(_ frame: CGRect) -> CGFloat { max(frame.minY - line, line - frame.maxY, 0) }
         return frames.filter { $0.value.height > 0 }.min { off($0.value) < off($1.value) }
-            .map { .row($0.key, down: (line - $0.value.minY) / $0.value.height) }
+            .map { .row($0.key, down: down(line - $0.value.minY, edges: edges($0.key), height: $0.value.height)) }
     }
 
-    /// Where to scroll the row to, as both its share and the screen's: worked out from the height it
-    /// has now, so a row that has grown keeps the words on the line. Nil when it is there already.
-    static func anchor(down: CGFloat, frame: CGRect, seen: CGFloat) -> CGFloat? {
-        let top = seen * line - down * frame.height
-        guard abs(frame.minY - top) > 1 else { return nil }
-        let room = seen - frame.height
-        return top / (abs(room) < 1 ? 1 : room)
+    /// How far down a row `y` is, counted in the stretches its blocks' edges cut it into and a share of
+    /// the one it is in: the blocks take other heights at another width each by its own measure, a
+    /// paragraph more and a picture the same, so a share of the whole row is other words there. Over
+    /// the row and under it, in points.
+    static func down(_ y: CGFloat, edges: [CGFloat], height: CGFloat) -> CGFloat {
+        let all = [0] + edges + [height]
+        guard y >= 0 else { return y }
+        guard y < height, let i = all.indices.dropLast().last(where: { all[$0] <= y }) else { return CGFloat(all.count - 1) + y - height }
+        let tall = all[i + 1] - all[i]
+        return CGFloat(i) + (tall > 0 ? min((y - all[i]) / tall, 1) : 0)
     }
+
+    /// Where in the row that is, with the edges and height it has now.
+    static func y(down: CGFloat, edges: [CGFloat], height: CGFloat) -> CGFloat {
+        let all = [0] + edges + [height]
+        guard down >= 0 else { return down }
+        let i = Int(down)
+        guard i < all.count - 1 else { return height + down - CGFloat(all.count - 1) }
+        return all[i] + (down - CGFloat(i)) * (all[i + 1] - all[i])
+    }
+
+    /// Where to scroll the row's top (`RowTop`) to, as both its share and the screen's, which puts the
+    /// words on the line. Nil when they are there already.
+    static func anchor(down: CGFloat, frame: CGRect, edges: [CGFloat] = [], seen: CGFloat) -> CGFloat? {
+        let top = seen * line - y(down: down, edges: edges, height: frame.height)
+        guard abs(frame.minY - top) > 1, seen > RowTop.height else { return nil }
+        return top / (seen - RowTop.height)
+    }
+}
+
+/// The top of a row, which the transcript scrolls to. The row itself has no place to be scrolled to
+/// when it is as tall as the screen: its every share is then level with the screen's at once.
+struct RowTop: Hashable {
+    static let height: CGFloat = 1
+    let row: AnyHashable
 }
 
 #if os(iOS)
@@ -855,16 +885,35 @@ private extension View {
 
 #if os(iOS)
 /// One making of a row: a new scroll view's row is made before the old one's goes (`drawAgain`).
-final class RowMark {}
+@MainActor final class RowMark {
+    /// Where each block drawn in the row is, down the row.
+    var blocks: [ObjectIdentifier: ClosedRange<CGFloat>] = [:]
+    var edges: [CGFloat] { blocks.values.flatMap { [$0.lowerBound, $0.upperBound] }.sorted() }
+}
+
+private struct RowMarkKey: EnvironmentKey {
+    static let defaultValue: RowMark? = nil
+}
+
+private extension EnvironmentValues {
+    var rowMark: RowMark? {
+        get { self[RowMarkKey.self] }
+        set { self[RowMarkKey.self] = newValue }
+    }
+}
 
 /// Notes a row as made while it is.
 private struct MarksRow: ViewModifier {
+    static let space = "transcript row"
     let id: AnyHashable
     let made: TranscriptView.MadeRows
     @State private var mark = RowMark()
 
     func body(content: Content) -> some View {
         content
+            .environment(\.rowMark, mark)
+            .coordinateSpace(.named(Self.space))
+            .background(alignment: .top) { Color.clear.frame(height: RowTop.height).id(RowTop(row: id)) }
             .onAppear { made.drawn[id] = mark }
             .onDisappear {
                 guard made.drawn[id] === mark else { return }
@@ -872,7 +921,32 @@ private struct MarksRow: ViewModifier {
             }
     }
 }
+
+/// Notes where a block is in its row.
+private struct MarksBlock: ViewModifier {
+    final class Mark {}
+    @Environment(\.rowMark) private var row
+    @State private var mark = Mark()
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(MarksRow.space)) } action: { row?.blocks[ObjectIdentifier(mark)] = $0.minY...$0.maxY }
+            .onDisappear { row?.blocks[ObjectIdentifier(mark)] = nil }
+    }
+}
 #endif
+
+extension View {
+    /// A part of a turn that takes its height by its own measure: a paragraph, a picture, a code block
+    /// (`ReaderPlace.down`).
+    func blockOfRow() -> some View {
+        #if os(iOS)
+        modifier(MarksBlock())
+        #else
+        self
+        #endif
+    }
+}
 
 /// What draws a row, and nothing of the transcript that made it: it is kept with the log's rows.
 @MainActor

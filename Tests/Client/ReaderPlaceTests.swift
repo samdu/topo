@@ -80,7 +80,7 @@ final class ReaderPlaceTests: XCTestCase {
             scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
             try await pause(300)
         }
-        let made = pane.made, was = ReaderPlace.of(made.frames, seen: made.seen)
+        let made = pane.made, was = ReaderPlace.of(made.frames, edges: made.edges, seen: made.seen)
         try await change(pane)
         try await pause(1200)
         let at = "up \(Int(up)), \(name)"
@@ -92,8 +92,8 @@ final class ReaderPlaceTests: XCTestCase {
             XCTAssertLessThan(abs(made.seen.below), ReaderPlace.near, "\(at): the end is not on the screen")
         case .row(let id, let down):
             XCTAssertGreaterThan(up, 0, "\(at): it did not open at its end")
-            let frame = try XCTUnwrap(made.frames[id], "\(at): the turn being read is not made; kept \(made.place), shows \(String(describing: ReaderPlace.of(made.frames, seen: made.seen))), \(made.phase)")
-            XCTAssertEqual(frame.minY + down * frame.height, made.seen.size.height * ReaderPlace.line, accuracy: 10, at)
+            let frame = try XCTUnwrap(made.frames[id], "\(at): the turn being read is not made; kept \(made.place), shows \(String(describing: ReaderPlace.of(made.frames, edges: made.edges, seen: made.seen))), \(made.phase)")
+            XCTAssertEqual(frame.minY + ReaderPlace.y(down: down, edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 10, at)
         }
     }
 
@@ -410,6 +410,84 @@ final class ReaderPlaceTests: XCTestCase {
             XCTAssertFalse(pane.made.isBlank)
             XCTAssertEqual(try XCTUnwrap(pane.made.frames[AnyHashable(turns[199].ref)]).maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near)
         }
+    }
+
+    /// Opens one long turn between two others, and scrolls so that what is `y` down it is on the line.
+    private func read(_ text: String, on pane: Pane, _ at: (TranscriptView.MadeRows, AnyHashable) throws -> CGFloat) async throws -> AnyHashable {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let turn = reply(199, text)
+        window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: Array(turns.prefix(6)) + [turn] + Array(turns.suffix(1))))
+        window.isHidden = false
+        self.window = window
+        try await pause(600)
+        let made = pane.made, id = AnyHashable(turn.ref), scroll = try scrollView(in: window)
+        scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+        for _ in 0..<60 where made.frames[id] == nil {
+            scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 200), animated: false)
+            try await pause(30)
+        }
+        for _ in 0..<60 {
+            let off = try XCTUnwrap(made.frames[id]).minY + at(made, id) - made.seen.size.height * ReaderPlace.line
+            if abs(off) < 1 { break }
+            scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y + min(max(off, -200), 200)), animated: false)
+            try await pause(30)
+        }
+        scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+        try await pause(300)
+        return id
+    }
+
+    /// The paragraph being read is still on the line when the code over it keeps its height and the
+    /// paragraphs take more: which one that is is asked of where they are drawn, and not of `ReaderPlace`.
+    func testTheParagraphUnderABlockThatKeepsItsHeightIsStillOnTheLine() async throws {
+        let code = "```\n" + (1...40).map { "line \($0)" }.joined(separator: "\n") + "\n```"
+        let paragraphs = (1...12).map { "Paragraph \($0). " + String(repeating: "The bins go out on Tuesday, and the post is by the door. ", count: 4) }
+        let pane = Pane()
+        pane.size.width = 800
+        defer { window?.isHidden = true }
+        // The code, then the paragraphs: the sixth of them.
+        func sixth(_ made: TranscriptView.MadeRows, _ id: AnyHashable) throws -> ClosedRange<CGFloat> {
+            let blocks = try XCTUnwrap(made.drawn[id]).blocks.values.sorted { $0.lowerBound < $1.lowerBound }
+            XCTAssertEqual(blocks.count, 13)
+            return blocks[6]
+        }
+        let id = try await read(([code] + paragraphs).joined(separator: "\n\n"), on: pane) { made, id in
+            let block = try sixth(made, id)
+            return (block.lowerBound + block.upperBound) / 2
+        }
+        let made = pane.made, tall = try sixth(made, id)
+        for width in [380.0, 800, 500, 380, 800] {
+            pane.size.width = width
+            try await pause(1300)
+            let block = try sixth(made, id), frame = try XCTUnwrap(made.frames[id], "\(width)")
+            if width == 380 { XCTAssertGreaterThan(block.upperBound - block.lowerBound, 1.5 * (tall.upperBound - tall.lowerBound)) }
+            XCTAssertEqual(frame.minY + (block.lowerBound + block.upperBound) / 2, made.seen.size.height * ReaderPlace.line, accuracy: 3, "\(width) wide")
+        }
+        XCTAssertEqual(made.redraws, 0)
+    }
+
+    /// A row as tall as the screen goes back to its place too.
+    func testARowAsTallAsTheScreenKeepsTheReadersPlace() async throws {
+        let text = (1...6).map { "Paragraph \($0). " + String(repeating: "The bins go out on Tuesday, and the post is by the door. ", count: 5) }.joined(separator: "\n\n")
+        let pane = Pane()
+        defer { window?.isHidden = true }
+        let id = try await read(text, on: pane) { made, id in try XCTUnwrap(made.frames[id]).height * 0.8 }
+        let made = pane.made
+        pane.size.width = 420
+        try await pause(1300)
+        let height = try XCTUnwrap(made.frames[id]).height
+        pane.size.width = 500
+        try await pause(1300)
+        guard case .row(id, let down) = made.place else { return XCTFail("\(made.place)") }
+        // The insets are 160 of the pane.
+        pane.size = CGSize(width: 420, height: height + 160)
+        try await pause(1300)
+        let frame = try XCTUnwrap(made.frames[id])
+        XCTAssertEqual(frame.height, made.seen.size.height, accuracy: 0.5, "the row is not as tall as the screen")
+        XCTAssertEqual(frame.minY + ReaderPlace.y(down: down, edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 3)
+        XCTAssertEqual(made.redraws, 0)
     }
 
     /// A reply growing at the end moves nobody who is reading further up.
