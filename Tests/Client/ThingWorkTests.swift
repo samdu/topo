@@ -64,7 +64,7 @@ final class ThingWorkTests: XCTestCase {
 
     /// The last three calls, with the keys the app holds hidden, and the pose of the last.
     func testItsLastStepsAreReadAsItWorks() async throws {
-        let calls = [("Bash", #"{"command":"ls"}"#), ("WebSearch", #"{"query":"hats"}"#), ("Bash", #"{"command":"curl -H held-by-the-app"}"#),
+        let calls: [(name: String, input: String)] = [("Bash", #"{"command":"ls"}"#), ("WebSearch", #"{"query":"hats"}"#), ("Bash", #"{"command":"curl -H held-by-the-app"}"#),
                      ("Write", #"{"file_path":"/home/topo/index.html","content":"x"}"#)]
         try write("a1", for: "things/packing: a list", Array(calls.prefix(1)))
         work.running(["a1"])

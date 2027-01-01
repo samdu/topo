@@ -38,7 +38,7 @@ final class ThingWork {
     static let between = Duration.seconds(1)
     /// How often what a working agent has written is read, while it is shown.
     static let readEvery = Duration.seconds(3)
-    private static let stepsShown = 3
+    nonisolated private static let stepsShown = 3
     /// How much of the end of a transcript the last steps are looked for in.
     nonisolated private static let tail = 256 << 10
 
