@@ -133,11 +133,14 @@ struct TranscriptView: View {
             return drawn[last] != nil && frames[last].map { abs($0.maxY - stackBottom) < ReaderPlace.near } ?? false
         }
 
+        /// Whether the end is not on the screen: under it, or over it with nothing drawn there.
+        var isOffItsEnd: Bool { seen.content > seen.size.height && abs(seen.below) >= ReaderPlace.near }
+
         /// Whether what is seen is where the reader is.
         var isBack: Bool {
             guard !isBlank else { return false }
             return switch place {
-            case .end: seen.content <= seen.size.height || abs(seen.below) < ReaderPlace.near && endsAtItsLastRow
+            case .end: seen.content <= seen.size.height || !isOffItsEnd && endsAtItsLastRow
             case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, edges: edges(id), seen: seen.size.height) == nil } ?? false
             }
         }
@@ -195,11 +198,11 @@ struct TranscriptView: View {
                 let toEnd = was == .animating && made.askedToEnd != .distantPast
                 made.askedToEnd = .distantPast
                 if toEnd {
-                    // It can stop short, by the heights guessed for rows not made, which are measured in
+                    // It can stop short or past it, by the heights guessed for rows not made, which are measured in
                     // the pass it stops in or one soon after.
                     for wait in [0, 0.1] {
                         DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                            guard made.place == .end, made.phase == .idle, made.settle == nil, made.seen.below >= ReaderPlace.near else { return }
+                            guard made.place == .end, made.phase == .idle, made.settle == nil, made.isOffItsEnd else { return }
                             keep(proxy)
                             put(proxy)
                         }
