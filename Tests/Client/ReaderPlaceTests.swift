@@ -498,36 +498,49 @@ final class ReaderPlaceTests: XCTestCase {
         }
         for up in places {
             let pane = Pane()
-            pane.draft = said(1)
+            pane.draft = said(0)
             try await check(up: up, "words being said", on: pane) { pane in
-                for count in 2...20 { pane.draft = said(count); try await self.pause(80) }
+                for count in 1...20 { pane.draft = said(count); try await self.pause(80) }
             }
         }
         let sent = Pane()
-        sent.draft = said(20)
+        sent.draft = said(0)
         try await check(up: 3000, "said and sent", on: sent, endsAtTheEnd: true) { pane in
+            for count in 1...20 { pane.draft = said(count); try await self.pause(80) }
+            try await self.pause(500)
+            XCTAssertNotEqual(pane.made.place, .end)
+            XCTAssertGreaterThan(pane.made.seen.below, 2000, "the words took them to the end")
             pane.draft = said(20, sending: true)
         }
-        // A finger not yet far from the end, with a word at each of its steps.
         let pane = Pane()
-        pane.draft = said(1)
+        pane.draft = said(0)
         try await check(up: 0, "a scroll up through them", on: pane, endsAtTheEnd: true) { pane in
-            let scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+            pane.draft = said(1)
+            try await self.pause(1000)
+            let scroll = try self.scrollView(in: try XCTUnwrap(self.window)), from = scroll.contentOffset.y
             scroll.delegate?.scrollViewWillBeginDragging?(scroll)
-            let from = scroll.contentOffset.y
-            for step in 1...20 {
-                scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 10), animated: false)
-                pane.draft = said(1 + step)
-                try await self.pause(60)
+            // Up and back to just off the end: SwiftUI undoes a small jump from where it last scrolled.
+            for off in [60, 120, 60, 30] as [CGFloat] {
+                scroll.setContentOffset(CGPoint(x: 0, y: from - off), animated: false)
+                try await self.pause(30)
             }
-            XCTAssertEqual(scroll.contentOffset.y, from - 200, accuracy: 10, "pulled back under the finger")
+            XCTAssertEqual(pane.made.place, .end)
+            // The same line of them, so that the end is where it was.
+            let words = pane.draft?.text ?? ""
+            for more in [" a", " a b"] {
+                pane.draft = Draft(text: .constant(words + more), typing: .constant(false))
+                try await self.pause(500)
+                XCTAssertEqual(scroll.contentOffset.y, from - 30, accuracy: 2, "pulled back under the finger")
+            }
+            scroll.setContentOffset(CGPoint(x: 0, y: from - 200), animated: false)
+            try await self.pause(30)
             scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
-            for count in 22...30 { pane.draft = said(count); try await self.pause(80) }
+            for count in 2...10 { pane.draft = said(count); try await self.pause(80) }
             XCTAssertEqual(scroll.contentOffset.y, from - 200, accuracy: 10, "pulled back after it")
             // Back at the end, they are followed again.
             pane.jumps += 1
             try await self.pause(1000)
-            for count in 31...45 { pane.draft = said(count); try await self.pause(80) }
+            for count in 11...30 { pane.draft = said(count); try await self.pause(80) }
         }
     }
 
