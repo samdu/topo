@@ -994,6 +994,35 @@ final class MascotGeometryTests: XCTestCase {
                       "the room left of the narrow bubble is not room: \(shortField.covering)")
     }
 
+    func testProbeFinger() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for off in [false, true] { for way in ["bare", "finger", "held", "up first", "up first slow", "1.5s later", "up first 1.5s later"] {
+            TranscriptView.MadeRows.off = off
+            TranscriptView.MadeRows.lines = []
+            let view = ChatCanvas(turns: PreviewTurns.ragged, mascot: MascotState(model: "claude-opus-5", activity: .searching))
+                .environment(\.scenePhase, .active).transaction { $0.animation = nil }
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+            window.rootViewController = UIHostingController(rootView: view)
+            window.isHidden = false
+            func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)); window.layoutIfNeeded() }
+            wait(way.hasSuffix("later") ? 2 : 0.5)
+            let s = try XCTUnwrap(find(UIScrollView.self, in: window))
+            let end = s.contentSize.height + s.adjustedContentInset.bottom - s.bounds.height
+            func to(_ y: CGFloat) { s.setContentOffset(CGPoint(x: 0, y: y), animated: false); TranscriptView.MadeRows.note("SET \(y)") }
+            if way != "bare" { s.delegate?.scrollViewWillBeginDragging?(s); wait(0.1) }
+            if way.hasPrefix("up first") { let slow = way.contains("slow") ? 20 : 2; for i in 1...slow { to(end - 120 * CGFloat(i) / CGFloat(slow)); wait(0.03) }; for i in 1...slow { to(end - 120 + 120 * CGFloat(i) / CGFloat(slow)); wait(0.03) } }
+            to(end); wait(0.1)
+            if way != "bare", way != "held" { s.delegate?.scrollViewDidEndDragging?(s, willDecelerate: false) }
+            TranscriptView.MadeRows.note("DONE")
+            var at: [CGFloat] = []
+            for _ in 0..<8 { wait(0.25); at.append(s.contentOffset.y) }
+            print("[probe] off=\(off) \(way): end \(end), then \(at)\n  " + TranscriptView.MadeRows.lines.joined(separator: "\n  "))
+            window.isHidden = true
+        } }
+        TranscriptView.MadeRows.off = false
+    }
+
     /// Topo's reply reports its lines and not its frame, which is as wide as its widest line, and
     /// keeps a margin after them (`replyTrailingInset`, 70 points on the phone): with the
     /// column's padding, 86 points on the 393-point phone, too narrow for his picture at a scale

@@ -82,6 +82,9 @@ struct TranscriptView: View {
     @State private var layouts = KeptLayouts()
 
     @MainActor final class MadeRows {
+        nonisolated(unsafe) static var lines: [String] = []
+        nonisolated(unsafe) static var off = false
+        nonisolated static func note(_ s: String) { lines.append(String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + s) }
         var turns: Set<TurnRef> = []
         var pending: CodeBlockCue.Place?
         #if os(iOS)
@@ -150,6 +153,7 @@ struct TranscriptView: View {
             #if os(iOS)
             .onScrollGeometryChange(for: ReaderPlace.Seen.self) { .init($0) } action: { was, now in
                 made.seen = now
+                MadeRows.note("seen \(now.size) content \(now.content) below \(now.below) phase \(made.phase) place \(made.place)")
                 if now.size != was.size {
                     if made.place == .end || now.size.width != was.size.width {
                         keep(proxy)
@@ -165,6 +169,7 @@ struct TranscriptView: View {
             }
             .onScrollPhaseChange { was, now in
                 made.phase = now
+                MadeRows.note("phase \(was) -> \(now)")
                 guard now == .idle else { return }
                 let toEnd = was == .animating && Date.now.timeIntervalSince(made.askedToEnd) < 1
                 made.askedToEnd = .distantPast
@@ -484,6 +489,7 @@ struct TranscriptView: View {
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool) {
         guard let end else { return }
+        MadeRows.note("scroll animated \(animated)")
         #if os(iOS)
         if made.top.id != nil { made.top.id = nil }
         made.place = .end
@@ -512,7 +518,9 @@ struct TranscriptView: View {
 private struct TopRowStays: ViewModifier {
     @Bindable var top: TopRow
 
-    func body(content: Content) -> some View { content.scrollPosition(id: $top.id, anchor: .top) }
+    @ViewBuilder func body(content: Content) -> some View {
+        if TranscriptView.MadeRows.off { content } else { content.scrollPosition(id: $top.id, anchor: .top) }
+    }
 }
 
 /// Observed by `TopRowStays` alone, so a row passing the top runs nothing of the transcript.
