@@ -304,8 +304,12 @@ final class ReaderPlaceTests: XCTestCase {
                 let window = try XCTUnwrap(self.window), before = try self.scrollView(in: window)
                 pane.size.width = 420
                 try await self.pause(500)
-                pane.made.drawn = [:]
-                XCTAssertTrue(pane.made.isBlank)
+                // It makes none until another takes its place.
+                for _ in 0..<40 where pane.made.redraws == 0 {
+                    pane.made.drawn = [:]
+                    XCTAssertTrue(pane.made.isBlank)
+                    try await self.pause(10)
+                }
                 try await self.pause(900)
                 XCTAssertFalse(try self.scrollView(in: window) === before, "up \(Int(up)): the scroll view is the same one")
                 XCTAssertFalse(pane.made.isBlank, "up \(Int(up)): nothing is drawn")
@@ -412,13 +416,13 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
-    /// Opens one long turn between two others, and scrolls so that what is `y` down it is on the line.
+    /// Opens one long turn among others, with more than a screen of them after it, and scrolls so that what is `y` down it is on the line.
     private func read(_ text: String, on pane: Pane, _ at: (TranscriptView.MadeRows, AnyHashable) throws -> CGFloat) async throws -> AnyHashable {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
         let turn = reply(199, text)
-        window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: Array(turns.prefix(6)) + [turn] + Array(turns.suffix(1))))
+        window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: Array(turns.prefix(6)) + [turn] + Array(turns[10..<20])))
         window.isHidden = false
         self.window = window
         try await pause(600)
