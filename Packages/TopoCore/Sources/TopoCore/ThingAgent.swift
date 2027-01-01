@@ -63,18 +63,10 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// and not on its text, so what is kept is JSON still; a line that is not, the last of an
     /// agent cut off, is left out. What the app answered itself
     /// `hide` knows, wherever it went; the calls are followed as well for one it has let go.
+    /// The same lines give the same bytes, whenever they are cleaned.
     public static func withoutSecrets(_ transcript: Data, hide: @escaping (String) -> String) -> Data {
-        var cleaning = Cleaning(hide: hide)
-        var kept = Data()
-        for line in transcript.split(separator: UInt8(ascii: "\n")) {
-            autoreleasepool {
-                guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                      let data = try? JSONSerialization.data(withJSONObject: cleaning.entry(entry), options: [.withoutEscapingSlashes]) else { return }
-                kept.append(data)
-                kept.append(UInt8(ascii: "\n"))
-            }
-        }
-        return kept
+        var cleaner = TranscriptCleaner(hide: hide)
+        return cleaner.clean(transcript)
     }
 
     /// The agent with `hide` over what is said about it; nil when that no longer names its Thing.
@@ -85,9 +77,9 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
         return ThingAgent(id: id, slug: slug, about: String(decoding: data, as: UTF8.self), changed: changed, bytes: bytes)
     }
 
-    static let leftOut = "[left out: a secret]"
+    public static let leftOut = "[left out: a secret]"
 
-    private struct Cleaning {
+    fileprivate struct Cleaning {
         let hide: (String) -> String
         /// The calls whose answers are left out, by id, and the files those answers are in.
         var calls: Set<String> = []
@@ -203,5 +195,32 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// Whether it is one of the files kept there.
     static func isKept(_ relative: String) -> Bool {
         relative.wholeMatch(of: /things\/[a-z0-9-]{1,40}\/\.agents\/agent-[A-Za-z0-9][A-Za-z0-9-]{0,63}\.(jsonl|meta\.json)/) != nil
+    }
+}
+
+/// `ThingAgent.withoutSecrets` over a transcript that is still being added to: what was cleaned
+/// before is remembered, so the lines added since can be cleaned alone.
+public struct TranscriptCleaner {
+    private var cleaning: ThingAgent.Cleaning
+
+    public init(hide: @escaping (String) -> String) { cleaning = ThingAgent.Cleaning(hide: hide) }
+
+    /// The next lines of the transcript, cleaned.
+    public mutating func clean(_ lines: Data) -> Data {
+        var kept = Data()
+        for line in lines.split(separator: UInt8(ascii: "\n")) {
+            autoreleasepool {
+                guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                      let data = try? JSONSerialization.data(withJSONObject: cleaning.entry(entry), options: [.withoutEscapingSlashes, .sortedKeys]) else { return }
+                kept.append(data)
+                kept.append(UInt8(ascii: "\n"))
+            }
+        }
+        return kept
+    }
+
+    /// Whether `name`, a file of a result Claude Code put aside, is one a secret was answered in.
+    public func holdsSecret(_ name: String) -> Bool {
+        cleaning.files.contains(String(name.prefix { $0 != "." }))
     }
 }

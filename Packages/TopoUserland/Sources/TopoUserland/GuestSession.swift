@@ -610,6 +610,27 @@ public actor GuestSession {
         return value
     }
 
+    /// Goes on with the conversation `session` from here, nil for a fresh one, in place of the one
+    /// kept: the process there is ended, with none started until `place` has put the conversation's
+    /// file where a resume finds it, and the next process resumes it. False, with the one kept as it
+    /// was, when `place` says it could not or that it is no longer wanted, or a sign-out came meanwhile.
+    public func resume(_ session: String?, placing place: @Sendable () async -> Bool) async -> Bool {
+        holds += 1
+        defer {
+            holds -= 1
+            if !readiness.isEmpty { startResident() }
+        }
+        let was = conversation
+        log("the resident is ended, for a conversation put in place of its own")
+        await endResident()
+        if let freezing { _ = await freezing.value }
+        guard conversation == was, await place(), conversation == was else { return false }
+        conversation += 1
+        freshNext = false
+        if let session { store.save(session) } else { store.clear() }
+        return true
+    }
+
     /// Ends whatever process there is, with no replacement, and waits for it.
     private func endResident() async {
         if let startTask { await startTask.value }

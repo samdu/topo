@@ -36,6 +36,8 @@ protocol GuestConversation: Sendable {
     func settle() async -> Bool
     /// What the guest has said in turns of its own since this was last asked (`GuestSession.takeOwnWords`).
     func takeOwnWords() async -> [GuestSession.OwnWords]
+    /// Goes on with the conversation `id` from here, nil for a fresh one (`GuestSession.resume`).
+    func resume(_ id: String?, placing place: @Sendable () async -> Bool) async -> Bool
     /// Forgets the conversation: the next process starts a fresh session.
     func forget() async
     /// Where the guest stands, for the diagnostics screen.
@@ -89,6 +91,8 @@ struct Coverage: Codable, Equatable, Sendable {
     private(set) var runs: [String: [ClosedRange<Int64>]] = [:]
 
     init() {}
+
+    init(runs: [String: [ClosedRange<Int64>]]) { self.runs = runs }
 
     init(_ refs: some Sequence<TurnRef>) {
         insert(refs)
@@ -163,6 +167,15 @@ struct GuestLedger: Codable, Equatable, Sendable {
     /// words said under one are not given ahead of a read that would show their turn there.
     var settled: [String]?
     static let settledLimit = 32
+
+    /// The conversation left for one another device sent (`GuestBridge.takeUp`), kept until that one
+    /// has answered: gone back to when it cannot be gone on with.
+    var previous: Previous?
+
+    struct Previous: Codable, Equatable, Sendable {
+        var session: String?
+        var seen: Coverage
+    }
 
     /// What the guest said with nobody waiting for it that the log does not hold yet, oldest first.
     var unasked: [Unasked]?
@@ -280,6 +293,19 @@ enum Reconciliation: Equatable {
     }
 }
 
+/// What the bridge moves the conversation's own file by (`SessionMove`, `docs/hub.md`): the app's
+/// hubs over their channel (`PhoneSessions`), and a test's.
+struct SessionCarrier: Sendable {
+    /// Where Claude Code keeps the guest's conversations, and where one that came waits.
+    var folder: SessionFolder
+    var shelf: SessionShelf
+    /// Every key and token the app holds; nil when one cannot be read, and then nothing is sent.
+    var secrets: @Sendable () async -> [String]?
+    /// The conversation of the device that runs the mind, within a time limit of its own.
+    var fetch: @Sendable () async -> SessionMove?
+    var give: @Sendable (SessionMove) async -> Void
+}
+
 /// The guest as the phone's brain: the resident Claude Code answers each turn, and the reply is
 /// written to the log by the runner under the nonce contract the log already keeps, so the log
 /// cannot tell it from any other reply.
@@ -328,6 +354,14 @@ actor GuestBridge: Brain {
     }
     private var queue: [CheckedContinuation<Void, Never>] = []
     private var warming = false
+    private let carrier: SessionCarrier?
+    private let packer = SessionPacker()
+    /// The conversation on its way from the device the mind is being taken from, and whether one
+    /// that came waits to be taken up: no words go to the guest ahead of their turn until it is settled.
+    private var arriving: Task<Void, Never>?
+    private var waiting = false
+    /// This phone's copy on its way to a hub.
+    private var giving: Task<Void, Never>?
     /// Which session and process wrote each reply this bridge returned, by its nonce.
     private var provenance: [String: (session: String?, pid: Int32?)] = [:]
     /// The replies this bridge returned in this launch, by nonce, newest last: a request for one
@@ -357,12 +391,14 @@ actor GuestBridge: Brain {
 
     /// `file` is the ledger; everything the bridge knows across launches is read from it here, or,
     /// when it cannot be read, at each request until it can.
-    init(conversation: any GuestConversation, ledger file: URL,
+    init(conversation: any GuestConversation, ledger file: URL, carrier: SessionCarrier? = nil,
          observe: @escaping @Sendable (GuestActivity) async -> Void = { _ in },
          heard: @escaping @Sendable (GuestHeard) async -> Void = { _ in },
          note: @escaping @Sendable (String) -> Void = GuestBridge.notice) {
         self.conversation = conversation
         self.file = file
+        self.carrier = carrier
+        waiting = carrier?.shelf.head() != nil
         self.observe = observe
         heardObserver = heard
         self.note = note
@@ -528,6 +564,12 @@ actor GuestBridge: Brain {
             session = await conversation.sessionID()
             // `ready` can wait a long time, and a sign-out can come while it does.
             try stillCurrent(login)
+            // Claude Code would not go on with the conversation another device sent.
+            if ledger.previous != nil, session != ledger.session {
+                await goBack()
+                try stillCurrent(login)
+                continue composing
+            }
             if ledger.pending == standing { break composing }
         }
         received.formUnion(named.received)
@@ -628,6 +670,11 @@ actor GuestBridge: Brain {
                 ledger.pending?.state = .unresolved
                 try? save()
             }
+            // One another device sent that fails its first turn may be one that cannot be gone on with.
+            if ledger.previous != nil {
+                await goBack()
+                try stillCurrent(login)
+            }
             throw failing(.unresolved, at: "the turn ended", end: end)
         }
         // Anything else is read off the transcript once nothing can still be writing it.
@@ -700,9 +747,133 @@ actor GuestBridge: Brain {
         if pending.state != .sent, let passed = pending.passed { ledger.early?.removeAll { passed.contains($0.input) && $0.bound == nil } }
         flown[pending.input] = nil
         if held != nil { ledger.pending = nil } else if let waiting { ledger.early?.remove(at: waiting) }
+        if pending.state == .answered, current, ledger.previous != nil, pending.session == ledger.session {
+            // The conversation that came has answered: it is the guest's.
+            ledger.previous = nil
+            if let session = ledger.session { carrier?.folder.settle(session) }
+        }
         // The next input bound and waiting for the slot takes it.
         promote()
         try? save()
+        give()
+    }
+
+    // MARK: - The conversation's own file, to and from a hub
+
+    /// The mind is about to be taken from the device that runs it: that device's conversation is
+    /// asked for, and the first turn here waits for it (`prepare`), as long as the carrier allows.
+    func expectMove() {
+        guard let carrier, arriving == nil, !forgetting else { return }
+        let login = self.login
+        arriving = Task {
+            let move = await carrier.fetch()
+            // A sign-out meanwhile has put the next login's state here.
+            guard self.login == login else { return }
+            if let move { try? carrier.shelf.keep(move) }
+            waiting = carrier.shelf.head() != nil
+            arriving = nil
+            Perf.mark("session.arrived \(move == nil ? "none" : "yes")")
+        }
+    }
+
+    func prepare(_ answering: [Turn], context: [Turn]) async {
+        await arriving?.value
+        await takeUp(context)
+    }
+
+    /// Whether words have to wait for their turn, since which conversation they go to is not settled.
+    private var unsettled: Bool {
+        arriving != nil || (waiting && ledger.pending == nil && ledger.early?.isEmpty != false)
+    }
+
+    /// Goes on with the conversation that came, in place of the guest's own, when it has been told
+    /// more of `context`, the log as it stands (`NativeBrain.takeUp` is the hub's side of this). Not
+    /// while an input is outstanding, which is this conversation's. One that is no better is let go.
+    private func takeUp(_ context: [Turn]) async {
+        let isFree = { self.ledger.pending == nil && self.ledger.early?.isEmpty != false }
+        guard let carrier, waiting, !forgetting, readLedger(), isFree() else { return }
+        let login = self.login
+        if asking { await withCheckedContinuation { queue.append($0) } }
+        asking = true
+        defer { release() }
+        let standing = await conversation.sessionID()
+        guard self.login == login, !forgetting, isFree() else { return }
+        defer { if self.login == login { waiting = carrier.shelf.head() != nil } }
+        let refs = context.map(\.ref)
+        let fresh = standing == nil || standing != ledger.session
+        let own = fresh ? refs.count + 1 : refs.reduce(0) { $0 + (ledger.seen.contains($1) ? 0 : 1) }
+        guard let head = carrier.shelf.head(), head.unseen(refs) < own, let move = carrier.shelf.load() else {
+            Perf.mark("session.takeUp own")
+            return carrier.shelf.clear()
+        }
+        // One that came before and never answered is not what to go back to.
+        if ledger.previous != nil {
+            await goBack()
+            guard self.login == login else { return }
+        }
+        let placed = await conversation.resume(head.session) {
+            guard await self.isCurrent(login) else { return false }
+            return (try? carrier.folder.place(move)) != nil
+        }
+        guard self.login == login else { return }
+        if placed {
+            let before = ledger
+            ledger.previous = .init(session: fresh ? standing : ledger.session, seen: fresh ? Coverage() : ledger.seen)
+            ledger.session = head.session
+            ledger.seen = Coverage(runs: head.seen)
+            do {
+                try save()
+                Perf.mark("session.takeUp moved bytes=\(move.transcript.count)")
+            } catch {
+                await goBack()
+                guard self.login == login else { return }
+                ledger = before
+            }
+        } else { Perf.mark("session.takeUp failed") }
+        carrier.shelf.clear()
+    }
+
+    private func isCurrent(_ login: Int) -> Bool { self.login == login }
+
+    /// Back to the guest's own conversation: the one that came is taken away, and what an input told
+    /// it alone is counted told to nobody.
+    private func goBack() async {
+        guard let previous = ledger.previous, let carrier else { return }
+        let login = self.login, moved = ledger.session
+        _ = await conversation.resume(previous.session) {
+            guard await self.isCurrent(login) else { return false }
+            if let moved { carrier.folder.putBack(moved) }
+            return true
+        }
+        guard self.login == login else { return }
+        ledger.session = previous.session
+        ledger.seen = previous.seen
+        ledger.previous = nil
+        ledger.pending?.session = nil
+        ledger.pending?.covers = Coverage()
+        try? save()
+        Perf.mark("session.wentBack")
+    }
+
+    /// Sends this phone's conversation ahead to a hub, for it to go on with when it takes the mind:
+    /// after each reply that lands with nothing outstanding, with no key or token in it. The newest
+    /// one replaces one still on its way.
+    private func give() {
+        guard let carrier, !forgetting, !asking, ledger.pending == nil, ledger.early?.isEmpty != false, let session = ledger.session,
+              let transcript = carrier.folder.transcript(of: session) else { return }
+        let login = self.login, seen = ledger.seen.runs, results = carrier.folder.results(of: session), before = giving
+        before?.cancel()
+        giving = Task {
+            // One at a time, so the packer and the hub see them in order.
+            await before?.value
+            guard !Task.isCancelled else { return }
+            // Read after the transcript, so a value answered meanwhile is not in it and unknown.
+            guard let secrets = await carrier.secrets() else { return Perf.mark("session.give refused keysUnread") }
+            guard let move = await packer.pack(session: session, at: carrier.folder.at(session), seen: seen, transcript: transcript,
+                                               results: results, secrets: secrets),
+                  self.login == login, !Task.isCancelled else { return }
+            await carrier.give(move)
+        }
     }
 
     func unresolved() async -> Set<TurnRef> {
@@ -854,7 +1025,7 @@ actor GuestBridge: Brain {
     /// read that failed, an input outstanding whose end is not known or that was cut off. The
     /// turn is then asked by `answer` once it is saved, which reconciles as it always has.
     private func begin(_ words: String, nonce: String, context known: [Turn]?, model: ClaudeModel, login: Int) async -> Bool {
-        guard self.login == login else { return false }
+        guard self.login == login, !unsettled else { return false }
         let context = known ?? []
         guard readLedger() else { return false }
         if holds(nonce), !adrift(nonce) { return true }
@@ -1241,6 +1412,11 @@ actor GuestBridge: Brain {
         try? FileManager.default.removeItem(at: file)
         provenance = [:]
         recent = []
+        arriving?.cancel()
+        giving?.cancel()
+        (arriving, giving, waiting) = (nil, nil, false)
+        carrier?.shelf.clear()
+        await packer.forget()
         await conversation.forget()
     }
 

@@ -153,6 +153,18 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
 
     // MARK: - GuestConversation
 
+    /// The conversations it was told to go on with, in order, and one it will not (`startFresh`).
+    private(set) var resumed: [String?] = []
+    var refusing: String?
+    func resume(_ id: String?, placing place: @Sendable () async -> Bool) async -> Bool {
+        guard await place() else { return false }
+        lock.withLock {
+            resumed.append(id)
+            session = id == refusing ? nil : id
+        }
+        return true
+    }
+
     /// Holds the next `ready` until `releaseReady`, as a userland still downloading does.
     func holdReady() { lock.withLock { holdingReady = true } }
     var readyHeld: Bool { lock.withLock { readyGate != nil } }

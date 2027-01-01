@@ -65,7 +65,8 @@ struct TopoApp: App {
         PreviewFiles.follow(.shared, home: { GuestResident.homeDirectory })
         GuestResident.shared.booted = { await signIn.refresh() }
         Harness.recordsWhere = { await AppRecords.recordsWhere() }
-        let harness = Harness.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
+        let harness = Harness.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone,
+                                       carrier: PhoneSessions.carrier(database: AppRecords.database()))
         let mascot = Mascot()
         // The guest answering the chat moves Topo as it works: each turn's events set his pose.
         mascot.follow(harness)

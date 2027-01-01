@@ -19,7 +19,7 @@
 # containing STREAM writes its reply as two messages a piece at a time, 0.2 s apart, a thought, a tool call
 # between them and a sub-agent's words inside it, and before its result waits (10 s at most) for a
 # file named `release` under FAKE_LOG; its reply is "One. Two.\n\nThree.".
-import json, os, signal, subprocess, sys, time, uuid
+import glob, json, os, signal, subprocess, sys, time, uuid
 
 log = os.environ["FAKE_LOG"]
 config = os.environ.get("CLAUDE_CONFIG_DIR", "")
@@ -70,7 +70,9 @@ os.makedirs(sessions, exist_ok=True)
 resume = flag("--resume")
 model = flag("--model") or "claude-sonnet"
 if resume is not None:
-    if not os.path.exists(os.path.join(sessions, resume)):
+    # One put where Claude Code keeps its own is found as it would be; FAKE_REFUSE names one it is not.
+    placed = glob.glob(os.path.join(config, "projects", "*", resume + ".jsonl")) if config else []
+    if resume == os.environ.get("FAKE_REFUSE") or not (placed or os.path.exists(os.path.join(sessions, resume))):
         message = "No conversation found with session ID: " + resume
         sys.stderr.write(message + "\n")
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 0,
