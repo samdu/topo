@@ -777,27 +777,51 @@ final class ReaderPlaceTests: XCTestCase {
     /// A reader some way up a reply longer than the screen is at the same words once it has landed, which
     /// is another row, and one further up than it is left there by its first word too.
     func testAReplyLandsUnderAReaderInTheMiddleOfIt() async throws {
-        for (name, start, grow, land) in growing.dropLast() {
-            let pane = Pane()
-            start(pane)
-            grow(pane, 120)
-            try await check(up: 0, "in the middle of \(name)", on: pane, endsAtTheEnd: true) { pane in
-                let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
-                scroll.delegate?.scrollViewWillBeginDragging?(scroll)
-                for _ in 0..<8 { scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 100), animated: false); try await self.pause(30) }
-                scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
-                try await self.pause(500)
-                let below = made.seen.below
-                XCTAssertGreaterThan(below, 700, name)
-                land(pane, 120)
-                try await self.pause(1200)
-                XCTAssertEqual(made.seen.below, below, accuracy: 30, "\(name): moved as it landed")
-                // And through a layout after it.
-                let landed = AnyHashable(self.reply(202, "").ref), top = try XCTUnwrap(made.frames[landed], name).minY
-                pane.size.width = 501
-                try await self.pause(1200)
-                XCTAssertEqual(try XCTUnwrap(made.frames[landed], name).minY, top, accuracy: 30, "\(name): moved by a layout after it")
-                pane.jumps += 1
+        let long = (1...16).map { "\($0). " + String(repeating: "A new reply. ", count: 40) }.joined(separator: "\n\n")
+        let asked = Turn(ref: TurnRef(device: DeviceID("phone"), sequence: 201), parents: [], role: .person, text: "bins",
+                         at: Date(timeIntervalSince1970: 1_700_000_000), nonce: "asked")
+        let sending = Draft(text: .constant("bins"), typing: .constant(false), sending: true)
+        let rest = Draft(text: .constant(""), typing: .constant(false))
+        let written = reply(900, long), ahead = reply(901, long), landed = reply(202, long)
+        // Each step is where the words are next, and the row that has them.
+        let cases: [(name: String, start: (Pane) -> Void, steps: [(Turn, (Pane) -> Void)])] = [
+            ("a reply", { $0.writing = written }, [(landed, { ($0.landed, $0.writing) = ([landed], nil) })]),
+            ("a reply under words not in the log", { ($0.draft, $0.answer) = (sending, written) },
+             [(landed, { ($0.landed, $0.draft, $0.answer) = ([asked, landed], rest, nil) })]),
+            ("a reply whose words land before it", { ($0.draft, $0.answer) = (sending, written) },
+             [(ahead, { ($0.landed, $0.draft, $0.answer, $0.writing) = ([asked], rest, nil, ahead) }),
+              (landed, { ($0.landed, $0.writing) = ([asked, landed], nil) })]),
+            ("a reply to a turn on the line", { $0.queued = [QueuedTurn(text: "bins", nonce: "asked", reply: written)] },
+             [(landed, { ($0.landed, $0.queued) = ([asked, landed], []) })]),
+        ]
+        for (name, start, steps) in cases {
+            for up in [8, 20] {
+                let pane = Pane()
+                start(pane)
+                try await check(up: 0, "up \(up) in the middle of \(name)", on: pane, endsAtTheEnd: true) { pane in
+                    let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+                    scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+                    for _ in 0..<up { scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 100), animated: false); try await self.pause(30) }
+                    scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+                    try await self.pause(500)
+                    guard case .row(let id, let down) = made.place else { return XCTFail("\(name): the scroll up did not leave the end") }
+                    XCTAssertEqual(id, AnyHashable(written.ref), name)
+                    func isThere(_ turn: Turn, _ when: String) throws {
+                        let id = AnyHashable(turn.ref), frame = try XCTUnwrap(made.frames[id], "\(name), up \(up), \(when): not made")
+                        XCTAssertEqual(frame.minY + down.y(edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line,
+                                       accuracy: 10, "\(name), up \(up), \(when)")
+                    }
+                    try isThere(written, "before it landed")
+                    for (turn, step) in steps {
+                        step(pane)
+                        try await self.pause(1500)
+                        try isThere(turn, "landed")
+                    }
+                    pane.size.width = 420
+                    try await self.pause(1200)
+                    try isThere(landed, "a layout later")
+                    pane.jumps += 1
+                }
             }
         }
         for up in [800, 3000] as [CGFloat] {
