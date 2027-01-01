@@ -822,10 +822,14 @@ public actor VaultMirror {
             var there = stat()
             if fstatat(descriptor, name, &there, AT_SYMLINK_NOFOLLOW) == 0, there.st_mode & S_IFMT == S_IFREG,
                TimeInterval(there.st_mtimespec.tv_sec) > agent.changed.timeIntervalSince1970 { return true }
-            // The transcript last: its date is what says this version is kept, so one cut off before it is kept again.
-            guard try Self.place(Data(agent.about.utf8), as: ThingAgent.about(agent.id), in: descriptor, dated: agent.changed,
+            // The transcript is written whole first, so that once what is said of the agent is there only a
+            // rename is left, and one cut off leaves the two that were. It is the transcript's date that
+            // says this version is kept.
+            let ready = Self.scratchPrefix + UUID().uuidString
+            guard try Self.place(transcript, as: ready, in: descriptor, dated: agent.changed, check: cancellation.check),
+                  try Self.place(Data(agent.about.utf8), as: ThingAgent.about(agent.id), in: descriptor, dated: agent.changed,
                                  check: cancellation.check) else { return false }
-            return try Self.place(transcript, as: name, in: descriptor, dated: agent.changed, check: cancellation.check)
+            return renameat(descriptor, ready, descriptor, name) == 0
         }
     }
 

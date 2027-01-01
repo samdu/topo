@@ -181,12 +181,19 @@ struct ThingAgents: Sendable {
     }
 
     /// `text` with each of `written` in it hidden, and each run of base64 that has one of `encoded` in it,
-    /// broken into lines or not: as it is, in a JSON string or a string in one, and in an address in any of them.
+    /// broken into lines or not: as it is, and in a JSON string, an address, or one inside another.
     private static func without(_ written: Set<[UInt8]>, encoded: Set<[UInt8]>, in text: String) -> String {
-        let plain = Reading(text), string = plain.fromString
-        let strings = [plain, string, string?.fromString].compactMap(\.self)
+        let plain = Reading(text)
+        // What was written one way and then another is undone in every order, the shallowest first. The
+        // most is for a text that is nothing but escapes.
+        var readings = [plain], undone = 0
+        while undone < readings.count, readings.count < 12 {
+            for one in [readings[undone].fromString, readings[undone].fromAddress].compactMap(\.self)
+            where !readings.contains(where: { $0.bytes == one.bytes }) { readings.append(one) }
+            undone += 1
+        }
         var hidden: [Range<Int>] = []
-        for reading in strings + strings.compactMap(\.fromAddress) {
+        for reading in readings {
             let all = reading.bytes
             for one in written { hidden += found(one, in: all).map { reading.places[$0.lowerBound]..<reading.places[$0.upperBound] } }
             // With nothing between its words, and where each byte of that is.
