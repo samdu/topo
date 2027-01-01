@@ -8,9 +8,9 @@ import TopoIdentity
 
 /// The keys the person has given their Things, each for one Thing at one address and an item of its
 /// own in iCloud Keychain, in the group the connections' tokens sync in, so two devices that write at
-/// once write different items. None is ever in the memory, handed to a page or answered by a tool.
+/// once write different items. None is ever in the memory or handed to a page, and no tool answers one.
 /// For a key in the person's 1Password what is kept is its reference, which says they allowed that
-/// one there, and `ThingSecrets` reads the key.
+/// one there, and `ThingSecrets` reads the key; that one `topo secret get` can answer, as it can any there.
 struct ThingKeys: Sendable {
     var read: @Sendable (_ account: String) throws -> Data?
     var write: @Sendable (_ account: String, Data) throws -> Void
@@ -141,12 +141,17 @@ struct ThingFetch: Sendable {
         let slug = thing().slug
         let session = session()
         defer { session.invalidateAndCancel() }
+        // Whether every address that sent it on is one the Thing names.
+        var isNamed = true
         for _ in 0...Self.hops {
             guard let origin = Self.origin(of: asked.url) else {
                 throw ThingRefusal(words: "topo.fetch asks http and https addresses, with no user or password in them")
             }
-            // One that is not `https`, or not named, is sent with no key.
-            let reach = ThingAddress(of: asked.url).flatMap { address in thing().reaches.first { $0.address == address } }
+            // One that is not `https`, or not named, is sent with no key, and so is all it sends on
+            // to: it would choose what is asked with the key.
+            let named = ThingAddress(of: asked.url).flatMap { address in thing().reaches.first { $0.address == address } }
+            isNamed = isNamed && named != nil
+            let reach = isNamed ? named : nil
             var request = URLRequest(url: asked.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
             request.httpMethod = asked.method
             request.httpShouldHandleCookies = false

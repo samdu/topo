@@ -120,7 +120,6 @@ struct HubThingTool: Tool {
 
     topo thing pin NAME                 keep it above the rest of the shelf, which has the last changed first; unpin NAME takes that back
     topo thing archive NAME             put it out of the way with its folder kept; unarchive NAME brings it back
-    topo thing delete NAME              delete its folder and all it has kept, on every device, for good
 
     Your `things` skill says how to make one.
     """
@@ -137,8 +136,7 @@ struct HubThingTool: Tool {
                 return .ok(all.isEmpty ? "no Things yet\n" : all.map(\.line).joined(separator: "\n") + "\n")
             case ("pin", 2), ("unpin", 2): try await memory.place(arguments[1], pinned: arguments[0] == "pin")
             case ("archive", 2), ("unarchive", 2): try await memory.place(arguments[1], archived: arguments[0] == "archive")
-            case ("delete", 2): try await memory.delete(arguments[1])
-            default: return .usage("topo: thing takes list, show, shelf, draw or look, or pin, unpin, archive, unarchive or delete NAME\n\n\(usage)\n")
+            default: return .usage("topo: thing takes list, show, shelf, draw or look, or pin, unpin, archive or unarchive NAME\n\n\(usage)\n")
             }
             return .ok("done: \(arguments[0]) \(arguments[1])\n")
         } catch {

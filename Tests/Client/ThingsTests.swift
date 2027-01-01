@@ -143,7 +143,7 @@ final class ThingsTests: XCTestCase {
     func testTheShelfHasThePinnedFirstAndThenTheLastChanged() throws {
         func at(_ day: Double) -> Date { Date(timeIntervalSince1970: day * 86400) }
         let files = ["things/a/index.html": "", "things/b/index.html": "", "things/b/data.json": "[]", "things/c/index.html": "", "things/c/shelf.json": Thing.placed(pinned: false, archived: true),
-                     "things/d/index.html": "", "things/d/shelf.json": Thing.placed(pinned: true, archived: false), "things/e/index.html": "", "things/e/shelf.json": "[1]"]
+                     "things/d/index.html": "", "things/d/shelf.json": Thing.placed(pinned: true, archived: false), "things/e/index.html": "", "things/e/shelf.json": #"{"pinned": true}"#]
         let days = ["things/a/index.html": 5.0, "things/b/index.html": 1, "things/b/data.json": 6, "things/c/index.html": 4, "things/c/shelf.json": 9,
                     "things/d/index.html": 2, "things/e/index.html": 5]
         let read = Thing.read(texts(files), changed: Dictionary(uniqueKeysWithValues: days.map { (VaultPath($0.key)!, at($0.value)) }))
@@ -154,52 +154,92 @@ final class ThingsTests: XCTestCase {
         XCTAssertNil(read[4].source["shelf.json"], "nor a reason to load its page again")
     }
 
-    /// Pinned and archived are in its folder, one leaves the other be, and a deleted one goes with
-    /// its keys and is not brought back by a sync.
-    func testAThingIsPinnedPutAwayAndDeleted() async throws {
-        let about = #"{"title": "A", "connects": [{"to": "https://one.example", "for": "x", "key": {"name": "k", "header": "X-Key"}}]}"#
-        let vault = try folder(["things/a/index.html": "<p>", "things/a/thing.json": about, "things/b/index.html": "<p>"])
+    /// Pinned and archived are in its folder, one leaves the other be, and each is on the shelf at once.
+    func testAThingIsPinnedAndPutAway() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/b/index.html": "<p>", "things/b/shelf.json": #"{"books": 3}"#])
         let memory = memory(vault)
         await memory.sync()
         func a() -> Thing? { memory.things.first { $0.slug == "a" } }
+        let source = a()?.source
         let pinned = await memory.place("a", pinned: true)
+        XCTAssertTrue(pinned)
+        XCTAssertEqual(memory.things.first?.slug, "a")
         let archived = await memory.place("a", archived: true)
-        XCTAssertTrue(pinned && archived)
+        XCTAssertTrue(archived)
         XCTAssertEqual(a()?.pinned, true)
         XCTAssertEqual(a()?.archived, true)
         let back = await memory.place("a", archived: false)
         XCTAssertTrue(back)
+        await memory.sync()
         XCTAssertEqual(a()?.archived, false)
         XCTAssertEqual(a()?.pinned, true)
-        let none = await memory.place("none", pinned: true)
-        XCTAssertFalse(none)
+        XCTAssertEqual(a()?.source, source)
 
-        nonisolated(unsafe) var gone: [String] = []
-        let keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { gone.append($0) })
-        let deleted = await memory.deleteThing("a", keys: keys)
-        XCTAssertTrue(deleted)
-        XCTAssertEqual(gone, ["a https://one.example"])
-        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+        // Written over by another since it was read, that one's other half stands.
+        try Data(Thing.placed(pinned: false, archived: true).utf8).write(to: vault.appending(path: "things/a/shelf.json"))
+        let again = await memory.place("a", pinned: true)
+        XCTAssertTrue(again)
+        XCTAssertEqual(a()?.archived, true)
+
+        let none = await memory.place("none", pinned: true), own = await memory.place("b", pinned: true)
+        XCTAssertFalse(none)
+        XCTAssertFalse(own, "the page's own file is written over")
+        XCTAssertEqual(try String(contentsOf: vault.appending(path: "things/b/shelf.json"), encoding: .utf8), #"{"books": 3}"#)
+    }
+
+    /// Two devices placing one at once leave a copy, which is no reason to load its page again.
+    func testACopyOfAPlaceIsNoneOfThePage() throws {
+        let copy = "things/a/shelf (Conflicted copy phone 202612311200).json"
+        let files = ["things/a/index.html": "", copy: Thing.placed(pinned: true, archived: false)]
+        let read = try XCTUnwrap(Thing.read(texts(files), changed: [VaultPath(copy)!: Date()]).first)
+        XCTAssertEqual(read.source, ["index.html": ""])
+        XCTAssertNil(read.changed)
+        XCTAssertFalse(read.pinned)
+        let own = try XCTUnwrap(Thing.read(texts(["things/a/index.html": "", "things/a/shelf.json": "[1]"])).first)
+        XCTAssertNotNil(own.source["shelf.json"], "a file of the page's own, drawn from like any other")
+    }
+
+    /// What a page saves moves it up at once, not when a sync has read it.
+    func testASaveMovesAThingUpAtOnce() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/b/index.html": "<p>"])
+        for (slug, ago) in [("a", 100.0), ("b", 200)] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -ago)], ofItemAtPath: vault.appending(path: "things/\(slug)/index.html").path)
+        }
+        let memory = memory(vault)
         await memory.sync()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
-        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+        XCTAssertEqual(memory.things.map(\.slug), ["a", "b"])
+        memory.keep("[1]", over: nil, for: "b") { _ in }
+        XCTAssertEqual(memory.things.map(\.slug), ["b", "a"])
+    }
+
+    /// A place asked for under a login that has ended is not written. Mutant: no look at the epoch.
+    func testAPlaceIsNotWrittenAfterItsLogin() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"]), login = LoginLife()
+        let memory = memory(vault, login: login)
+        await memory.sync()
+        memory.keep("[1]", over: nil, for: "a") { _ in }
+        let placed = Task { await memory.place("a", pinned: true) }
+        await Task.yield()
+        login.end()
+        let kept = await placed.value
+        XCTAssertFalse(kept)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a/shelf.json").path))
     }
 
     func testTheToolPutsAThingInItsPlace() async throws {
         let one = try thing(["index.html": ""])
         nonisolated(unsafe) var did: [String] = []
         var tool = ThingTool(things: { [one] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()), agents: { _ in [] }, putBack: { _ in nil })
-        tool.place = { slug, pinned, archived in did.append("\(slug) \(pinned.map(String.init) ?? "-") \(archived.map(String.init) ?? "-")"); return true }
-        tool.delete = { did.append("delete \($0)"); return false }
+        tool.place = { slug, pinned, archived in did.append("\(slug) \(pinned.map(String.init) ?? "-") \(archived.map(String.init) ?? "-")"); return did.count < 5 }
         for what in ["pin", "unpin", "archive", "unarchive"] {
             let reply = await tool.run([what, "a"])
             XCTAssertEqual(reply.status, 0, what)
         }
-        let refused = await tool.run(["delete", "a"])
+        let refused = await tool.run(["pin", "a"]), none = await tool.run(["pin", "b"])
         XCTAssertNotEqual(refused.status, 0)
-        let none = await tool.run(["delete", "b"])
         XCTAssertNotEqual(none.status, 0)
-        XCTAssertEqual(did, ["a true -", "a false -", "a - true", "a - false", "delete a"])
+        XCTAssertEqual(did, ["a true -", "a false -", "a - true", "a - false", "a true -"])
+        XCTAssertNotNil(WidgetAction.run(["thing", "pin", "a"]).unlockReason, "a widget on the lock screen is anyone's to tap")
     }
 
     /// A page draws a picture from a folder of its own, is given its bytes, and is loaded again
@@ -235,6 +275,62 @@ final class ThingsTests: XCTestCase {
         try picture(9).write(to: url)
         await memory.sync()
         XCTAssertNotEqual(memory.things.first?.source, thing.source, "a page is loaded again when its picture changes")
+    }
+
+    /// A picture written over an empty file of its name is the picture. Mutant: the text carried over.
+    func testAFileThatStopsBeingTextIsNotServedAsItWas() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/a/one.png": ""]), memory = memory(vault)
+        await memory.sync()
+        XCTAssertEqual(memory.things.first?.files["one.png"], "")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0xFF]).write(to: vault.appending(path: "things/a/one.png"))
+        await memory.sync()
+        XCTAssertNil(memory.things.first?.files["one.png"])
+        XCTAssertNotNil(memory.things.first?.others["one.png"])
+    }
+
+    /// Mutant: no limit on the reads.
+    func testAPageHasFewFilesReadAtOnce() async throws {
+        var thing = try thing(["index.html": "<p>"])
+        thing.others = ["big.bin": "1"]
+        let host = ThingHost(thing)
+        var out = 0, most = 0, all = 0
+        host.other = { @MainActor _, _ in
+            (out, all) = (out + 1, all + 1)
+            most = max(most, out)
+            try? await Task.sleep(for: .milliseconds(20))
+            out -= 1
+            return Data([0xFF])
+        }
+        let web = try await opened(host)
+        let read = try await run("return (await Promise.all(Array.from({length: 40}, (_, i) => fetch('big.bin?' + i).then(one => one.arrayBuffer())))).map(one => one.byteLength).join('')", in: web)
+        XCTAssertEqual(read, String(repeating: "1", count: 40))
+        XCTAssertEqual(most, ThingHost.readsTogether)
+        // One the page has let go of is not read at all, but for those begun.
+        let before = all
+        _ = try await run("const stop = new AbortController(); const gone = Array.from({length: 40}, (_, i) => fetch('big.bin?' + i, {signal: stop.signal}).catch(() => 0)); await new Promise(done => setTimeout(done, 30)); stop.abort(); await Promise.all(gone); return ''", in: web)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertLessThan(all - before, 20)
+    }
+
+    func testAPagePlaysItsOwnSounds() async throws {
+        func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        let samples = 8000
+        var wav = Data("RIFF".utf8) + little(UInt32(36 + samples * 2)) + Data("WAVEfmt ".utf8) + little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1))
+        wav += little(UInt32(8000)) + little(UInt32(16000)) + little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples * 2))
+        wav += Data(repeating: 0xFF, count: samples * 2)
+        var thing = try thing(["index.html": "<p>"])
+        thing.others = ["one.wav": "1"]
+        let host = ThingHost(thing)
+        host.other = { _, _ in wav }
+        let web = try await opened(host)
+        // A page that is not on the screen loads no media.
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.addSubview(web)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let load = "const a = document.createElement('video'); a.preload = 'auto'; document.body.append(a); const said = new Promise(done => { a.onloadedmetadata = () => done('loaded ' + a.duration); a.onerror = () => done('refused ' + a.error.code); setTimeout(() => done('nothing'), 10000); }); a.src = name; a.load(); return await said;"
+        let sound = try await run("const name = 'one.wav'; " + load, in: web)
+        XCTAssertEqual(sound, "loaded 1")
     }
 
     /// A pass can wait on iCloud for as long as iCloud likes, and a save does not wait with it.
@@ -457,6 +553,7 @@ final class ThingsTests: XCTestCase {
         let read = try XCTUnwrap(Thing.read([:], unreadable: [page]).first)
         XCTAssertEqual(read.trouble, "some of its files are not on this device yet")
         XCTAssertNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/mark.png")!]).first?.trouble)
+        XCTAssertTrue(try XCTUnwrap(Thing.read([VaultPath("things/a/app.js")!: "1"], unreadable: [page], others: [page: "9"]).first?.trouble).contains("is not text"))
         XCTAssertNotNil(Thing.read([page: "<p>"], unreadable: [VaultPath("things/a/data.json")!]).first?.trouble, "an empty page would be taken for one that has kept nothing")
     }
 
@@ -666,7 +763,27 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(saves, 0)
     }
 
-    /// What a game or a chart is made with is there: the page is closed off, and not cut down.
+    /// WebKit reports a script's own click as a link followed, and only a person's opens unasked.
+    /// A label passes its click on, trusted on early iOS 26. Mutant: neither `isTrusted` nor the
+    /// count looked at.
+    func testALinkAScriptClicksIsNotTakenForATap() async throws {
+        for to in ["https://x.example/", "tel:123"] {
+            let page = "<script>setTimeout(() => { const a = document.createElement('a'); a.href = '\(to)'; document.body.append(a); document.querySelector('label').click(); a.click(); }, 800)</script><label><input type=checkbox></label>"
+            for tap in [false, true] {
+                let host = ThingHost(try thing(["index.html": page])), left = expectation(description: "left")
+                var way: (URL, Bool)?
+                host.leave = { url, tapped in way = (url, tapped); left.fulfill() }
+                let web = try await opened(host)
+                if tap { host.tapped() }
+                await fulfillment(of: [left], timeout: 10)
+                XCTAssertEqual(way?.0.absoluteString, to)
+                XCTAssertEqual(way?.1, tap, to)
+                withExtendedLifetime(web) {}
+            }
+        }
+    }
+
+    /// What a game or a chart is made with is there.
     func testAPageHasWhatAGameIsMadeWith() async throws {
         let web = try await opened(ThingHost(try thing(["index.html": "<p>"])))
         let kinds = try await run("""

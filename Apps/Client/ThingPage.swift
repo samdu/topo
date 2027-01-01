@@ -4,13 +4,16 @@ import TopoCore
 import UniformTypeIdentifiers
 import WebKit
 
-/// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds,
-/// under an address that is that Thing's alone, and may use the whole web, itself or through
-/// `topo.fetch`, which adds a key where one goes; a live page is loaded from its address.
+/// One Thing's web view. A page of the memory's own is served from the snapshot `Memory` holds, and
+/// what is not in it, a picture or a font, from its folder, under an address that is that Thing's
+/// alone, and may use the whole web, itself or through `topo.fetch`, which adds a key where one
+/// goes; a live page is loaded from its address.
 struct ThingPage: View {
     var thing: Thing
     /// Keeps what the page saved over the text it had read, and answers once it is known.
     var keep: ThingHost.Keep
+    /// Where the page's own script would go, with no tap of the person's.
+    @State private var leaving: URL?
     @State private var failure: String?
     @State private var attempt = 0
     @State private var question: ThingQuestion?
@@ -20,7 +23,7 @@ struct ThingPage: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        ThingWeb(thing: thing, attempt: attempt, keep: keep, leave: { if isShown { openURL($0) } }, failed: { failure = $0 }, ask: { question = $0 })
+        ThingWeb(thing: thing, attempt: attempt, keep: keep, leave: leave, failed: { failure = $0 }, ask: { question = $0 })
             .ignoresSafeArea(.container, edges: .bottom)
             .overlay {
                 if let failure {
@@ -33,6 +36,11 @@ struct ThingPage: View {
                     }
                     .background(.background)
                 }
+            }
+            .confirmationDialog("Let \(thing.title) open \(leaving.map { $0.host() ?? String($0.absoluteString.prefix { $0 != "?" }.prefix(60)) } ?? "a link")?", isPresented: Binding {
+                leaving != nil
+            } set: { if !$0 { leaving = nil } }, titleVisibility: .visible, presenting: leaving) { url in
+                Button("Open") { openURL(url) }
             }
             // One behind the chat asks once it is brought forward.
             .sheet(item: Binding { isShown ? question : nil } set: { if isShown { question = $0 } }) { ThingKeySheet(question: $0) }
@@ -48,13 +56,20 @@ struct ThingPage: View {
                 }
             }
     }
+
+    /// Opens what the person tapped, and asks about what the page would open by itself. One behind
+    /// the chat opens nothing.
+    private func leave(to url: URL, tapped: Bool) {
+        guard isShown else { return }
+        if tapped { openURL(url) } else { leaving = url }
+    }
 }
 
 private struct ThingWeb: UIViewRepresentable {
     var thing: Thing
     var attempt: Int
     var keep: ThingHost.Keep
-    var leave: (URL) -> Void
+    var leave: (URL, Bool) -> Void
     var failed: (String?) -> Void
     var ask: (ThingQuestion?) -> Void
 
@@ -208,7 +223,6 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     struct Opened { weak var host: ThingHost? }
     /// The pages in the person's view of the Things, for a picture of one (`ThingCamera`).
     static var opened: [String: Opened] = [:]
-    var isPictured = false
     /// Drawn for the mind and not opened by the person, who is asked nothing.
     var isDrawing = false
     /// Loaded, with nothing it asked for still out.
@@ -217,16 +231,23 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     private(set) var thing: Thing
     weak var web: WKWebView?
     var keep: Keep = { _, _, answer in answer(.gone) }
-    var leave: (URL) -> Void = { _ in }
+    /// The address, and whether the person tapped for it.
+    var leave: (URL, Bool) -> Void = { _, _ in }
     var failed: (String?) -> Void = { _ in }
     /// Reads one of the Thing's files that is not text.
     var other: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
-    /// The page's requests waiting on such a read.
+    /// The page's requests waiting on such a read, those behind the ones being read, and how many are:
+    /// each can be `Thing.otherBytes` in this process, and a page can ask for one again and again.
     private var reading: Set<ObjectIdentifier> = []
+    private var behind: [(id: ObjectIdentifier, name: String, task: any WKURLSchemeTask, url: URL)] = []
+    private var reads = 0
+    static let readsTogether = 2
     /// Puts a question to the person, or takes away the one there.
     var ask: (ThingQuestion?) -> Void = { _ in }
     private let fetch: ThingFetch
     private var fetches: [String: Task<Void, Never>] = [:]
+    /// Which load of the page the next request is of: a load's requests end with it.
+    private var load = 0
     /// The question put, those behind it, and the addresses the person gave no key for since the
     /// Thing was opened, which it does not ask about again: a page that loads itself again, every
     /// minute it may be, does not bring a question back.
@@ -260,8 +281,28 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.fetcher)
             configuration.userContentController.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
+        // In a world of its own, where no script of the page's can send it.
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: Self.watch, name: Self.tapper)
+        configuration.userContentController.addUserScript(WKUserScript(source: Self.taps, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.watch))
         return configuration
     }
+
+    /// WebKit calls a script's own `click()` a link the person followed, so their taps are heard
+    /// here: a click no script made, in the page or a frame of it, or Return on a keyboard.
+    /// Its count is looked at too: a click a script has a label pass on is trusted on early iOS 26,
+    /// and counts none. VoiceOver's may count none as well, and is then asked about.
+    private static let taps = """
+    for (const kind of ['click', 'keydown']) addEventListener(kind, (event) => {
+        if (event.isTrusted && (kind === 'keydown' ? event.key === 'Enter' : event.detail > 0)) webkit.messageHandlers.\(tapper).postMessage(null);
+    }, true);
+    """
+    private static let tapper = "topoTap"
+    private static let watch = WKContentWorld.world(name: "topo-taps")
+    /// How long after a tap what the page opens is taken as asked for by it.
+    private static let tapLasts = Duration.seconds(1)
+    private var tap: ContinuousClock.Instant?
+
+    func tapped() { tap = .now }
 
     static func home(of thing: Thing) -> URL? { thing.address ?? URL(string: "\(scheme)://\(thing.slug)/") }
 
@@ -342,18 +383,29 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
             return serve(Data(file.text.utf8), as: Self.type(of: file.name) + "; charset=utf-8", to: task, at: url)
         }
         guard let name = Self.name(for: url, of: thing), thing.others[name] != nil else { return serve(nil, as: "text/plain", to: task, at: url) }
-        let id = ObjectIdentifier(task), slug = thing.slug, other = other
-        reading.insert(id)
-        Task { [weak self] in
-            let data = await other(name, slug)
-            // One the page has let go of may not be answered.
-            guard let self, reading.remove(id) != nil else { return }
-            serve(data, as: Self.type(of: name), to: task, at: url)
+        reading.insert(ObjectIdentifier(task))
+        behind.append((ObjectIdentifier(task), name, task, url))
+        readNext()
+    }
+
+    private func readNext() {
+        while reads < Self.readsTogether, !behind.isEmpty {
+            let next = behind.removeFirst(), slug = thing.slug, other = other
+            reads += 1
+            Task { [weak self] in
+                let data = await other(next.name, slug)
+                guard let self else { return }
+                reads -= 1
+                // One the page has let go of may not be answered.
+                if reading.remove(next.id) != nil { serve(data, as: Self.type(of: next.name), to: next.task, at: next.url) }
+                readNext()
+            }
         }
     }
 
     private func serve(_ data: Data?, as type: String, to task: any WKURLSchemeTask, at url: URL) {
-        let headers = ["Content-Type": type, "Cache-Control": "no-store"]
+        // A player asks how long a sound is before it plays it.
+        let headers = ["Content-Type": type, "Content-Length": "\(data?.count ?? 0)", "Cache-Control": "no-store"]
         guard let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: headers)
         else { return task.didFailWithError(URLError(.badServerResponse)) }
         task.didReceive(response)
@@ -361,14 +413,17 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) { reading.remove(ObjectIdentifier(task)) }
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        reading.remove(ObjectIdentifier(task))
+        behind.removeAll { $0.id == ObjectIdentifier(task) }
+    }
 
     // MARK: Where it may go
 
     enum Way: Equatable { case stay, leave, refuse }
 
     /// A page of the memory's own stays at its own address, where its bridge is, and may hold frames
-    /// of any other; a link the person follows off it opens where the system opens it. A live page
+    /// of any other; a link followed off it opens where the system opens it. A live page
     /// goes where it leads, a sign-in on another host among them, but for a new window elsewhere.
     static func way(to url: URL, of thing: Thing, mainFrame: Bool, link: Bool, newWindow: Bool = false) -> Way {
         let kind = url.scheme?.lowercased() ?? "", web = kind == "https" || kind == "http"
@@ -392,7 +447,11 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         case .stay:
             guard action.targetFrame == nil else { return .allow }
             webView.load(action.request)
-        case .leave: leave(url)
+        case .leave:
+            let asked = tap.map { ContinuousClock.now - $0 < Self.tapLasts } ?? false
+            // One tap opens one thing.
+            tap = nil
+            leave(url, asked)
         case .refuse: break
         }
         return .cancel
@@ -438,6 +497,10 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// of its own and could swap two quick saves.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        if message.name == Self.tapper {
+            tapped()
+            return replyHandler(nil, nil)
+        }
         let origin = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, origin.protocol == Self.scheme, origin.host == thing.slug,
               let body = message.body as? [String: Any] else { return replyHandler(nil, "not this Thing's page") }
@@ -464,13 +527,13 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
 
     private func send(_ body: [String: Any], answer: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         if let gone = body["cancel"] as? String {
-            fetches[gone]?.cancel()
+            fetches["\(load) \(gone)"]?.cancel()
             return answer(true, nil)
         }
         guard fetches.count < Self.together else { return answer(nil, "too many requests at once; wait for some to answer") }
         guard let asked = ThingAsk(body) else { return answer(nil, "that is no request topo.fetch can send") }
         // The page's own name for it, by which it calls it off.
-        let id = body["id"] as? String ?? UUID().uuidString
+        let id = "\(load) \(body["id"] as? String ?? UUID().uuidString)"
         guard fetches[id] == nil else { return answer(nil, "that is no request topo.fetch can send") }
         fetches[id] = Task { [weak self, fetch] in
             defer { self?.fetches[id] = nil }
@@ -493,7 +556,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         guard !Task.isCancelled, !declined.contains(reach.address) else { return nil }
         guard !isDrawing else { throw ThingRefusal(words: "the person has not given or allowed the key for \(reach.address.host) yet; they are asked when they open this Thing") }
         var names: ThingSecrets.Named?
-        if let item = reach.key?.item {
+        if let item = reach.key?.item, !questions.contains(where: { $0.reach == reach }) {
             names = try await fetch.secrets.names(of: item)
             // Another request may have been answered in the meantime.
             if let kept = try? fetch.keys.kept(for: reach, of: thing.slug) { return kept }
@@ -525,8 +588,9 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
     /// Ends what the page as it was had asked for.
     func end() {
         fetches.values.forEach { $0.cancel() }
-        // One waiting on 1Password ends when that does, and holds no place meanwhile.
+        // The next load's have places of their own, and may have the same names.
         fetches = [:]
+        load += 1
         let kept = declined
         questions.forEach { $0.answer(nil) }
         // Ended is not declined.

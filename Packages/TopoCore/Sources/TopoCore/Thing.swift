@@ -56,7 +56,7 @@ public struct Thing: Identifiable, Equatable, Sendable {
 
     /// What it is drawn from, without what it has saved, its brief and a conflict copy of any file: a
     /// page is loaded again when this changes.
-    public var source: [String: String] { files.filter { ![Self.data, Self.brief, Self.shelf].contains($0.key) }.merging(others) { $1 }.filter { !ConflictCopy.isCopy($0.key) } }
+    public var source: [String: String] { files.filter { $0.key != Self.data && $0.key != Self.brief && !Self.isShelf($0.key, $0.value) }.merging(others) { $1 }.filter { !ConflictCopy.isCopy($0.key) } }
 
     /// The text a page is drawn from, so two devices can tell whether they hold the same one. A file that
     /// is not text is left out: its stamp is each device's own.
@@ -107,6 +107,18 @@ public struct Thing: Identifiable, Equatable, Sendable {
         String(decoding: (try? JSONSerialization.data(withJSONObject: ["pinned": pinned, "archived": archived], options: [.sortedKeys])) ?? Data("{}".utf8), as: UTF8.self) + "\n"
     }
 
+    /// The place such a file gives, nil when it is not one: a page can have a `shelf.json` of its own.
+    public static func place(from text: String?) -> (pinned: Bool, archived: Bool)? {
+        guard let text, let kept = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], Set(kept.keys) == ["pinned", "archived"],
+              let pinned = kept["pinned"] as? Bool, let archived = kept["archived"] as? Bool else { return nil }
+        return (pinned, archived)
+    }
+
+    /// Its place, or a copy of it the sync kept where two devices placed it at once.
+    private static func isShelf(_ name: String, _ text: String?) -> Bool {
+        place(from: text) != nil && (name == shelf || name.hasPrefix("shelf (Conflicted copy ") && name.hasSuffix(".json"))
+    }
+
     /// The pinned ones, then the rest, each the last changed first.
     public static func isBefore(_ one: Thing, _ other: Thing) -> Bool {
         if one.pinned != other.pinned { return one.pinned }
@@ -135,11 +147,11 @@ public struct Thing: Identifiable, Equatable, Sendable {
         return folders.map { slug, files in
             var thing = make(slug, files)
             thing.others = rest[slug] ?? [:]
-            thing.changed = dates[slug]?.filter { $0.key != shelf }.values.max()
-            if let text = files[shelf], let kept = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
-                (thing.pinned, thing.archived) = (kept["pinned"] as? Bool ?? false, kept["archived"] as? Bool ?? false)
-            }
-            if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
+            thing.changed = dates[slug]?.filter { !isShelf($0.key, files[$0.key]) }.values.max()
+            if let place = place(from: files[shelf]) { (thing.pinned, thing.archived) = place }
+            if let one = [page, about, data].first(where: { thing.others[$0] != nil }), isSlug(slug) {
+                thing.trouble = "its \(one) is not text"
+            } else if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
             return thing
         }
             .sorted(by: isBefore)

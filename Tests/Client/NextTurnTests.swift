@@ -326,7 +326,7 @@ final class NextTurnTests: XCTestCase {
         await harness.retry()
         let said = try await log(database).filter { $0.role == .person }
         XCTAssertEqual(said.first?.text, SpokenMark.typed("look at this", open: thing))
-        XCTAssertFalse(said.contains { $0.text.contains("widget") && SpokenMark.open(in: $0.text) != nil })
+        XCTAssertEqual(said.map(\.text).last, "from a widget")
     }
 
     // MARK: -
