@@ -295,6 +295,34 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// One that opens over words in the draft's row, left there or on their way, is at its top as well,
+    /// whether its turns are there from the first or arrive under the words.
+    func testAChatThatFitsOpensAtItsTopOverWords() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for sending in [false, true] {
+            for late in [nil, 50, 600] as [Int?] {
+                let pane = Pane()
+                pane.size = CGSize(width: 393, height: 852)
+                pane.draft = Draft(text: .constant("bins"), typing: .constant(false), sending: sending)
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+                window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: late == nil ? PreviewTurns.links : []))
+                window.isHidden = false
+                defer { window.isHidden = true }
+                if let late {
+                    try await pause(late)
+                    pane.landed = PreviewTurns.links
+                }
+                for wait in [600, 900] {
+                    try await pause(wait)
+                    let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
+                    XCTAssertLessThan(scroll.contentSize.height + inset.top + inset.bottom, scroll.bounds.height, "it does not fit")
+                    XCTAssertEqual(scroll.contentOffset.y + inset.top, 0, accuracy: 1, "sending \(sending), turns after \(String(describing: late)), \(wait)")
+                }
+            }
+        }
+    }
+
     /// The lazy stack at times makes no row after its width changes, and the scroll view says it is at
     /// its end: a new one takes its place, with the reader where they were.
     func testAChatThatDrawsNothingIsDrawnAgain() async throws {
