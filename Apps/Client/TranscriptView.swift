@@ -94,7 +94,11 @@ struct TranscriptView: View {
         var stackBottom: CGFloat = 0
         var last: AnyHashable?
         var seen = ReaderPlace.Seen(size: .zero, content: 0, below: 0)
-        var phase = ScrollPhase.idle
+        var phase = ScrollPhase.idle {
+            didSet { if phase == .tracking, oldValue != .tracking { restsAtEnd = place == .end && seen.below < ReaderPlace.near } }
+        }
+        /// Whether the finger on the transcript came down with its end on the screen.
+        private var restsAtEnd = false
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
         /// finger's, which it would undo at the next layout.
         let top = TopRow()
@@ -144,12 +148,16 @@ struct TranscriptView: View {
 
         func look() { place = .of(frames, edges: edges, seen: seen) ?? place }
 
+        /// The rows have moved under a finger: by it, or with it at rest and its reader still at the end.
+        func moved() { if phase != .tracking || !restsAtEnd { look() } }
+
         /// After a finger's scroll has stopped: whether the reader is to be put back. One that rested on
-        /// the transcript and scrolled nothing leaves them where they were, and words that came at the
-        /// end under it are caught up with.
+        /// the end and scrolled nothing leaves them there, and words that came under it are caught up
+        /// with. One that came down with the end already gone from under the screen, as a reply grows,
+        /// takes them nowhere.
         func stopped(_ was: ScrollPhase) -> Bool {
-            guard was == .tracking else { look(); return false }
-            return place == .end && seen.below >= ReaderPlace.near
+            guard was == .tracking, restsAtEnd else { look(); return false }
+            return seen.below >= ReaderPlace.near
         }
 
         /// Whether a finger is on the transcript, or its scroll still running.
@@ -173,8 +181,7 @@ struct TranscriptView: View {
                     }
                 } else if made.isInHand {
                     (made.settle, made.askedToEnd, made.redrawsInVain) = (nil, .distantPast, 0)
-                    // Under a finger that has not moved it, the rows have.
-                    if made.phase != .tracking { made.look() }
+                    made.moved()
                 }
                 made.measured()
             }

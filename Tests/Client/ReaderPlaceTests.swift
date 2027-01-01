@@ -641,7 +641,34 @@ final class ReaderPlaceTests: XCTestCase {
         made.seen.below = 500
         XCTAssertFalse(made.stopped(.interacting), "a scroll leaves them where it stops")
         XCTAssertNotEqual(made.place, .end)
+        made.phase = .tracking
         XCTAssertFalse(made.stopped(.tracking), "further up, a touch moves nobody")
+    }
+
+    /// A touch on a reply that has grown past the end of the screen, for a link or the menu, takes nobody
+    /// to its end.
+    func testATouchOnAReplyGrownPastTheScreenMovesNobody() async throws {
+        let pane = Pane()
+        pane.writing = reply(201, "A new")
+        try await check(up: 0, "a reply grown", on: pane) { pane in
+            let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+            func grow(_ counts: ClosedRange<Int>) async throws {
+                for count in counts { pane.writing = self.reply(201, String(repeating: "A new reply. ", count: count * 10)); try await self.pause(30) }
+                try await self.pause(300)
+            }
+            try await grow(1...20)
+            let from = scroll.contentOffset.y
+            XCTAssertGreaterThan(made.seen.below, ReaderPlace.near, "the reply is on the screen")
+            made.phase = .tracking
+            try await grow(21...25)
+            XCTAssertFalse(made.stopped(.tracking))
+            made.phase = .idle
+            XCTAssertNotEqual(made.place, .end)
+            try await self.pause(500)
+            XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 1)
+            // For the check, which is of a reader at the end.
+            pane.jumps += 1
+        }
     }
 
     /// A reply growing at the end moves nobody who is reading further up.
