@@ -136,6 +136,108 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(data(in: vault), "[1,2]")
     }
 
+    func testTheShelfHasThePinnedFirstAndThenTheLastChanged() throws {
+        func at(_ day: Double) -> Date { Date(timeIntervalSince1970: day * 86400) }
+        let files = ["things/a/index.html": "", "things/b/index.html": "", "things/b/data.json": "[]", "things/c/index.html": "", "things/c/shelf.json": Thing.placed(pinned: false, archived: true),
+                     "things/d/index.html": "", "things/d/shelf.json": Thing.placed(pinned: true, archived: false), "things/e/index.html": "", "things/e/shelf.json": #"{"pinned": true}"#]
+        let days = ["things/a/index.html": 5.0, "things/b/index.html": 1, "things/b/data.json": 6, "things/c/index.html": 4, "things/c/shelf.json": 9,
+                    "things/d/index.html": 2, "things/e/index.html": 5]
+        let read = Thing.read(texts(files), changed: Dictionary(uniqueKeysWithValues: days.map { (VaultPath($0.key)!, at($0.value)) }))
+        XCTAssertEqual(read.map(\.slug), ["d", "b", "a", "e", "c"])
+        XCTAssertEqual(read.map(\.pinned), [true, false, false, false, false])
+        XCTAssertEqual(read.map(\.archived), [false, false, false, false, true])
+        XCTAssertEqual(read[4].changed, at(4), "its place on the shelf is no change to it")
+        XCTAssertNil(read[4].source["shelf.json"], "nor a reason to load its page again")
+    }
+
+    /// Pinned and archived are in its folder, one leaves the other be, and each is on the shelf at once.
+    func testAThingIsPinnedAndPutAway() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/b/index.html": "<p>", "things/b/shelf.json": #"{"books": 3}"#])
+        let memory = memory(vault)
+        await memory.sync()
+        func a() -> Thing? { memory.things.first { $0.slug == "a" } }
+        let source = a()?.source
+        let pinned = await memory.place("a", pinned: true)
+        XCTAssertTrue(pinned)
+        XCTAssertEqual(memory.things.first?.slug, "a")
+        let archived = await memory.place("a", archived: true)
+        XCTAssertTrue(archived)
+        XCTAssertEqual(a()?.pinned, true)
+        XCTAssertEqual(a()?.archived, true)
+        let back = await memory.place("a", archived: false)
+        XCTAssertTrue(back)
+        await memory.sync()
+        XCTAssertEqual(a()?.archived, false)
+        XCTAssertEqual(a()?.pinned, true)
+        XCTAssertEqual(a()?.source, source)
+
+        // Written over by another since it was read, that one's other half stands.
+        try Data(Thing.placed(pinned: false, archived: true).utf8).write(to: vault.appending(path: "things/a/shelf.json"))
+        let again = await memory.place("a", pinned: true)
+        XCTAssertTrue(again)
+        XCTAssertEqual(a()?.archived, true)
+
+        let none = await memory.place("none", pinned: true), own = await memory.place("b", pinned: true)
+        XCTAssertFalse(none)
+        XCTAssertFalse(own, "the page's own file is written over")
+        XCTAssertEqual(try String(contentsOf: vault.appending(path: "things/b/shelf.json"), encoding: .utf8), #"{"books": 3}"#)
+    }
+
+    /// Two devices placing one at once leave a copy, which is no reason to load its page again.
+    func testACopyOfAPlaceIsNoneOfThePage() throws {
+        let copy = "things/a/shelf (Conflicted copy phone 202612311200).json"
+        let files = ["things/a/index.html": "", copy: Thing.placed(pinned: true, archived: false)]
+        let read = try XCTUnwrap(Thing.read(texts(files), changed: [VaultPath(copy)!: Date()]).first)
+        XCTAssertEqual(read.source, ["index.html": ""])
+        XCTAssertNil(read.changed)
+        XCTAssertFalse(read.pinned)
+        let own = try XCTUnwrap(Thing.read(texts(["things/a/index.html": "", "things/a/shelf.json": "[1]"])).first)
+        XCTAssertNotNil(own.source["shelf.json"], "a file of the page's own, drawn from like any other")
+    }
+
+    /// What a page saves moves it up at once, not when a sync has read it.
+    func testASaveMovesAThingUpAtOnce() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/b/index.html": "<p>"])
+        for (slug, ago) in [("a", 100.0), ("b", 200)] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -ago)], ofItemAtPath: vault.appending(path: "things/\(slug)/index.html").path)
+        }
+        let memory = memory(vault)
+        await memory.sync()
+        XCTAssertEqual(memory.things.map(\.slug), ["a", "b"])
+        memory.keep("[1]", over: nil, for: "b") { _ in }
+        XCTAssertEqual(memory.things.map(\.slug), ["b", "a"])
+    }
+
+    /// A place asked for under a login that has ended is not written. Mutant: no look at the epoch.
+    func testAPlaceIsNotWrittenAfterItsLogin() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"]), login = LoginLife()
+        let memory = memory(vault, login: login)
+        await memory.sync()
+        memory.keep("[1]", over: nil, for: "a") { _ in }
+        let placed = Task { await memory.place("a", pinned: true) }
+        await Task.yield()
+        login.end()
+        let kept = await placed.value
+        XCTAssertFalse(kept)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a/shelf.json").path))
+    }
+
+    func testTheToolPutsAThingInItsPlace() async throws {
+        let one = try thing(["index.html": ""])
+        nonisolated(unsafe) var did: [String] = []
+        var tool = ThingTool(things: { [one] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()), agents: { _ in [] }, putBack: { _ in nil })
+        tool.place = { slug, pinned, archived in did.append("\(slug) \(pinned.map(String.init) ?? "-") \(archived.map(String.init) ?? "-")"); return did.count < 5 }
+        for what in ["pin", "unpin", "archive", "unarchive"] {
+            let reply = await tool.run([what, "a"])
+            XCTAssertEqual(reply.status, 0, what)
+        }
+        let refused = await tool.run(["pin", "a"]), none = await tool.run(["pin", "b"])
+        XCTAssertNotEqual(refused.status, 0)
+        XCTAssertNotEqual(none.status, 0)
+        XCTAssertEqual(did, ["a true -", "a false -", "a - true", "a - false", "a true -"])
+        XCTAssertNotNil(WidgetAction.run(["thing", "pin", "a"]).unlockReason, "a widget on the lock screen is anyone's to tap")
+    }
+
     /// A page draws a picture from a folder of its own, is given its bytes, and is loaded again
     /// when the picture changes.
     func testAPageHasItsPicturesAndFolders() async throws {

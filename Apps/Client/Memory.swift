@@ -127,6 +127,7 @@ final class Memory {
         var base: String?
         /// The newest save.
         var text: String
+        var at = Date()
         /// Who is waiting to hear, in the order they saved.
         var answers: [(Kept) -> Void]
     }
@@ -443,7 +444,7 @@ final class Memory {
             return answer(.stands(holds))
         }
         if var pending = keeps[path] {
-            pending.text = text
+            (pending.text, pending.at) = (text, Date())
             pending.answers.append(answer)
             keeps[path] = pending
         } else {
@@ -452,6 +453,9 @@ final class Memory {
             keeps[path] = Keep(base: read, text: text, answers: [answer])
         }
         things[at].files[Thing.data] = text
+        // In its place on the shelf now, and not a moment after the person is back there.
+        things[at].changed = Date()
+        things.sort(by: Thing.isBefore)
         Task {
             await writeKeeps()
             carryKeeps()
@@ -542,12 +546,12 @@ final class Memory {
     /// one iCloud Drive has taken off this device, leaves what was read of it before.
     private func readThings(from mirror: VaultMirror, generation mine: Int) async {
         guard let folder = VaultPath(Thing.folder) else { return }
-        var texts: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], before: Int
+        var texts: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], changed: [VaultPath: Date], before: Int
         repeat {
             // A save that landed while this read was out is newer than what it read.
             before = landed
             guard let read = try? await mirror.texts(under: folder), mine == generation, isSignedIn() else { return }
-            (texts, unreadable, others) = read
+            (texts, unreadable, others, changed) = read
         } while before != landed
         for thing in things {
             for (name, text) in thing.files {
@@ -563,10 +567,59 @@ final class Memory {
         // And one still on its way is newer than both.
         for (path, keep) in keeps where texts.keys.contains(where: { $0.components.starts(with: path.components.dropLast()) }) {
             texts[path] = keep.text
+            // Its place on the shelf goes with it.
+            changed[path] = max(changed[path] ?? .distantPast, keep.at)
         }
-        let read = Thing.read(texts, unreadable: unreadable, others: others)
+        let read = Thing.read(texts, unreadable: unreadable, others: others, changed: changed)
         if read != things { things = read }
     }
+
+    /// Pins a Thing or puts it away, or takes either back, and says whether it was kept. It is on
+    /// the shelf at once, and a sync carries it as it does a page's save.
+    func place(_ slug: String, pinned: Bool? = nil, archived: Bool? = nil) async -> Bool {
+        guard let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.shelf)") else { return false }
+        // Another device's, come in meanwhile, is taken and written over once.
+        for _ in 0..<2 {
+            guard let thing = things.first(where: { $0.slug == slug }) else { return false }
+            let holds = thing.files[Thing.shelf]
+            // A page can have a file of that name that is its own.
+            guard holds == nil || Thing.place(from: holds) != nil else { return false }
+            let text = Thing.placed(pinned: pinned ?? thing.pinned, archived: archived ?? thing.archived)
+            let outcome = await writing { try await $0.replace(path, expecting: holds, with: text) }
+            let stands: String?
+            switch outcome {
+            case .written: stands = text
+            case .changed(let current): stands = current
+            default: return false
+            }
+            landed += 1
+            guard let at = things.firstIndex(where: { $0.slug == slug }) else { return outcome == .written }
+            things[at].files[Thing.shelf] = stands
+            (things[at].pinned, things[at].archived) = Thing.place(from: stands) ?? (false, false)
+            things.sort(by: Thing.isBefore)
+            if outcome == .written {
+                carryKeeps()
+                return true
+            }
+        }
+        return false
+    }
+
+    /// A write of the app's own to the memory's folder, in turn with the pages' saves, so that a
+    /// move of the folder and a login's end wait for it as for them. The end of the login it was
+    /// asked under calls it off.
+    private func writing<T: Sendable>(_ write: @escaping @Sendable (VaultMirror) async throws -> T) async -> T? {
+        let asked = login.epoch
+        while let out = keeping { await wrote(out) }
+        guard asked.isCurrent else { return nil }
+        let done = Written<T>()
+        let task = Task { done.value = await reading(write) }
+        keeping = task
+        await wrote(task)
+        return done.value
+    }
+
+    private final class Written<T> { var value: T? }
 
     /// The agents whose transcripts a Thing holds, newest first; nil when the folder is out of reach.
     func agents(of slug: String) async -> [ThingAgent]? {

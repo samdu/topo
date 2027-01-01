@@ -770,11 +770,19 @@ public actor VaultMirror {
     /// one: inside a coordination, with no link followed, and beside them the names that hold
     /// something this could not read, which are not absences, among them those that are files but
     /// not text (`others`), each with a stamp that changes as it does. Hidden names are left out,
-    /// and a folder that is not there holds nothing.
-    public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String]) {
+    /// and a folder that is not there holds nothing. `changed` is when each file was last written on
+    /// this device, which for one that was synced is when it came.
+    public func texts(under folder: VaultPath) async throws
+        -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], changed: [VaultPath: Date]) {
         try await coordinatedRead(url(of: folder)) { _ in
             let scan = try self.walkTree(under: folder)
-            return (scan.files, scan.unreadable, scan.others)
+            var changed: [VaultPath: Date] = [:]
+            for path in [scan.files.keys.map { $0 }, scan.others.keys.map { $0 }].joined() {
+                changed[path] = self.opened(path.string) { _, status in
+                    Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec) + TimeInterval(status.st_mtimespec.tv_nsec) / 1e9)
+                }
+            }
+            return (scan.files, scan.unreadable, scan.others, changed)
         }
     }
 

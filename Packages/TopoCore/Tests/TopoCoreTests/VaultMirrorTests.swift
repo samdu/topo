@@ -126,6 +126,17 @@ import TopoCoreTesting
         }
     }
 
+    @Test func whenAFileWasWrittenIsRead() async throws {
+        try await inTemporaryDirectory { directory in
+            let mirror = VaultMirror(directory: directory, store: store, device: phone)
+            try write("in", to: "things/a/index.html", in: directory)
+            try Data([0xFF, 0xFE]).write(to: directory.appendingPathComponent("things/a/blob"))
+            let read = try await mirror.texts(under: VaultPath("things")!)
+            #expect(Set(read.changed.keys) == Set(read.files.keys).union(read.others.keys))
+            #expect(try #require(read.changed[VaultPath("things/a/blob")!]).timeIntervalSinceNow > -60)
+        }
+    }
+
     /// A long text is read whole wherever its first piece is cut, and a file that is text only at
     /// first is not taken for it.
     @Test func aLongFileIsTextOnlyWhenAllOfItIs() async throws {

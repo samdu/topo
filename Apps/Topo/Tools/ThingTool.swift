@@ -15,6 +15,7 @@ struct ThingTool: Tool {
     let putBack: @MainActor @Sendable (ThingAgent) async -> String?
     /// One of a Thing's files that is not text.
     var file: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
+    var place: @MainActor @Sendable (_ slug: String, _ pinned: Bool?, _ archived: Bool?) async -> Bool = { _, _, _ in false }
     var home: @Sendable () -> URL = { GuestResident.homeDirectory }
 
     let name = "thing"
@@ -31,6 +32,8 @@ struct ThingTool: Tool {
     topo thing look NAME                the part of it the person has scrolled to, as it stands, as PNGs, and in words what is
                                         scrolled out of sight
     topo thing shelf                    show the shelf of all of them
+    topo thing pin NAME                 keep it above the rest of the shelf, which has the last changed first; unpin NAME takes that back
+    topo thing archive NAME             put it out of the way with its folder kept; unarchive NAME brings it back
     topo thing agents NAME              the agents that worked on it: each one's id, when, and what for
     topo thing resume NAME ID           make that agent one you can go on with, by SendMessage to its ID
 
@@ -78,6 +81,13 @@ struct ThingTool: Tool {
                     return seen
                 } onCancel: { drawing.forEach { $0.cancel() } }
             }
+        case ("pin", 2), ("unpin", 2), ("archive", 2), ("unarchive", 2):
+            let (what, slug) = (arguments[0], arguments[1])
+            guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
+            guard !Task.isCancelled else { return PhoneTool.late }
+            let done = what.hasSuffix("pin") ? await place(slug, what == "pin", nil) : await place(slug, nil, what == "archive")
+            guard done else { return .failed("topo: it was not done: the memory's folder cannot be written to now, or the page has a \(Thing.shelf) of its own\n") }
+            return .ok("done: \(what) \(slug)\n")
         case ("agents", 2), ("resume", 3):
             let slug = arguments[1]
             guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
@@ -92,7 +102,7 @@ struct ThingTool: Tool {
             if let why = await putBack(agent) { return .failed("topo: \(why)\n") }
             return .ok("ready: go on with it by SendMessage to \(agent.id)\n")
         default:
-            return .usage("topo: thing takes list, show NAME, draw NAME, look NAME, shelf, agents NAME or resume NAME ID\n\n\(usage)\n")
+            return .usage("topo: thing takes list, show NAME, draw NAME, look NAME, shelf, pin, unpin, archive or unarchive NAME, agents NAME or resume NAME ID\n\n\(usage)\n")
         }
     }
 
@@ -158,6 +168,6 @@ struct ThingTool: Tool {
     private static func line(_ thing: Thing) -> String {
         let what = thing.trouble.map { "cannot be shown: \($0)" } ?? thing.address?.absoluteString
             ?? (thing.reaches.isEmpty ? "a page of its own" : "a page of its own, connected to " + thing.reaches.map(\.address.text).joined(separator: ", "))
-        return "\(thing.slug)\t\(thing.title)\t\(what)\(thing.isBriefed ? "" : "; it has no \(Thing.brief)")"
+        return "\(thing.slug)\t\(thing.title)\t\(what)\(thing.pinned ? "; pinned" : "")\(thing.archived ? "; archived" : "")\(thing.isBriefed ? "" : "; it has no \(Thing.brief)")"
     }
 }
