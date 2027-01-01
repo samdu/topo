@@ -434,7 +434,7 @@ final class ThingHost: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScr
         } else if !mainFrame {
             return web || ["about", "data", "blob"].contains(kind) ? .stay : .refuse
         }
-        return link && (web || ["mailto", "tel", "sms"].contains(kind)) ? .leave : .refuse
+        return link && (web || ["mailto", "tel", "sms", "itms-apps", "itms-appss"].contains(kind)) ? .leave : .refuse
     }
 
     /// Goes there in the page. By `.allow`, WebKit opens the app that claims an address on another host,

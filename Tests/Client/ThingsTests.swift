@@ -88,6 +88,11 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(way("https://example.com/other", live, link: true, window: true), .stay)
         XCTAssertEqual(way("https://elsewhere.example/", live, link: true, window: true), .leave)
         XCTAssertEqual(way("topo://x", live, link: true), .refuse)
+        // Where apps.apple.com sends a phone.
+        for thing in [own, live] {
+            XCTAssertEqual(way("itms-appss://apps.apple.com/app/id1", thing, link: true), .leave)
+            XCTAssertEqual(way("itms-appss://apps.apple.com/app/id1", thing), .refuse, "a script opens no App Store")
+        }
     }
 
     func testOnlyJSONOfAKeepableSizeIsKept() {
