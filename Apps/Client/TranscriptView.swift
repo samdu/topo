@@ -327,7 +327,7 @@ struct TranscriptView: View {
             #endif
         }
         #if os(iOS)
-        .modifier(TopRowStays(top: made.top))
+        .modifier(TopRowStays(top: made.top, made: made))
         // A drag down the transcript takes the keyboard down with the finger.
         .scrollDismissesKeyboard(.interactively)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -618,11 +618,16 @@ struct TranscriptView: View {
 /// Keeps the row at the top of the screen there through a layout. Alone, the scroll view keeps its
 /// offset, which is another place once the heights guessed for the rows above, not made, are guessed
 /// again. It keeps the row's edge, not the words in it, and nothing of a reader at the end
-/// (`ReaderPlace`). The rows are known by `AnyHashable`, and an ID of any other type finds none.
+/// (`ReaderPlace`). The rows are known by `AnyHashable`, and an ID of any other type finds none. With
+/// the whole lazy stack over the screen, at a long reply the log does not have yet, none of its rows is at
+/// the top, and the one the scroll view names would be brought back there.
 private struct TopRowStays: ViewModifier {
-    @Bindable var top: TopRow
+    let top: TopRow
+    let made: TranscriptView.MadeRows
 
-    func body(content: Content) -> some View { content.scrollPosition(id: $top.id, anchor: .top) }
+    func body(content: Content) -> some View {
+        content.scrollPosition(id: Binding(get: { top.id }, set: { top.id = made.stackBottom > 0 ? $0 : nil }), anchor: .top)
+    }
 }
 
 /// Observed by `TopRowStays` alone, so a row passing the top runs nothing of the transcript.

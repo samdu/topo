@@ -800,6 +800,7 @@ final class ReaderPlaceTests: XCTestCase {
                 start(pane)
                 try await check(up: 0, "up \(up) in the middle of \(name)", on: pane, endsAtTheEnd: true) { pane in
                     let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+                    XCTAssertLessThan(made.seen.below, ReaderPlace.near, "\(name): it did not open at its end")
                     scroll.delegate?.scrollViewWillBeginDragging?(scroll)
                     for _ in 0..<up { scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y - 100), animated: false); try await self.pause(30) }
                     scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
