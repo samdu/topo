@@ -11,7 +11,7 @@ import Testing
     /// Two devices with the same page have the same version, whatever each keeps beside it.
     @Test func itIsThePagesTextAndWhatItKeepsApart() {
         let page = ["index.html": "x", "thing.json": "{}"], one = version(page)
-        #expect(one == version(page.merging(["AGENTS.md": "b", "shelf.json": "{}"]) { $1 }, others: ["a.png": "stamp"]))
+        #expect(one == version(page.merging(["AGENTS.md": "b", "shelf.json": Thing.placed(pinned: true, archived: false)]) { $1 }, others: ["a.png": "stamp"]))
         #expect(one.page != version(["index.html": "y", "thing.json": "{}"]).page)
         #expect(one.page != version(["index.html": "x"]).page)
         // A name's end is not taken for its text's start.
