@@ -511,7 +511,8 @@ public actor VaultMirror {
             missing.insert(there.lastPathComponent, at: 0)
             there.deleteLastPathComponent()
         }
-        return under(plainPath(there.resolvingSymlinksInPath()), plainPath(directory.resolvingSymlinksInPath()))
+        return (under(plainPath(there), plainPath(directory))
+            ?? under(plainPath(there.resolvingSymlinksInPath()), plainPath(directory.resolvingSymlinksInPath())))
             .map { ($0.isEmpty ? missing : [$0] + missing).joined(separator: "/") }
     }
 
@@ -1138,7 +1139,9 @@ public actor VaultMirror {
             return scan
         }
         for case let url as URL in walk {
-            let full = url.standardizedFileURL.path
+            // By its folder's, since a link to nothing is not written the vault's way (`wayDown`), and one
+            // dropped here would read as a file taken away.
+            let full = url.deletingLastPathComponent().standardizedFileURL.path + "/" + url.lastPathComponent
             guard full.hasPrefix(root + "/") else { continue }
             let relative = String(full.dropFirst(root.count + 1))
             let name = url.lastPathComponent
