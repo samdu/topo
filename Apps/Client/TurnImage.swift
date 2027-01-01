@@ -150,7 +150,7 @@ struct PersonWords: View {
                 if !image.after.isEmpty { words(image.after).blockOfRow() }
             }
         } else {
-            words(said)
+            words(said).blockOfRow()
                 .task(id: image?.path) {
                     guard let image, let files, let picture = await TurnImages.load(image, from: files) else { return }
                     loaded = (image.path, picture)
