@@ -133,14 +133,11 @@ struct TranscriptView: View {
             return drawn[last] != nil && frames[last].map { abs($0.maxY - stackBottom) < ReaderPlace.near } ?? false
         }
 
-        /// Whether the end is not on the screen: under it, or over it with nothing drawn there.
-        var isOffItsEnd: Bool { seen.content > seen.size.height && abs(seen.below) >= ReaderPlace.near }
-
         /// Whether what is seen is where the reader is.
         var isBack: Bool {
             guard !isBlank else { return false }
             return switch place {
-            case .end: seen.content <= seen.size.height || !isOffItsEnd && endsAtItsLastRow
+            case .end: seen.content <= seen.size.height || abs(seen.below) < ReaderPlace.near && endsAtItsLastRow
             case .row(let id, let down): frames[id].map { ReaderPlace.anchor(down: down, frame: $0, edges: edges(id), seen: seen.size.height) == nil } ?? false
             }
         }
@@ -198,15 +195,8 @@ struct TranscriptView: View {
                 let toEnd = was == .animating && made.askedToEnd != .distantPast
                 made.askedToEnd = .distantPast
                 if toEnd {
-                    // It can stop short or past it, by the heights guessed for rows not made, which are measured in
-                    // the pass it stops in or one soon after.
-                    for wait in [0, 0.1] {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                            guard made.place == .end, made.phase == .idle, made.settle == nil, made.isOffItsEnd else { return }
-                            keep(proxy)
-                            put(proxy)
-                        }
-                    }
+                    // It can stop short, by the heights guessed for rows not made.
+                    if made.seen.below >= ReaderPlace.near { DispatchQueue.main.async { put(proxy) } }
                 } else if was == .animating {
                     // The system animates its own layouts, a turn of the device with the keyboard up,
                     // and those take nobody anywhere: after the pass, which says whether it was one.
@@ -507,8 +497,14 @@ struct TranscriptView: View {
     }
 
     /// Keeps a reader of words that have reached the log at them: the row they were reading is gone, and
-    /// another has the same words.
+    /// another has the same words. One at the end is kept there as at another width: the lazy stack guesses
+    /// the heights again with the row in it, and an animated scroll over that stops anywhere.
     private func landed(_ was: Unsaved, _ now: Unsaved, _ proxy: ScrollViewProxy) {
+        if made.place == .end {
+            let isGone = was.rows.contains { row in !now.rows.contains { $0.id == row.id } }
+            if isGone, was.newest != now.newest, !made.isInHand { keep(proxy) }
+            return
+        }
         guard case .row(let id, let down) = made.place, let row = was.rows.first(where: { $0.id == id }),
               !now.rows.contains(where: { $0.id == id }) else { return }
         let asked = row.nonce.flatMap { nonce in turns.lastIndex { $0.nonce == nonce && $0.role == .person } }
