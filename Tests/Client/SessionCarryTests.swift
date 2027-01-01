@@ -105,9 +105,11 @@ final class SessionCarryTests: XCTestCase {
         await bridge.expectMove()
         try await eventually("the fetch begun") { wire.isFetching }
         wire.answer(nil)
-        _ = try await runner.run("second", model: .sonnet)
+        // The hold ends with the fetch, whatever became of the take it was asked for.
+        try await eventually("words given ahead again") { await bridge.hear("second", nonce: "n2", context: nil, model: .sonnet) }
+        _ = try await runner.run("second", model: .sonnet, nonce: "n2")
         XCTAssertEqual(guest.resumed, [])
-        XCTAssertTrue(guest.inputs.last?.contains("answered at the Mac") == true)
+        XCTAssertTrue(guest.inputs.last?.contains("second") == true)
     }
 
     /// Claude Code would not resume it: the guest's own is gone on with, told what it has not seen.
