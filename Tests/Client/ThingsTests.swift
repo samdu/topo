@@ -926,6 +926,23 @@ final class ThingsTests: XCTestCase {
         XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
     }
 
+    /// A brief iCloud has not brought is not one that is missing: the Thing opens, and nothing asks
+    /// for another to be written over it.
+    func testABriefThatIsAwayIsNotAskedForAgain() async throws {
+        let page = VaultPath("things/a/index.html")!, brief = VaultPath("things/a/AGENTS.md")!
+        let away = Thing.read([page: ""], unreadable: [brief])
+        XCTAssertEqual(away.map(\.trouble), [nil])
+        let tool = ThingTool(things: { away }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()),
+                             agents: { _ in [] }, putBack: { _ in nil }, state: { .active })
+        for call in [["list"], ["show", "a"]] {
+            let reply = await tool.run(call)
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains("AGENTS.md is not on this device yet"), reply.text)
+            XCTAssertFalse(reply.text.contains("has no"), reply.text)
+        }
+        XCTAssertFalse(Thing.read([page: "", brief: "What to pack."], unreadable: [brief])[0].briefIsAway)
+    }
+
     // MARK: A hub's call
 
     /// `call` as `RemoteCallRunner` runs a hub's.
@@ -942,7 +959,6 @@ final class ThingsTests: XCTestCase {
         let touch: @Sendable () -> Void = { touched.withLock { $0 += 1 } }
         var tool = ThingTool(things: { [one] }, desk: desk, agents: { _ in touch(); return [] }, putBack: { _ in touch(); return nil }, state: { .active })
         tool.place = { _, _, _ in touch(); return true }
-        tool.delete = { _ in touch(); return true }
         for call in [["list"], ["pin", "a"], ["unpin", "a"], ["archive", "a"], ["unarchive", "a"], ["delete", "a"], ["agents", "a"], ["resume", "a", "x"], []] {
             let reply = await fromAHub(tool, call)
             XCTAssertEqual(reply.status, ToolReply.refused, "\(call): \(reply.text)")

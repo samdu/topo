@@ -18,7 +18,7 @@ A Thing is something Topo made for the person that stays open beside the chat: a
 
 A folder in the memory, `things/<slug>/`, so it is on every device the memory is on, and there in airplane mode. `thing.json` holds `title`, `symbol` (an SF Symbol) and, for a live page, `url`. Without a `url` the page is `index.html`, with any files it uses beside it and in folders of its own. Text goes wherever the memory syncs. A picture, a font or any other file that is not text (`Thing.others`) is read from the folder as the page asks for it, at most 50 MB each and two at once, and goes where the folder does: iCloud Drive carries it to every device, while a memory on one device syncs text only, and a page elsewhere finds it missing. `ThingsSkill` in TopoTools tells both minds how to make one.
 
-`AGENTS.md` is its brief: what it is for, what was decided and how its data is laid out. Every Thing is to have one, and one without is shown all the same; `topo thing` says it is missing. Changing it does not load the page again.
+`AGENTS.md` is its brief: what it is for, what was decided and how its data is laid out. Every Thing is to have one, and one without is shown all the same; `topo thing` says it is missing, or that it is there and not on this device yet. Changing it does not load the page again.
 
 The skill has Topo hand the work on a Thing to one agent, in the background, so the conversation stays free. Topo chooses whether that is a fork of itself or a new agent, and its model and effort. What the agent reports goes to Topo and not to the chat.
 

@@ -40,6 +40,8 @@ public struct Thing: Identifiable, Equatable, Sendable {
     public var changed: Date?
     /// Why it cannot be shown, said on the shelf and by `topo thing`.
     public var trouble: String?
+    /// Its brief is there and cannot be read, so nobody is to write one over it.
+    public var briefIsAway = false
 
     public init(slug: String, title: String, symbol: String, files: [String: String]) {
         (self.slug, self.title, self.symbol, self.files) = (slug, title, symbol, files)
@@ -51,7 +53,7 @@ public struct Thing: Identifiable, Equatable, Sendable {
     public var line: String {
         let what = trouble.map { "cannot be shown: \($0)" } ?? address?.absoluteString
             ?? (reaches.isEmpty ? "a page of its own" : "a page of its own, connected to " + reaches.map(\.address.text).joined(separator: ", "))
-        return "\(slug)\t\(title)\t\(what)\(pinned ? "; pinned" : "")\(archived ? "; archived" : "")\(isBriefed ? "" : "; it has no \(Self.brief)")"
+        return "\(slug)\t\(title)\t\(what)\(pinned ? "; pinned" : "")\(archived ? "; archived" : "")\(briefIsAway ? "; its \(Self.brief) is not on this device yet" : isBriefed ? "" : "; it has no \(Self.brief)")"
     }
 
     /// What it is drawn from, without what it has saved, its brief and a conflict copy of any file: a
@@ -144,8 +146,11 @@ public struct Thing: Identifiable, Equatable, Sendable {
             folders[path.components[1], default: [:]][path.components[2]] = nil
             away.insert(path.components[1])
         }
+        let briefs = Set(unreadable.filter { $0.components.count == 3 && $0.components[0] == folder && $0.components[2] == brief && texts[$0] == nil }
+            .map { $0.components[1] })
         return folders.map { slug, files in
             var thing = make(slug, files)
+            thing.briefIsAway = briefs.contains(slug)
             thing.others = rest[slug] ?? [:]
             thing.changed = dates[slug]?.filter { !isShelf($0.key, files[$0.key]) }.values.max()
             if let place = place(from: files[shelf]) { (thing.pinned, thing.archived) = place }
