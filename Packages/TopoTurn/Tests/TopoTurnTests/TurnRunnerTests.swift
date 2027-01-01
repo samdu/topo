@@ -211,7 +211,7 @@ import TopoCoreTesting
         // A pass cannot ask the lease: iCloud is away as far as this device can tell. The fresh
         // lease's renewal is lost, and so is the read of the long way after it.
         let log = TurnLog(database: store)
-        _ = try await log.writer(for: DeviceID("watch")).append(.person, "from the wrist", continuing: try await log.read(), nonce: "w1")
+        _ = try await log.writer(for: DeviceID("watch-1")).append(.person, "from the wrist", continuing: try await log.read(), nonce: "w1")
         db.loseNextSave()
         db.loseNextLeaseFetch()
         await #expect(throws: RecordDatabaseError.self) { try await runner.answerPending(model: .sonnet) }
@@ -235,7 +235,7 @@ import TopoCoreTesting
 
     /// A turn in the log whose parent is not: no transcript read from here can be continued.
     private func aHole(in store: InMemoryRecordDatabase) async throws {
-        _ = try await TurnLog(database: store).writer(for: DeviceID("watch"))
+        _ = try await TurnLog(database: store).writer(for: DeviceID("watch-1"))
             .append(.person, "orphan", parents: [TurnRef(device: DeviceID("ghost"), sequence: 7)], nonce: "w1")
     }
 
@@ -476,7 +476,7 @@ import TopoCoreTesting
         #expect(try await runner.answerPending(model: .sonnet) == nil)
         #expect(!(await lease.isPrimary()))
 
-        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch"))
+        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch-1"))
         let asked = try await watch.append(.person, "bins?", parents: [])
         let answer = try #require(try await runner.answerPending(model: .sonnet))
         #expect(answer.role == .assistant && answer.text == "from the phone")
@@ -493,7 +493,7 @@ import TopoCoreTesting
         let db = InMemoryRecordDatabase()
         let brain = ScriptedBrain(.failure(Refused()), .success("second time"))
         let (runner, _) = try await makeRunner(database: db, brain: brain)
-        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch"))
+        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch-1"))
         let person = try await watch.append(.person, "hello", parents: [])
         do {
             _ = try await runner.answerPending(model: .sonnet)
@@ -607,7 +607,7 @@ import TopoCoreTesting
         let db = InMemoryRecordDatabase()
         let brain = ScriptedBrain()
         let (runner, _) = try await makeRunner(database: db, brain: brain)
-        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch"))
+        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch-1"))
         let asked = try await watch.append(.person, "bins?", parents: [])
         // The brain finished this reply and its write never landed.
         let nonce = TurnRunner.replyNonce(for: [asked.ref])
@@ -626,8 +626,8 @@ import TopoCoreTesting
         let brain = ScriptedBrain(.success("both"))
         let (runner, _) = try await makeRunner(database: db, brain: brain)
         let log = TurnLog(database: db)
-        let a = try await log.writer(for: DeviceID("watch")).append(.person, "one", parents: [])
-        let b = try await log.writer(for: DeviceID("pad")).append(.person, "two", parents: [])
+        let a = try await log.writer(for: DeviceID("watch-1")).append(.person, "one", parents: [])
+        let b = try await log.writer(for: DeviceID("tv-1")).append(.person, "two", parents: [])
         let answer = try #require(try await runner.answerPending(model: .sonnet))
         #expect(Set(answer.parents) == [a.ref, b.ref])
         #expect(try await log.read().heads == [answer.ref])
@@ -637,7 +637,7 @@ import TopoCoreTesting
         let db = InMemoryRecordDatabase()
         let brain = ScriptedBrain(.success("never"))
         let (runner, _) = try await makeRunner(database: db, brain: brain)
-        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch"))
+        let watch = try await TurnLog(database: db).writer(for: DeviceID("watch-1"))
         // A turn continuing from one the read cannot see: the read is incomplete.
         _ = try await watch.append(.person, "second", parents: [TurnRef(device: DeviceID("ghost"), sequence: 1)])
         #expect(try await runner.answerPending(model: .sonnet) == nil)
@@ -645,7 +645,7 @@ import TopoCoreTesting
     }
 
     @Test func theReplyNonceIsFixedLengthAndOrderBlind() {
-        let a = TurnRef(device: DeviceID("watch"), sequence: 3), b = TurnRef(device: DeviceID("pad"), sequence: 9)
+        let a = TurnRef(device: DeviceID("watch-1"), sequence: 3), b = TurnRef(device: DeviceID("pad"), sequence: 9)
         #expect(TurnRunner.replyNonce(for: [a, b]) == TurnRunner.replyNonce(for: [b, a]))
         #expect(TurnRunner.replyNonce(for: [a]) != TurnRunner.replyNonce(for: [b]))
         let wide = (1...500).map { TurnRef(device: DeviceID("device-\($0)"), sequence: Int64($0)) }
@@ -810,7 +810,7 @@ extension TurnRunnerTests {
         brain.hears = true
         let (runner, _) = try await makeRunner(database: db, brain: brain)
         let log = TurnLog(database: db)
-        let person = try await log.writer(for: DeviceID("watch")).append(.person, "from the wrist", parents: [], nonce: "n1")
+        let person = try await log.writer(for: DeviceID("watch-1")).append(.person, "from the wrist", parents: [], nonce: "n1")
         let reply = try #require(try await runner.answerPending(model: .sonnet))
         let bound = try #require(brain.bound.first)
         #expect(bound.nonce == "n1" && bound.person == person && bound.reply == reply.nonce)
@@ -822,7 +822,7 @@ extension TurnRunnerTests {
         brain.hears = true
         let (runner, _) = try await makeRunner(database: db, brain: brain)
         let log = TurnLog(database: db)
-        let root = try await log.writer(for: DeviceID("watch")).append(.person, "root", parents: [], nonce: "n0")
+        let root = try await log.writer(for: DeviceID("watch-1")).append(.person, "root", parents: [], nonce: "n0")
         _ = try await log.writer(for: DeviceID("hub")).append(.assistant, "the hub's", parents: [root.ref])
         _ = try await log.writer(for: DeviceID("tablet")).append(.person, "heard here", parents: [root.ref], nonce: "n1")
         _ = try await runner.answerPending(model: .sonnet)
@@ -838,7 +838,7 @@ extension TurnRunnerTests {
         let log = TurnLog(database: db)
         // An earlier attempt saved the turn and lost its answer; a watch has continued it since.
         let person = try await log.writer(for: DeviceID("phone")).append(.person, "once", parents: [], nonce: "n1")
-        _ = try await log.writer(for: DeviceID("watch")).append(.person, "and then", parents: [person.ref])
+        _ = try await log.writer(for: DeviceID("watch-1")).append(.person, "and then", parents: [person.ref])
         do {
             _ = try await runner.run("once", model: .sonnet, nonce: "n1", known: [])
             Issue.record("expected the turn to be moved past")

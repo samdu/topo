@@ -13,9 +13,9 @@ public struct Lease: Hashable, Sendable {
     public let endpoint: String?
     public let epoch: Int64
     public let expiresAt: Date
-    /// Whether the holder says it answers the log's turns while it holds this lease: a hub whose
-    /// mind is running writes it, and a phone defers to a hub's lease only when it is there
-    /// (`HubLeaseProbe`). A hub that holds the lease with no mind writes none, and neither does a phone.
+    /// Whether the holder says it answers the log's turns while it holds this lease: every device
+    /// that runs the mind writes it, and every other defers to a fresh lease that has it
+    /// (`HolderProbe`).
     public let answers: Bool
 
     public init(holder: DeviceID, endpoint: String?, epoch: Int64, expiresAt: Date, answers: Bool = false) {
@@ -100,6 +100,9 @@ public enum LeaseOutcome: Hashable, Sendable {
     /// runs the turn itself, or through the log, until that lease lapses,
     /// which is one duration after its holder's last heartbeat.
     case unreachable(Lease)
+    /// Nobody runs the mind and another device goes first (`ClaimOrder` in TopoTurn): this one has
+    /// claimed nothing. The lease is the last one held, lapsed, or nil where there was none.
+    case vacant(Lease?)
     /// The record kept changing under us, or the lease was abandoned
     /// (`abandon()`) after this call was made. Nothing is held. Try again
     /// next turn.
@@ -137,8 +140,8 @@ public enum LeaseOutcome: Hashable, Sendable {
 /// A device that yielded to a lease waits for that lease to lapse before
 /// claiming, one duration, because the probe is exactly what it cannot
 /// trust; any device that has not yielded takes over a dead holder on one
-/// probe. The hub alone takes over a live holder, through `takeOver()`,
-/// because a hub is primary whenever it is awake. There is no release. A
+/// probe. A live holder is taken over only through `takeOver()`, when a
+/// person asked for it. There is no release. A
 /// holder that goes away is found by the next probe.
 ///
 /// One operation at a time. Every call that reads or writes the record for
@@ -215,6 +218,11 @@ public actor PrimaryLease {
     /// What the last `look()` answered, and when on the monotonic clock, until a write of the
     /// lease lands or the lease is forgotten.
     private var looked: (at: TimeInterval, answer: Result<Lease?, any Error>)?
+    /// The lease as the record had it at the last `look()` that read it, lapsed or not.
+    public private(set) var lastRead: Lease?
+    /// The record as last looked at is this device's own lease, unexpired: one an earlier launch
+    /// of the app held, which this one may claim on.
+    public var lastReadIsOwn: Bool { lastRead.map { $0.holder == device && !$0.isExpired(at: now()) } ?? false }
 
     /// - Parameters:
     ///   - now: the wall clock the record's expiry is written and read in;
@@ -296,17 +304,19 @@ public actor PrimaryLease {
         return try answer.get()
     }
 
-    /// Whether this device could take the lease without taking it from anyone: it holds it, or the
-    /// record is missing, expired or this device's own. Another device's lease that has not expired
-    /// is not free, confirmed or not. Asked without claiming, for something worth writing only when
-    /// nobody else is answering.
+    /// Whether this device could take the lease without moving the mind: it holds it, or the
+    /// record is missing or this device's own. Another device's is not free, lapsed or not: only a
+    /// person's turn moves the mind from the device that ran it last. Asked without claiming.
     public func isFree() async throws -> Bool {
         await enter()
         defer { leave() }
         if isPrimary() { return true }
         guard let lease = try await database.fetch(Lease.recordID).flatMap(Lease.init(record:)) else { return true }
-        return lease.holder == device || lease.isExpired(at: now())
+        return lease.holder == device
     }
+
+    /// Whether the next `look()` gives again what an earlier one found, and asks nothing.
+    public var hasKeptLook: Bool { keptLook() != nil }
 
     private func keptLook() -> Result<Lease?, any Error>? {
         guard let looked, monotonic() - looked.at < timing.heartbeat else { return nil }
@@ -321,7 +331,8 @@ public actor PrimaryLease {
         if let kept = keptLook() { return try kept.get() }
         if isPrimary() { return nil }
         let record = try await database.fetch(Lease.recordID)
-        guard let lease = record.flatMap(Lease.init(record:)), lease.holder != device,
+        lastRead = record.flatMap(Lease.init(record:))
+        guard let lease = lastRead, lease.holder != device,
               !lease.isExpired(at: now()) else { return nil }
         return await probe.confirms(lease) ? lease : nil
     }
@@ -372,12 +383,19 @@ public actor PrimaryLease {
     ///
     /// With `since`, a mark of `abandons`: `.contended`, with nothing read or written, when the
     /// lease has been abandoned since the mark was taken.
-    public func acquire(since mark: Int? = nil) async throws -> LeaseOutcome {
+    ///
+    /// With `ifFree`, a lease that is not this device's to take without moving the mind
+    /// (`isFree()`) is left as it is: `.vacant` when it has lapsed, `.held` when it has not, with
+    /// nothing written and nobody probed. It is judged on the record the claim goes over, so a
+    /// claim another device makes after an `isFree()` that said yes is not claimed over.
+    public func acquire(since mark: Int? = nil, ifFree: Bool = false) async throws -> LeaseOutcome {
         let began = mark ?? generation
         // Called: an `abandon()` from here on is one this call finds.
         Perf.mark("lease.acquire.called")
         await enter()
         defer { leave() }
+        // This call asks anew: should it fail, what an earlier look found is no longer known to stand.
+        if case .success = looked?.answer { looked = nil }
         for _ in 0..<3 {
             guard generation == began else { return .contended }
             let current = try await database.fetch(Lease.recordID)
@@ -421,6 +439,8 @@ public actor PrimaryLease {
                 }
             }
 
+            if ifFree, lease.holder != device { return lease.isExpired(at: now()) ? .vacant(lease) : .held(by: lease) }
+
             if lease.isExpired(at: now()) {
                 if let mine = try await write(holder(epoch: lease.epoch + 1), over: record.changeTag, began: began) { return .primary(mine) }
                 continue
@@ -444,11 +464,10 @@ public actor PrimaryLease {
         return .contended
     }
 
-    /// The hub's path: takes the lease from whoever holds it, live or not,
-    /// without a probe. A hub is primary for as long as it is awake, so a
-    /// phone holding the lease when the hub launches or wakes is displaced,
-    /// learns so at its next heartbeat or turn, and yields. The hub calls this,
-    /// and a phone's runner for a turn its
+    /// The person's path: takes the lease from whoever holds it, live or not,
+    /// without a probe. The device displaced learns so at its next heartbeat
+    /// or turn, and yields. The hub calls this when its switch is turned on
+    /// or it is asked to try again, and a runner for a turn its
     /// brain has already been given (`Brain.began`); every
     /// other claim goes through `acquire()`. `since` is as
     /// `acquire(since:)`'s.
@@ -482,6 +501,30 @@ public actor PrimaryLease {
         }
         forget()
         return .contended
+    }
+
+    /// Takes back this device's own lease that lapsed under it, its heartbeats late, while the
+    /// record is still that lease: a network gap is not the mind stopping, and nobody took it.
+    /// True when this device holds the lease afterwards. False, with nothing written, when none
+    /// lapsed, another device has claimed since, or the lease was abandoned since `mark`.
+    public func resume(since mark: Int) async throws -> Bool {
+        await enter()
+        defer { leave() }
+        guard generation == mark else { return false }
+        if let lease = held {
+            guard hasLapsed(lease) else { return true }
+            lapse()
+        }
+        guard let lapsed = lapsedRecord.flatMap(Lease.init(record:)) else { return false }
+        let record = try await database.fetch(Lease.recordID)
+        guard generation == mark else { return false }
+        guard let record, let lease = Lease(record: record), lease.holder == device, lease.epoch == lapsed.epoch,
+              lease.endpoint == endpoint else {
+            // Another's now, or gone: not this device's to resume.
+            lapsedRecord = nil
+            return false
+        }
+        return try await write(holder(epoch: lease.epoch + 1), over: record.changeTag, began: mark) != nil
     }
 
     /// Claims over exactly the lapsed lease `record` the caller read: a compare-and-set on that

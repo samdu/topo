@@ -70,6 +70,10 @@ struct TopoApp: App {
         // The guest answering the chat moves Topo as it works: each turn's events set his pose.
         mascot.follow(harness)
         _harness = State(initialValue: harness)
+        // A login found gone runs no sign-out of the harness's own.
+        LoginLife.shared.onEnd(awaiting: { await harness.letLeaseGo() })
+        // A turn left for a Mac is answered here if the app goes to the background first.
+        GuestResident.shared.handingOff = { harness.answerBeforeLeaving() }
         _mascot = State(initialValue: mascot)
         // What the guest does between the words of each turn, for the transcript's work row.
         let work = TurnWork()

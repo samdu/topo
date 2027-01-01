@@ -121,6 +121,14 @@ public final class GuestLifecycle {
     /// first does not matter; asked with false by the backstop, where it is a read and begins
     /// nothing.
     public var conversing: @MainActor (_ beginning: Bool) -> Bool = { _ in false }
+    /// A turn not yet with the resident that the way out has to wait for (the app's harness, with a
+    /// turn left for another device to answer): asked at the way out, nil when there is none. The
+    /// grace is begun at once, and the session is told of the background once the turn has begun,
+    /// the work has ended without one, or `handOffBound` has passed, since a session in the
+    /// background takes no turn.
+    public var handingOff: @MainActor () -> Task<Void, Never>? = { nil }
+    public static let handOffBound: Duration = .seconds(8)
+    static let handOffCheck: Duration = .milliseconds(100)
     /// The background generation a conversation spared, until `conversationEnded` or the
     /// backstop runs it.
     private var spared: Int?
@@ -304,7 +312,9 @@ public final class GuestLifecycle {
             return
         }
         beginGrace(mine)
+        let handing = handingOff()
         Task { [weak self, sleep] in
+            if let handing { await self?.waitForHandOff(handing, generation: mine) }
             try? await sleep(GraceBudget.firstTick)
             guard let self else { return }
             guard self.generation == mine else {
@@ -316,6 +326,20 @@ public final class GuestLifecycle {
             let outcome = await session.background(budget: budget, generation: mine, left: left)
             self.report(outcome)
             self.endTask(mine)
+        }
+    }
+
+    /// Until the turn `work` hands the resident has begun, `work` has ended, the app is back in
+    /// front, or the bound passes.
+    private func waitForHandOff(_ work: Task<Void, Never>, generation mine: Int) async {
+        final class Flag { var over = false }
+        let flag = Flag()
+        let watching = Task { @MainActor in await work.value; flag.over = true }
+        defer { watching.cancel() }
+        var waited: Duration = .zero
+        while !flag.over, openTurn == nil, generation == mine, waited < Self.handOffBound {
+            try? await sleep(Self.handOffCheck)
+            waited += Self.handOffCheck
         }
     }
 
