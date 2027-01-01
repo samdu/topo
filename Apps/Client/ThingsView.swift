@@ -13,6 +13,7 @@ struct ThingsView: View {
     @State private var showsArchived = false
     @State private var refused = false
     @Environment(\.thingRecords) private var records
+    @Environment(ThingWork.self) private var work: ThingWork?
 
     static let shelf = "things-shelf"
     static let toChat = "things-chat"
@@ -63,6 +64,7 @@ struct ThingsView: View {
                 }
             }
             .accessibilityIdentifier(Self.shelf)
+            .followsWork(work)
             .alert("That didn't work", isPresented: $refused) {} message: { Text("It couldn't be kept in the memory. If trying again doesn't help, ask Topo to do it, who is told why.") }
         }
     }
@@ -77,9 +79,12 @@ struct ThingsView: View {
                             Text("Can't be shown: \(trouble)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    Spacer(minLength: 0)
                     if thing.pinned {
-                        Spacer()
                         Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                    }
+                    if let state = work?.state(of: thing.slug) {
+                        HalfTopo(pose: work?.pose(of: thing.slug) ?? .idle).accessibilityLabel(state.label)
                     }
                 }
             } icon: {

@@ -201,7 +201,9 @@ final class Memory {
     private var generation = 0
     /// Where the guest's agents are, on a device that has a guest, and when what they wrote was
     /// last kept.
-    @ObservationIgnored var agents: ThingAgents?
+    @ObservationIgnored var agents: ThingAgents? { didSet { work.agents = agents } }
+    /// Which Things have an agent at work, and which had one.
+    @ObservationIgnored let work = ThingWork()
     @ObservationIgnored private var agentsKept = Date.distantPast
     /// The login the memory is held under: a retry of the old copy's removal that lands after
     /// it ended keeps nothing (`removeStranded`).
@@ -371,6 +373,10 @@ final class Memory {
                 agentsKept = now()
                 let refused = await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
                 if !refused.isEmpty { TopoLog(.cloud).notice("agents not kept: \(refused.joined(separator: "; "))") }
+                var worked: Set<String> = []
+                for thing in things where (try? await mirror.agents(of: thing.slug))?.isEmpty == false { worked.insert(thing.slug) }
+                guard mine == generation else { return }
+                work.worked = worked
             }
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
@@ -535,6 +541,7 @@ final class Memory {
         let out = keeping
         out?.cancel()
         things = []
+        work.forget()
         let answers = keeps.values.flatMap(\.answers)
         keeps = [:]
         for answer in answers { answer(.gone) }

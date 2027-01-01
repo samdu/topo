@@ -53,7 +53,6 @@ final class MascotDriver {
 
     private let engine = Topo()
     private var rgba = [UInt8](repeating: 0, count: Topo.width * Topo.height * 4)
-    private let space = CGColorSpaceCreateDeviceRGB()
     /// What the still frame on the canvas was drawn for, so Reduce Motion draws once per picture
     /// rather than once per input.
     private var stillFor: Still?
@@ -129,15 +128,20 @@ final class MascotDriver {
 
     private func publish(x: Double) {
         frames += 1
-        let data = Data(rgba) as CFData
-        guard let provider = CGDataProvider(data: data),
-              let image = CGImage(width: Topo.width, height: Topo.height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                  bytesPerRow: Topo.width * 4, space: space,
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { return }
+        guard let image = Self.picture(rgba) else { return }
         self.image = image
         onFrame?(image, x)
+    }
+
+    private static let space = CGColorSpaceCreateDeviceRGB()
+
+    /// What the engine drew into `rgba`, whole.
+    static func picture(_ rgba: [UInt8]) -> CGImage? {
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
+        return CGImage(width: Topo.width, height: Topo.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: Topo.width * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
     #if DEBUG

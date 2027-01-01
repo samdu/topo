@@ -393,6 +393,31 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
+    /// Which agents are at work is told as it changes, with no turn open too, and a process that dies
+    /// with one at work leaves none.
+    func testTheAgentsAtWorkAreToldUntilTheirProcessEnds() async throws {
+        let told = Told()
+        let session = GuestSession(launcher: launcher, store: store, turnBound: bound, sleep: clock.sleep, atWork: told.add)
+        await session.foreground()
+        try await session.ready()
+        let process = try XCTUnwrap(launcher.last)
+        try await leaveRunning("local_bash", "local_agent", "local_workflow", in: session, process)
+        await eventually("told") { told.all == [["t1"]] }
+        process.emit(tasks("local_bash"))
+        await eventually("one that ended between turns") { told.all == [["t1"], []] }
+        process.emit(tasks("local_agent"))
+        await eventually("another") { told.all == [["t1"], [], ["t0"]] }
+        process.exit()
+        await eventually("gone with its process") { told.all == [["t1"], [], ["t0"], []] }
+    }
+
+    private final class Told: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [Set<String>] = []
+        var all: [Set<String>] { lock.withLock { ids } }
+        @Sendable func add(_ now: Set<String>) { lock.withLock { ids.append(now) } }
+    }
+
     private func tasks(_ types: String...) -> String { tasks(types) }
 
     private func tasks(_ types: [String]) -> String {

@@ -207,6 +207,7 @@ struct ThingsBeside<Chat: View>: View {
                                                       transcript: { await memory.transcript(of: $0) },
                                                       file: { await memory.file($0, of: $1) },
                                                       place: { await memory.place($0, pinned: $1, archived: $2) }))
+            .environment(memory.work)
     }
 
     private func toThings(_ plan: ThingsPlan) -> (@MainActor () -> Void)? {
