@@ -1,5 +1,6 @@
 import AVFoundation
 import CloudKit
+import Observation
 import TopoAuth
 import TopoCore
 import TopoCoreTesting
@@ -1531,6 +1532,61 @@ final class HarnessIntegrationTests: XCTestCase {
         await phone.send("and?")
         let second = try await ModelChoice.read(from: db)
         XCTAssertEqual(second, .fable)
+    }
+
+    /// One model for the conversation: chosen on one device, every other draws it from its next
+    /// read. Mutant: a device behind the choice sending a turn, and its own older model with it.
+    func testTheModelChosenOnOneDeviceIsEveryDevicesAndNoneBehindUndoesIt() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await hubClaim(db, endpoint: nil)
+        let phone = harness(db, defaults: makeDefaults(), transport: ScriptedTransport())
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport())
+        phone.model = .opus
+        try await eventually("the choice said") { try await ModelChoice.read(from: db) == .opus }
+        await pad.refresh()
+        XCTAssertEqual(pad.model, .opus)
+        pad.model = .fable
+        try await eventually("the newer choice said") { try await ModelChoice.read(from: db) == .fable }
+        XCTAssertEqual(phone.model, .opus, "control: the phone has not read it yet")
+        await phone.send("bins?")
+        let said = try await ModelChoice.read(from: db)
+        XCTAssertEqual(said, .fable)
+        // The head and the slider are drawn from `model`, so they are told of the pad's choice.
+        let redrawn = expectation(description: "the model's views told")
+        withObservationTracking { _ = phone.model } onChange: { redrawn.fulfill() }
+        await phone.refresh()
+        XCTAssertEqual(phone.model, .fable)
+        await fulfillment(of: [redrawn], timeout: 1)
+    }
+
+    /// A choice the zone could not be given is given it by a later read of the log.
+    func testAModelThatCouldNotBeSaidIsSaidByALaterRead() async throws {
+        let db = InMemoryRecordDatabase()
+        let defaults = makeDefaults()
+        let offline = SharedModel(defaults: defaults, database: AttachmentSaves(db, refusing: true, refusesChoice: true))
+        offline.choose(.fable)
+        await offline.say(by: self.phone)
+        XCTAssertTrue(offline.isUnsaid)
+        let phone = harness(db, defaults: defaults, transport: ScriptedTransport())
+        await phone.refresh()
+        try await eventually("the choice said") { try await ModelChoice.read(from: db) == .fable }
+        XCTAssertEqual(phone.model, .fable)
+    }
+
+    /// A phone or a pad running the mind answers another device's turn with the choice in the
+    /// zone. Mutant: the pass given this device's own copy, which has not been read since.
+    func testAPassAnswersWithTheModelChosenOnAnotherDevice() async throws {
+        let db = InMemoryRecordDatabase()
+        let pad = harness(db, device: DeviceID("ios-pad"), defaults: makeDefaults(), transport: ScriptedTransport((200, reply("tomorrow"))))
+        try await ModelChoice.say(.fable, by: phone, to: db)
+        try await limb(db, "bins?")
+        XCTAssertEqual(pad.model, .sonnet)
+        let marks = Said()
+        await Perf.$observer.withValue({ mark in Task { @MainActor in marks.add(mark) } }) { await pad.answerPending() }
+        let texts = try await log(db).map(\.text)
+        XCTAssertEqual(texts, ["bins?", "tomorrow"])
+        try await eventually("the model's mark") { marks.texts.contains("turn.pass.model fable") }
+        XCTAssertEqual(pad.model, .fable)
     }
 
     /// A limb's turn that names a file kept here carries it for the device that answers: saved in
@@ -4858,12 +4914,14 @@ private actor AttachmentSaves: ForwardingDatabase {
     private var holding: Bool
     private let refusing: Bool
     private let choiceDelay: Duration?
+    private let refusesChoice: Bool
     private var failing = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     /// The saves of `Attachment` records that have arrived.
     private(set) var arrived = 0
 
-    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false, choiceDelay: Duration? = nil) {
+    init(_ inner: InMemoryRecordDatabase, holding: Bool = false, refusing: Bool = false, choiceDelay: Duration? = nil, refusesChoice: Bool = false) {
+        self.refusesChoice = refusesChoice
         self.inner = inner
         self.holding = holding
         self.refusing = refusing
@@ -4892,6 +4950,9 @@ private actor AttachmentSaves: ForwardingDatabase {
     func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
         if let choiceDelay, records.contains(where: { $0.id == ModelChoice.recordID }) {
             try? await Task.sleep(for: choiceDelay)
+        }
+        if refusesChoice, records.contains(where: { $0.id == ModelChoice.recordID }) {
+            throw RecordDatabaseError.unavailable(underlying: Refused())
         }
         if records.contains(where: { $0.type == TurnAttachment.recordType }) {
             arrived += 1

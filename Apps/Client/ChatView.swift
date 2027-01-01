@@ -33,9 +33,6 @@ struct ChatView: View {
     /// What the guest did before each reply this device wrote, for the transcript's work row.
     @Environment(TurnWork.self) private var work: TurnWork?
     @AppStorage(Mute.key) private var readAloud = true
-    /// The model chosen on the bar's slider, which is the head Topo wears between the guest's turns
-    /// (during one, the model the guest reports).
-    @AppStorage(Harness.modelKey) private var modelSetting = ClaudeModel.default.rawValue
     @AppStorage(Compaction.key) private var compactAt = 0
     /// The person's next turn: what is written, whether the keyboard is asked for, and the turn
     /// those words are on their way under. It is a `NextTurn` rather than this screen's own
@@ -460,9 +457,10 @@ struct ChatView: View {
         .inSideStrip()
     }
 
-    /// The model the setting names, which is what the slider's knob is on and not what a debug
-    /// build's pin makes of it.
-    private var chosenModel: ClaudeModel { ClaudeModel(setting: modelSetting) ?? .default }
+    /// The conversation's model, chosen on the bar's slider or on another device: what the slider's
+    /// knob is on, not what a debug build's pin makes of it, and the head Topo wears between the
+    /// guest's turns (during one, the model the guest reports).
+    private var chosenModel: ClaudeModel { harness.model }
 
     /// The model chosen on the model slider while it is open, which is the head Topo wears under
     /// it in every build and through a turn (`Mascot.chosen`); nil while it is shut.
@@ -721,7 +719,7 @@ struct ChatView: View {
     /// What the chat's harness says of the model and the context, for Topo: the model the debug
     /// build's pin makes of the setting, since that is the model that answers.
     private var harnessFacts: HarnessFacts {
-        let setting = ClaudeModel(setting: modelSetting) ?? .default
+        let setting = chosenModel
         let limit = harness.window.map { Compaction.threshold(window: $0, setting: Compaction.Setting(kept: compactAt)) }
         return HarnessFacts(model: ClaudeModel.effective(setting).rawValue, context: harness.context, limit: limit)
     }

@@ -63,10 +63,17 @@ final class HubModel {
     private(set) var mindOn: Bool
     /// What the mind last said of itself; nil until it is made.
     private(set) var mind: HubMind.Snapshot?
-    /// The model the mind answers with: the phone's choices and default, kept on this Mac.
+    /// The conversation's model, one for every device (`SharedModel`), as the menu draws it: read
+    /// from the zone by the run loop, and set by the menu's picker, which says it to the others.
     var model: ClaudeModel {
-        didSet { UserDefaults.standard.set(model.rawValue, forKey: Self.modelKey) }
+        get { shared.model }
+        set {
+            shared.choose(newValue)
+            // Before this Mac knows its own id, the run loop's first round says it.
+            if !device.rawValue.isEmpty { Task { await shared.say(by: device) } }
+        }
     }
+    private let shared: SharedModel
     /// Whether a phone that nudges this Mac is sent its turn's reply as the mind writes it, over
     /// the nudge's channel (`ReplyFrame`, `NudgeKey`, `docs/hub.md`, *The reply as it is written*):
     /// on by default, kept in the hub's defaults under `streamKey`.
@@ -80,7 +87,7 @@ final class HubModel {
     /// Where the mind's home is.
     let mindRoot: URL
 
-    nonisolated static let modelKey = "model"
+    nonisolated static let modelKey = SharedModel.key
     /// Whether each reply is also sent to the person's devices as a notification; on unless set false.
     nonisolated static let replyPushKey = "reply.push"
     nonisolated static let streamKey = "stream.replies"
@@ -139,7 +146,7 @@ final class HubModel {
         database = store == .cloudKit ? CloudKitRecordDatabase() : InMemoryRecordDatabase()
         // The first line the hub writes: which records it is about to touch.
         Self.log.notice("hub store \(self.store.rawValue, privacy: .public)")
-        model = UserDefaults.standard.string(forKey: Self.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default
+        shared = SharedModel(defaults: .standard, database: database.answering(within: LeaseTiming.standard.patience))
         streams = Self.streamsNow
         mindOn = MindSwitch.persisted(key: launch.switchKey)
         if store == .cloudKit {
@@ -398,6 +405,8 @@ final class HubModel {
             await saveNudgeKey()
             await followSwitch()
             await refreshLease()
+            // For the menu: the mind reads the record itself for each turn (`HubMind`).
+            await shared.follow(by: device)
             handshakesFailed = await server?.handshakesFailed ?? 0
             writeStatus()
             await refreshDevices()

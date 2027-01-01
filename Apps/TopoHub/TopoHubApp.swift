@@ -147,7 +147,7 @@ struct MindSection: View {
                     ForEach(ClaudeModel.allCases) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .help("The model where no device has said one. A turn from the phone is answered with the phone's choice.")
+                .help("The model that answers, on every device. Choosing here changes it on the phone too.")
                 Toggle("Stream replies to the phone", isOn: $hub.streams)
                     .help("A phone on this network sees and hears the reply as it is written, sealed on the network so only devices on this Apple ID can read it.")
                 if let pinned = ClaudeModel.pinned {
