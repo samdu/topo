@@ -621,17 +621,18 @@ final class Memory {
         guard await !work.isAtWork(on: slug) else { return "an agent is at work on it; stop that first, or wait until it is done" }
         let out = things.filter { $0.slug == slug }
         things.removeAll { $0.slug == slug }
-        // A page's saves go with it, and a later one finds no Thing.
-        for path in keeps.keys where path.components.dropLast() == ["\(Thing.folder)", slug] {
-            for answer in keeps.removeValue(forKey: path)?.answers ?? [] { answer(.gone) }
-        }
+        // A read that is out has it still, and so has one that began while it went.
+        landed += 1
         let at = now()
         guard await writing({ try await $0.deleteThing(slug, at: at) }) == true else {
             if isSignedIn(), !things.contains(where: { $0.slug == slug }) { things = (things + out).sorted(by: Thing.isBefore) }
             return "the memory's folder cannot be written to now"
         }
-        // A read that was out has it still.
         landed += 1
+        // A page's saves go with it: one made since finds no Thing.
+        for path in keeps.keys where path.components.dropLast() == ["\(Thing.folder)", slug] {
+            for answer in keeps.removeValue(forKey: path)?.answers ?? [] { answer(.gone) }
+        }
         deletions[slug] = at
         await tidyDeletions()
         carryKeeps()
@@ -644,11 +645,18 @@ final class Memory {
         var tidied = (defaults.dictionary(forKey: Self.tidiedKey) as? [String: Date] ?? [:]).filter { deletions[$0.key] != nil }
         for (slug, at) in deletions where tidied[slug].map({ $0 < at }) ?? true {
             work.forget(slug)
-            do {
-                try keys?.take(of: slug, upTo: at)
-                if let agents { try await Task.detached { try agents.forget(slug, upTo: at) }.value }
-                tidied[slug] = at
-            } catch { TopoLog(.tools).notice("what a deleted Thing left was not all taken: \(error)") }
+            // No later than now, or one dated ahead would take what the next Thing of the name is given.
+            let last = min(at, now())
+            var isLeft = false
+            do { try keys?.take(of: slug, upTo: last) } catch {
+                isLeft = true
+                TopoLog(.tools).notice("a deleted Thing's keys were not all taken: \(error)")
+            }
+            do { if let agents { try await Task.detached { try agents.forget(slug, upTo: last) }.value } } catch {
+                isLeft = true
+                TopoLog(.tools).notice("a deleted Thing's transcripts were not all taken: \(error)")
+            }
+            if !isLeft { tidied[slug] = at }
         }
         if tidied != defaults.dictionary(forKey: Self.tidiedKey) as? [String: Date] { defaults.set(tidied, forKey: Self.tidiedKey) }
     }
