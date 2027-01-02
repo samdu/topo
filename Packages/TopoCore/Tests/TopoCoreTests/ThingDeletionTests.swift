@@ -226,19 +226,58 @@ import TopoCoreTesting
         #expect(try await phone.things() == [])
     }
 
-    /// The person takes the word away, in Files: the name is free again.
-    @Test func theNameIsFreeOnceTheWordIsTakenAway() async throws {
+    /// Taken away in Files, or written over, on a device that has synced it: it is put back, and nothing of
+    /// the new one is lost.
+    @Test(arguments: [nil, "", "words"]) func theWordIsPutBack(instead: String?) async throws {
         let phone = try Device(phone, store), pad = try Device(pad, store)
         try make(on: phone)
         try await phone.mirror.sync()
+        try await pad.mirror.sync()
+        #expect(try await phone.mirror.deleteThing("packing"))
+        for _ in 0..<2 { try await phone.mirror.sync(); try await pad.mirror.sync() }
+        try FileManager.default.removeItem(at: phone.folder.appendingPathComponent(Self.said))
+        if let instead { try phone.write(instead, Self.said) }
+        try make("<p>new", on: phone)
+        for _ in 0..<2 { try await phone.mirror.sync(); try await pad.mirror.sync() }
+        #expect(phone.read(Self.said) == ThingDeletion.text && pad.read(Self.said) == ThingDeletion.text)
+        #expect(phone.read("things/packing/index.html") == "<p>new")
+        #expect(try await live() == [Self.said])
+    }
+
+    /// Another device's deletion hides the folder here for thirty days, in case it was somebody's own.
+    @Test func whatAnotherDevicesDeletionTakesIsKeptAWhile() async throws {
+        let phone = try Device(phone, store), pad = try Device(pad, store)
+        try make(on: phone)
+        try await phone.mirror.sync()
+        try await pad.mirror.sync()
+        try pad.write(Self.picture, "things/packing/one.jpg")
         #expect(try await phone.mirror.deleteThing("packing"))
         try await phone.mirror.sync()
         try await pad.mirror.sync()
-        try FileManager.default.removeItem(at: phone.folder.appendingPathComponent(Self.said))
-        try make("<p>new", on: phone)
-        for _ in 0..<2 { try await phone.mirror.sync(); try await pad.mirror.sync() }
-        #expect(pad.read("things/packing/index.html") == "<p>new")
-        #expect(phone.read("things/packing/index.html") == "<p>new")
+        func kept() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: pad.folder.appendingPathComponent("things").path).filter { $0.hasPrefix(".topo-kept-packing-") } }
+        let name = try #require(try kept().first)
+        #expect(pad.has("things/\(name)/one.jpg"))
+        try await pad.mirror.sync(at: .now + VaultMirror.keptFor - 60)
+        #expect(try kept() == [name])
+        try await pad.mirror.sync(at: .now + VaultMirror.keptFor + 60)
+        #expect(try kept().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: phone.folder.appendingPathComponent("things").path) == ["packing.deleted.json"])
+    }
+
+    /// As a device that had not read of the deletion when it wrote, or one on an older build, sends it.
+    @Test func anEditSentAfterTheDeletionIsEndedAndNeverPutHere() async throws {
+        let phone = try Device(phone, store), page = VaultPath("things/packing/index.html")!
+        try make(on: phone)
+        try await phone.mirror.sync()
+        let before = try await store.read(), late = try await store.writer(for: pad)
+        #expect(try await phone.mirror.deleteThing("packing"))
+        try await phone.mirror.sync()
+        try await late.write("<p>late", to: page, after: before.heads(of: page), continuing: try await store.read())
+        for _ in 0..<2 {
+            try await phone.mirror.sync()
+            #expect(!phone.has("things/packing"))
+        }
+        #expect(try await live() == [Self.said])
     }
 
     /// What an agent that was still at work writes is no Thing, and goes nowhere.
