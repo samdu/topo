@@ -186,20 +186,21 @@ final class TopoPlacementTests: XCTestCase {
         app.terminate()
     }
 
-    /// With the keyboard up the way back stands over the pane there too, and is pressed there.
+    /// With the keyboard up the way back stands over the pane there too, and a press there takes the
+    /// transcript to its end.
     func testTheWayBackIsOverThePaneWithTheKeyboardUp() throws {
         let app = ChatReading.launch(transcript: "full", tuning: "", look: #"{"composer": {"jumpScreens": 0.25}}"#)
         let microphone = ChatReading.microphone(app), jump = app.buttons["chat-jump"], transcript = app.scrollViews.firstMatch
         XCTAssertTrue(microphone.waitForExistence(timeout: 60))
         app.buttons["Type instead"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard")
-        // The keyboard's coming can take the transcript to its end. Up from there, by a finger that
+        // The chat opens at its end and the keyboard keeps it there. Up from there, by a finger that
         // stays clear of the keyboard, which it would take down with it.
-        _ = try settled(app)
+        let end = try settled(app)
         let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.16))
         for _ in 0..<2 { from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 200))) }
         XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered with the keyboard up")
-        _ = try settled(app)
+        XCTAssertGreaterThan(try settled(app), end + 100, "the transcript did not go up")
         XCTAssertEqual(jump.frame.midX, transcript.frame.midX, accuracy: 1, "not in the middle of the transcript")
         XCTAssertLessThan(jump.frame.maxY, microphone.frame.minY, "not above the pane")
         ChatReading.attach(app, "the way back over the keyboard", to: self)
@@ -207,6 +208,7 @@ final class TopoPlacementTests: XCTestCase {
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: jump)
         XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "still offered after the press")
         XCTAssertTrue(app.keyboards.firstMatch.exists, "the press put the keyboard away")
+        XCTAssertEqual(try settled(app), end, accuracy: 16, "the press did not take the transcript to its end")
         app.terminate()
     }
 
