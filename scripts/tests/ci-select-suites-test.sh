@@ -4,7 +4,7 @@
 # this test writes out for itself: the two lists are equal line for line and in order, since the
 # first match wins, so a rule deleted, added or moved in the workflow fails here rather than
 # silently changing what runs. Then each rule is exercised with a path under it, and the cases
-# that matter by name — a documentation change runs nothing, a hub, watch, TV, Womble, TopoMind
+# that matter by name — a documentation change runs nothing, a hub, watch, Womble, TopoMind
 # change, the generated project or a product check runs `others` alone, a change to the harness alone (the janitor, the
 # push script, the host switch, the selectors, the reviewer's scripts, a script no product suite
 # runs, and their tests) runs `scripts` alone, a change to the app, a package the app links, the
@@ -46,7 +46,7 @@ expected=(
   '.github/* none'
   'Apps/TopoHub/* others'
   'Apps/TopoHubAgent/* others'
-  'Apps/TopoTV/* others'
+  'Apps/TopoTV/* none'
   'Apps/TopoWatch/* others'
   'Apps/TopoWatchWidgets/* others'
   'Apps/* all'
@@ -207,11 +207,12 @@ done
 # Nothing: documentation, the other workflows, tooling no suite covers.
 selects false false false "documentation and root markdown" $'docs/design.md\nREADME.md\nCLAUDE.md\nDesign/README.md\n'
 selects false false false "the automerge workflow" $'.github/workflows/automerge.yaml\n'
+selects false false false "the TV's own folder, which no suite builds" $'Apps/TopoTV/TVRootView.swift\nApps/TopoTV/TopoTVApp.swift\n'
 # Its script runs in review-prompt-test.sh, which `scripts` runs.
 selects false false false "the redraft workflow" $'.github/workflows/redraft.yaml\n' true
 selects false false false "agent hooks and the plan review and TestFlight configuration" $'.claude/settings.json\nscripts/plan-review.sh\nDistribution/ExportOptions.plist\n'
 
-# `others` alone: what only the hub, watch, TV, Womble and TopoMind compile.
+# `others` alone: what only the hub, watch, Womble and TopoMind compile.
 selects false false true "TopoMind, which only the hub links" $'Packages/TopoMind/Sources/TopoMind/HubMind.swift\ndocs/hub.md\n'
 selects false false true "TopoMind's tests" $'Packages/TopoMind/Tests/TopoMindTests/HubStreamTests.swift\n'
 selects false false true "the hub's launch agent" $'Apps/TopoHubAgent/zone.hexagon.topo.hub.agent.plist\n'
@@ -219,7 +220,7 @@ selects false false true "the hub's entitlements and Info.plist" $'Apps/TopoHub/
 selects false false true "the simulator's sign-in, which others compiles" $'Tests/SimulatorSignIn/SignInTests.swift\n'
 selects false false true "the generated project, which the drift gate holds to project.yml" $'Topo.xcodeproj/project.pbxproj\n'
 selects false false true "a generated scheme" $'Topo.xcodeproj/xcshareddata/xcschemes/Topo.xcscheme\n'
-selects false false true "the hub, the watch and the TV" $'Apps/TopoHub/HubApp.swift\nApps/TopoWatch/WatchApp.swift\nApps/TopoTV/TVApp.swift\n'
+selects false false true "the hub and the watch" $'Apps/TopoHub/HubApp.swift\nApps/TopoWatch/WatchApp.swift\n'
 selects false false true "the watch's widgets and its suite" $'Apps/TopoWatchWidgets/Info.plist\nApps/TopoWatch/WatchSurfaces.swift\nTests/Watch/WatchCueTests.swift\n'
 selects false false true "Womble, its README and its web page included" $'Womble/Sources/App/AppDelegate.swift\nWomble/README.md\nWomble/Web/index.html\n'
 

@@ -184,7 +184,7 @@ jobs:
   # The suites are the ones the changed paths need
   # (scripts/ci-select-suites.sh against SUITE_RULES below, whose test reads
   # the rules and runs that step): documentation and tooling no suite covers
-  # need none, a change only the hub, watch, TV, Womble, TopoMind or the
+  # need none, a change only the hub, watch, Womble, TopoMind or the
   # simulator's sign-in compile, or to a check only `others` runs, needs
   # `others` alone, a change to the
   # harness alone — a script no product suite runs, named below one by one
@@ -317,10 +317,11 @@ jobs:
           # scripts/ci-select-suites.sh says how), with the yq the step
           # fetches. The app target compiles Apps/Client, Apps/Shared,
           # Apps/Topo and every package but TopoMind (project.yml), so those
-          # stay `all`; the hub (its launch agent included), watch and TV targets (the watch's widgets and
+          # stay `all`; the hub (its launch agent included) and watch targets (the watch's widgets and
           # suite included), Womble, TopoMind and the simulator's sign-in are built and tested only in
           # `others`, as is the committed project's pbxproj and schemes, which
-          # the suites' preparation holds to project.yml, as are the janitor and validate-and-push.sh, whose tests
+          # the suites' preparation holds to project.yml (no suite builds the TV's
+          # target, so its own folder needs none), as are the janitor and validate-and-push.sh, whose tests
           # run there, and the two product checks and the manifest's script,
           # which `others` alone runs (on its builds, and as `--check`). A
           # script no build and no product suite runs (the simulator run and
@@ -354,7 +355,7 @@ jobs:
             .github/* none
             Apps/TopoHub/* others
             Apps/TopoHubAgent/* others
-            Apps/TopoTV/* others
+            Apps/TopoTV/* none
             Apps/TopoWatch/* others
             Apps/TopoWatchWidgets/* others
             Apps/* all
