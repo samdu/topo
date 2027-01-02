@@ -258,7 +258,7 @@ final class ReaderPlaceTests: XCTestCase {
             window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: PreviewTurns.links))
             window.isHidden = false
             defer { window.isHidden = true }
-            func isInPlace(_ step: String) throws {
+            @MainActor func isInPlace(_ step: String) throws {
                 let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
                 let top = scroll.contentOffset.y + inset.top
                 let room = scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height
