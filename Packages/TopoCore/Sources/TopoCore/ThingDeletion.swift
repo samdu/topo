@@ -1,12 +1,12 @@
 import Foundation
 
 /// That a Thing was deleted: a small file beside its folder, `things/<slug>.deleted.json`, always the
-/// same words, so that two devices that delete one write one file. It goes wherever the memory syncs and
-/// stays, so a device away for months still takes its own copy off the shelf. The name is not used again, which
-/// is what lets every device know, with no clock, that what it has under it is the deleted one's
-/// (`VaultMirror.settleDeletions`).
+/// same words, so that two devices that delete one write one file. It goes wherever the memory does and
+/// stays, so a device away for months still learns of it. The name is not used again: what a device that
+/// syncs has under it is the deleted one's, with no clock (`VaultMirror.settleDeletions`), and in a folder
+/// iCloud Drive carries what is still there is said to be that or a new one.
 public enum ThingDeletion {
-    static let text = "{\"deleted\":true}\n"
+    public static let text = "{\"deleted\":true}\n"
     private static let suffix = ".deleted.json"
 
     public static func path(of slug: String) -> VaultPath? {
@@ -17,10 +17,15 @@ public enum ThingDeletion {
     /// such a name, deletes nothing.
     public static func read(_ texts: [VaultPath: String]) -> Set<String> {
         Set(texts.compactMap { path, said in
-            guard path.components.count == 2, path.components[0] == Thing.folder, path.components[1].hasSuffix(suffix), said == text else { return nil }
-            let slug = String(path.components[1].dropLast(suffix.count))
-            return Thing.isSlug(slug) ? slug : nil
+            said == text ? slug(saidBy: path) : nil
         })
+    }
+
+    /// The name a file by this path would say is deleted, whatever is in it.
+    static func slug(saidBy path: VaultPath) -> String? {
+        guard path.components.count == 2, path.components[0] == Thing.folder, path.components[1].hasSuffix(suffix) else { return nil }
+        let slug = String(path.components[1].dropLast(suffix.count))
+        return Thing.isSlug(slug) ? slug : nil
     }
 
     /// Whether a file is in the folder of that name.

@@ -820,8 +820,9 @@ public actor VaultMirror {
     private static let keptPrefix = ".topo-kept-"
 
     /// Deletes a Thing: says so beside its folder and renames the folder out of the way. False when it
-    /// could not be, and then it is as it was. Cut off between the two, it is deleted everywhere else,
-    /// and here it stands on the shelf as one that cannot be shown until it is deleted again.
+    /// could not be, and then it is as it was. Cut off between the two, it stands on the shelf of every device
+    /// with this folder as one that cannot be shown, until it is deleted again. One deleted already is
+    /// too, with whatever has come back under its name.
     public func deleteThing(_ slug: String) async throws -> Bool {
         guard let path = ThingDeletion.path(of: slug) else { return false }
         return try await inThings { things, cancellation in

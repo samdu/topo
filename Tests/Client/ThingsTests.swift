@@ -282,12 +282,22 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(held, ["b https://one.example"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appending(path: "things/.topo-gone-1").path))
 
-        let why = await memory.deleteThing("a")
-        XCTAssertNil(why)
+        // The word of it gone from this device again is still the last it said.
+        let word = shared.appending(path: "things/a.deleted.json").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: word)
+        await memory.sync()
+        XCTAssertEqual(memory.things.first { $0.slug == "a" }?.trouble?.contains("delete it again"), true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: word)
+
+        // What is not shown goes too.
+        for slug in ["a", "c"] {
+            let why = await memory.deleteThing(slug)
+            XCTAssertNil(why)
+        }
         await memory.sync()
         XCTAssertEqual(memory.things.map(\.slug), ["b"])
         let left = try FileManager.default.contentsOfDirectory(atPath: shared.appending(path: "things").path)
-        XCTAssertEqual(left.sorted(), ["a.deleted.json", "b", "c", "c.deleted.json"])
+        XCTAssertEqual(left.sorted(), ["a.deleted.json", "b", "c.deleted.json"])
         let sent = try await MemoryStore(database: database).read()
         XCTAssertTrue(sent.files.isEmpty)
     }

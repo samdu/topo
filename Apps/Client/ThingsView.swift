@@ -76,8 +76,8 @@ struct ThingsView: View {
                 if !thing.archived { Button("Archive instead") { change { await records.place(thing.slug, nil, true) } } }
             } message: { _ in
                 Text(records.hidesElsewhere
-                     ? "This takes it and its keys off all your devices, and it can't be undone. Its page, its pictures and the record of the work on it are erased here. Your other devices keep a hidden copy of them."
-                     : "This erases it from all your devices: its page, its pictures, its keys and the record of the work on it. It can't be undone.")
+                     ? "This takes it and its keys off all your devices, and Topo can't bring it back. Its page, its pictures and the record of the work on it are erased here. Your other devices keep a hidden copy of them."
+                     : "This erases it from all your devices: its page, its pictures, its keys and the record of the work on it. Topo can't bring it back.")
             }
             .alert("It wasn't deleted", isPresented: Binding { undeleted != nil } set: { if !$0 { undeleted = nil } }, presenting: undeleted) { _ in } message: { why in
                 Text(why.prefix(1).uppercased() + why.dropFirst() + ".")

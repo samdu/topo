@@ -65,6 +65,28 @@ final class VaultTransferTests: XCTestCase {
         return String(decoding: json, as: UTF8.self)
     }
 
+    /// What a joining device has of a Thing the folder has deleted stays behind, its picture, transcript
+    /// and save too, which would be there with no Thing to show them. One with a page the folder never
+    /// had comes whole. Mutant: no look at what the folder has deleted.
+    func testAThingTheFolderDeletedIsNotBroughtBackInPieces() throws {
+        let source = makeFolder("source"), destination = makeFolder("destination")
+        for slug in ["packing", "tides"] {
+            write("<p>\(slug)", to: "things/\(slug)/index.html", in: source)
+            write("[1]", to: "things/\(slug)/data.json", in: source)
+            write("png", to: "things/\(slug)/photo.png", in: source)
+            write("{}", to: "things/\(slug)/.agents/agent-a1.jsonl", in: source)
+            write(ThingDeletion.text, to: "things/\(slug).deleted.json", in: destination)
+        }
+        write(try baseline(["things/packing/index.html": "<p>packing", "things/tides/index.html": "<p>older"]), to: ".topo/mirror.json", in: destination)
+
+        let outcome = try VaultTransfer.copy(from: source, to: destination, device: device, at: now)
+
+        let its = ["data.json", "index.html", "photo.png"]
+        XCTAssertEqual(names(in: destination).filter { $0.hasPrefix("things/") }.sorted(),
+                       (["things/packing.deleted.json", "things/tides.deleted.json", "things/tides/.agents/agent-a1.jsonl"] + its.map { "things/tides/\($0)" }).sorted())
+        XCTAssertEqual(outcome.known.filter { $0.hasPrefix("things/") }, (["things/packing/.agents/agent-a1.jsonl"] + its.map { "things/packing/\($0)" }).sorted())
+    }
+
     /// A second device's copy joins the folder the first has worked in since: what the folder had
     /// and has changed or deleted is left behind, and what it never had arrives.
     func testAMemoryJoiningAnotherBringsOnlyWhatThatOneNeverHad() throws {

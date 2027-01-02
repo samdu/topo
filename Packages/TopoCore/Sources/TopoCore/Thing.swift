@@ -111,6 +111,8 @@ public struct Thing: Identifiable, Equatable, Sendable {
             folders[path.components[1], default: [:]][path.components[2]] = nil
             away.insert(path.components[1])
         }
+        // One said to be deleted by a file that has not arrived may be.
+        for path in unreadable where texts[path] == nil { if let slug = ThingDeletion.slug(saidBy: path) { away.insert(slug) } }
         // What an agent still at work left where one was deleted is no Thing.
         for slug in deleted where !away.contains(slug) && [page, about].allSatisfy({ folders[slug]?[$0] == nil && rest[slug]?[$0] == nil }) { folders[slug] = nil }
         return folders.map { slug, files in

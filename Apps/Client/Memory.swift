@@ -432,7 +432,7 @@ final class Memory {
             await readThings(from: mirror, generation: mine)
             if let agents, mine == generation, now().timeIntervalSince(agentsKept) >= ThingAgents.quiet {
                 agentsKept = now()
-                let refused = await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
+                let refused = await agents.keep(for: Set(things.map(\.slug)).subtracting(deletions), in: mirror, now: now())
                 if !refused.isEmpty { TopoLog(.cloud).notice("agents not kept: \(refused.joined(separator: "; "))") }
                 var kept: [String: ThingAgent] = [:]
                 for thing in things { kept[thing.slug] = try? await mirror.agents(of: thing.slug).first }
@@ -692,6 +692,10 @@ final class Memory {
                 others[path] = stamp
             }
         }
+        for slug in deletions {
+            guard let path = ThingDeletion.path(of: slug), unreadable.contains(path), others[path] == nil else { continue }
+            texts[path] = ThingDeletion.text
+        }
         // And one still on its way is newer than both.
         for (path, keep) in keeps where texts.keys.contains(where: { $0.components.starts(with: path.components.dropLast()) }) {
             texts[path] = keep.text
@@ -704,10 +708,11 @@ final class Memory {
         await tidyDeletions()
     }
 
-    /// Deletes a Thing for good, and says why it was not; nil is done, which one deleted already is. It
-    /// is off the shelf at once, with no network too, and every other device hides its own copy as it syncs.
+    /// Deletes a Thing for good, and says why it was not; nil is done. It is off the shelf at once, with no
+    /// network too. One deleted already is deleted again, with what has come back under its name unseen.
     func deleteThing(_ slug: String) async -> String? {
-        guard things.contains(where: { $0.slug == slug }) else { return deletions.contains(slug) ? nil : "there is no Thing named \(slug)" }
+        guard things.contains(where: { $0.slug == slug }) || deletions.contains(slug) else { return "there is no Thing named \(slug)" }
+        guard Thing.isSlug(slug) else { return "its folder's name is no Thing's, so it can only be deleted in Files" }
         // Its next write would be the start of another Thing.
         guard await !work.isAtWork(on: slug) else { return "an agent is at work on it; stop that first, or wait until it is done" }
         let out = things.filter { $0.slug == slug }
@@ -719,6 +724,8 @@ final class Memory {
             return "the memory's folder cannot be written to now"
         }
         landed += 1
+        // A read that ended while it went put it back.
+        things.removeAll { $0.slug == slug }
         // A page's saves go with it: one made since finds no Thing.
         for path in keeps.keys where path.components.dropLast() == ["\(Thing.folder)", slug] {
             for answer in keeps.removeValue(forKey: path)?.answers ?? [] { answer(.gone) }

@@ -249,13 +249,13 @@ public actor HubMemory {
     }
 
     /// Deletes a Thing for good: says so beside its folder and takes the folder away, which iCloud Drive
-    /// takes from the other devices. Each of those takes its keys. One deleted already is done.
+    /// takes from the other devices. Each of those takes its keys. One
+    /// deleted already is deleted again, with what has come back under its name.
     public func delete(_ slug: String) async throws {
         let vault = try await vault()
         if try await !things(in: vault).contains(where: { $0.slug == slug }) {
             guard let path = ThingDeletion.path(of: slug), case .text(let said) = try await mirror(vault).contents(at: path),
                   ThingDeletion.read([path: said]).contains(slug) else { throw Missing.noThing(slug) }
-            return
         }
         guard try await mirror(vault).deleteThing(slug) else { throw Missing.unwritten(slug, why: "its folder's name is no Thing's, or the memory cannot be written to now") }
     }

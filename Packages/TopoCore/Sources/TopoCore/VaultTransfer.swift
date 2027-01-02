@@ -197,7 +197,25 @@ public enum VaultTransfer {
 
         let found = entries(in: source)
         outcome.skipped = found.skipped
+        // A Thing the destination has deleted, and whose page is the one it deleted, brings nothing: its
+        // pictures, transcripts and saves would be there with no Thing to show them.
+        var said: [VaultPath: String] = [:]
+        for path in taken where ThingDeletion.slug(saidBy: path) != nil {
+            said[path] = try standing(path.string, under: destination).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        let gone = try ThingDeletion.read(said).filter { slug in
+            try ![Thing.page, Thing.about].contains { name in
+                let relative = "\(Thing.folder)/\(slug)/\(name)"
+                guard found.files.contains(relative), let data = disk.contents(atPath: url(of: relative, under: source).path(percentEncoded: false)) else { return false }
+                let own = digest(data)
+                return try standing(relative, under: destination) == data || (joined?[relative] != own && carried?[relative] != own)
+            }
+        }
         for relative in found.files {
+            if gone.contains(where: { relative.hasPrefix("\(Thing.folder)/\($0)/") }) {
+                outcome.known.append(relative)
+                continue
+            }
             let from = url(of: relative, under: source)
             guard let data = disk.contents(atPath: from.path(percentEncoded: false)) else {
                 // A transcript iCloud Drive has not brought here is not worth the move, and the

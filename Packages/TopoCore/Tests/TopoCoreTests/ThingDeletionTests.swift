@@ -186,6 +186,14 @@ import TopoCoreTesting
         #expect(pad.read("things/packing-2/index.html") == "<p>old")
     }
 
+    /// The word of it is here and has not arrived: the Thing is not shown as if nothing were said.
+    @Test func wordThatHasNotArrivedIsNotPassedOver() throws {
+        let page = VaultPath("things/packing/index.html")!, other = VaultPath("things/tides/index.html")!
+        let read = Thing.read([page: "<p>", other: "<p>"], unreadable: [ThingDeletion.path(of: "packing")!])
+        #expect(read.first { $0.slug == "packing" }?.trouble?.contains("not on this device yet") == true)
+        #expect(read.first { $0.slug == "tides" }?.trouble == nil)
+    }
+
     /// The pad's own by that name, never synced, leaves the shelf and is never taken away.
     @Test func oneNeverSyncedIsKeptForGood() async throws {
         let phone = try Device(phone, store), pad = try Device(pad, store)

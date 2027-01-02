@@ -137,8 +137,10 @@ final class HubMemoryTests: XCTestCase {
         let vault = vault(in: drive)
         for name in ["things/a/index.html", "things/a/.agents/one.jsonl", "things/b/index.html"] { try write("<p>", name, in: vault) }
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)), by: DeviceID("phone"), chosen: true)
-        // The second finds it done.
-        for _ in 0..<2 { try await hub.delete("a") }
+        try await hub.delete("a")
+        // Brought back with no page, it is not shown, and the second takes it.
+        try write("[1]", "things/a/data.json", in: vault)
+        try await hub.delete("a")
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
         let said = try text("things/a.deleted.json", in: vault)
         XCTAssertEqual(ThingDeletion.read([try XCTUnwrap(ThingDeletion.path(of: "a")): said]), ["a"])
