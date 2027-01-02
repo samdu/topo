@@ -65,6 +65,10 @@ actor SequenceAppender {
     private let database: any RecordDatabase
     private let naming: RecordNaming
     let device: DeviceID
+    /// Only ever moved forward to just past a record the store holds, and never counted on from
+    /// where it stood: `syncWithStore` runs beside an append, and can find the append's own record
+    /// while its save is out. A number stepped over is one no record ever has, and a log with a
+    /// hole in a device's run is one no device continues.
     private var next: Int64
     private var queue: Task<Record, any Error>?
 
@@ -116,8 +120,11 @@ actor SequenceAppender {
     /// Moves past any record of this device the store already holds at or
     /// after the next sequence number, found by ID rather than by query.
     func syncWithStore() async throws {
-        if try await database.fetch(naming.recordID(device, next)) != nil {
-            next = try await firstFreeSequence(from: next + 1)
+        let asked = next
+        if try await database.fetch(naming.recordID(device, asked)) != nil {
+            // Read after the await: an append can have moved it meanwhile.
+            let free = try await firstFreeSequence(from: asked + 1)
+            next = max(next, free)
         }
     }
 
@@ -131,11 +138,12 @@ actor SequenceAppender {
             throw SequenceError.taken(exact)
         }
         for _ in 0..<32 {
-            let record = make(next, nonce)
-            let marker = naming.marker(nonce: nonce, device: device, sequence: next)
+            let sequence = next
+            let record = make(sequence, nonce)
+            let marker = naming.marker(nonce: nonce, device: device, sequence: sequence)
             do {
                 _ = try await save([marker, record])
-                next += 1
+                next = max(next, sequence + 1)
                 return record
             } catch RecordDatabaseError.serverRecordChanged(let id, let server) {
                 if id == naming.markerID(nonce: nonce) {
@@ -144,12 +152,12 @@ actor SequenceAppender {
                 }
                 if server.string("nonce") == nonce {
                     // Another writer for this device wrote this very append.
-                    next += 1
+                    next = max(next, sequence + 1)
                     return server
                 }
-                let taken = next
-                next = try await firstFreeSequence(from: next + 1)
-                if exact != nil { throw SequenceError.taken(taken) }
+                let free = try await firstFreeSequence(from: sequence + 1)
+                next = max(next, free)
+                if exact != nil { throw SequenceError.taken(sequence) }
             }
         }
         throw SequenceError.contended(device)

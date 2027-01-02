@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import TopoCore
 import TopoCoreTesting
+import os
 
 @Suite struct TurnLogTests {
     let db = InMemoryRecordDatabase()
@@ -417,6 +418,123 @@ import TopoCoreTesting
         #expect(again.parents == [.ref("phone", 2)])
     }
 
+    /// A check of the log beside a save that has landed and not been answered finds the save's own
+    /// record. Mutant: the append then counts one on from where the check left the number.
+    @Test func aCheckBesideASaveThatLandedStepsOverNoNumber() async throws {
+        let inner = InMemoryRecordDatabase()
+        let gate = HoldingDatabase(inner)
+        let log = TurnLog(database: gate)
+        let w = try await log.writer(for: hub)
+        let one = try await w.append(.person, "one", parents: [], at: tA)
+        let read = try await log.read()
+
+        gate.holdNextSave(landing: true)
+        let saving = Task { try await w.append(.assistant, "two", continuing: read, at: tA + 1, justRead: true) }
+        #expect(await eventually { gate.holding })
+        // The inbox's append, over a read from before the save: its check finds turn 2 there.
+        await #expect(throws: TurnLogError.self) {
+            _ = try await w.append(.person, "inbox", continuing: read, at: tA + 2)
+        }
+        gate.release()
+        #expect(try await saving.value.ref == .ref("hub", 2))
+        #expect(await w.nextRef == .ref("hub", 3))
+
+        let three = try await w.append(.person, "inbox", continuing: try await log.read(), at: tA + 2)
+        #expect(three.ref == .ref("hub", 3))
+        let whole = try await log.read()
+        #expect(whole.isComplete)
+        #expect(whole.ordered.map(\.ref) == [one.ref, .ref("hub", 2), .ref("hub", 3)])
+    }
+
+    /// The log a skipped number left, as the phone meets it: refused until the device that skipped
+    /// it starts a writer again, and then whole for everyone. Mutant: the hole not filled.
+    @Test func aSkippedNumberIsFilledByItsOwnDevicesNextWriterAndTheLogGoesOn() async throws {
+        let db = InMemoryRecordDatabase()
+        let log = TurnLog(database: db)
+        for (seq, parents) in [(Int64(1), []), (2, ["hub/1"]), (4, ["hub/2"])] {
+            var record = turnRecord(device: "hub", seq: seq, parents: parents)
+            record["role"] = .string("assistant")
+            _ = try await db.save(record)
+        }
+        let p = try await log.writer(for: phone)
+        do {
+            _ = try await p.append(.person, "stuck", continuing: try await log.read(), at: tA + 9, nonce: "n", justRead: true)
+            Issue.record("expected the log with a hole to be refused")
+        } catch TurnLogError.incompleteTranscript(let missing, _) {
+            #expect(missing == [.ref("hub", 3)])
+        }
+
+        let h = try await log.writer(for: hub)
+        #expect(await h.nextRef == .ref("hub", 5))
+        let healed = try await log.read()
+        #expect(healed.isComplete)
+        #expect(healed[.ref("hub", 3)]?.text == TurnLog.holeText)
+        #expect(healed[.ref("hub", 3)]?.parents == [.ref("hub", 2)])
+        // The phone's waiting words go under the nonce they had, and join the fill to the rest.
+        let said = try await p.append(.person, "stuck", continuing: healed, at: tA + 9, nonce: "n", justRead: true)
+        #expect(Set(said.parents) == [.ref("hub", 3), .ref("hub", 4)])
+        #expect(try await log.read().heads == [said.ref])
+
+        // A writer started again finds nothing to fill.
+        let before = await db.writes.count
+        _ = try await log.writer(for: hub)
+        #expect(await db.writes.count == before)
+    }
+
+    /// The hub's inbox speaks as the person: a fill after such a turn leaves it waiting for its
+    /// reply. Mutant: the fill continues whatever comes before it.
+    @Test func aFillAfterAPersonsTurnIsNotItsReply() async throws {
+        let db = InMemoryRecordDatabase()
+        let log = TurnLog(database: db)
+        for (seq, role) in [(Int64(1), "assistant"), (2, "person"), (5, "assistant")] {
+            var record = turnRecord(device: "hub", seq: seq, parents: seq == 1 ? [] : ["hub/1"])
+            record["role"] = .string(role)
+            _ = try await db.save(record)
+        }
+        _ = try await log.writer(for: hub)
+        let healed = try await log.read()
+        #expect(healed.isComplete)
+        #expect(healed[.ref("hub", 3)]?.parents == [])
+        #expect(healed[.ref("hub", 4)]?.parents == [.ref("hub", 3)])
+        #expect(healed.heads.contains(.ref("hub", 2)))
+    }
+
+    /// The turns past the hole can be the ones the query's index has not caught up with. Mutant:
+    /// only the number after the query's last asked for by ID, which the hole answers as free.
+    @Test func aHoleBeforeTurnsTheQueryLacksIsFilled() async throws {
+        let db = InMemoryRecordDatabase()
+        for (seq, parents) in [(Int64(1), []), (2, ["hub/1"]), (4, ["hub/2"]), (6, ["hub/4"])] {
+            var record = turnRecord(device: "hub", seq: seq, parents: parents)
+            record["role"] = .string("assistant")
+            _ = try await db.save(record)
+        }
+        let behind = TurnLog(database: Hiding(db, [.ref("hub", 4), .ref("hub", 6)]))
+        let h = try await behind.writer(for: hub)
+        #expect(await h.nextRef == .ref("hub", 7))
+        let healed = try await TurnLog(database: db).read()
+        #expect(healed.isComplete)
+        #expect(healed[.ref("hub", 3)]?.parents == [.ref("hub", 2)])
+        // The turn before this one is known by ID alone, and the fill continues it all the same.
+        #expect(healed[.ref("hub", 5)]?.parents == [.ref("hub", 4)])
+    }
+
+    /// A turn the query's index has not caught up with is there by ID, and one that does not parse
+    /// is somebody's: neither is a hole. Mutant: what the query lacks filled without asking by ID.
+    @Test func onlyANumberNoRecordHasIsFilled() async throws {
+        let db = InMemoryRecordDatabase()
+        _ = try await db.save(turnRecord(device: "hub", seq: 1, parents: []))
+        var bad = turnRecord(device: "hub", seq: 2, parents: ["hub/1"])
+        bad["role"] = .string("narrator")
+        _ = try await db.save(bad)
+        for seq in Int64(3)...5 { _ = try await db.save(turnRecord(device: "hub", seq: seq, parents: ["hub/\(seq - 1)"])) }
+        // A save over a record that is there is refused, and a refused save writes nothing either:
+        // what is counted is the saves asked for.
+        let asked = CountingSaves(Hiding(db, [.ref("hub", 4)]))
+        _ = try await TurnLog(database: asked).writer(for: hub)
+        #expect(asked.saves == 0)
+        #expect(try await TurnLog(database: db).read().missing == [.ref("hub", 2)])
+    }
+
     @Test func coldQueryIndexIsCorrectedByIDBeforeTheFirstAppend() async throws {
         let inner = InMemoryRecordDatabase()
         for i in Int64(1)...5 { _ = try await inner.save(turnRecord(device: "phone", seq: i, parents: [])) }
@@ -737,6 +855,18 @@ import TopoCoreTesting
 }
 
 /// A store whose feed and queries leave out the turns named, which a fetch by ID still finds.
+/// Counts the saves asked of the database under it, the refused ones too.
+private final class CountingSaves: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    init(_ base: any RecordDatabase) { self.base = base }
+    var saves: Int { count.withLock { $0 } }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        count.withLock { $0 += 1 }
+        return try await base.save(records)
+    }
+}
+
 private struct Hiding: ForwardingDatabase {
     let base: any RecordDatabase
     let hidden: Set<RecordID>

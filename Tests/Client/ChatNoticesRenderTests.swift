@@ -70,6 +70,8 @@ final class ChatNoticesRenderTests: XCTestCase {
             Harness.describe(RecordDatabaseError.rejected(underlying: CocoaError(.fileReadNoPermission))),
             Harness.describe(RecordDatabaseError.unavailable(underlying: CocoaError(.fileReadNoPermission))),
             Harness.describe(TurnLogError.sequenceContended(DeviceID("phone-1A2B3C4D"))),
+            Harness.behind(RecordDatabaseError.unavailable(underlying: CocoaError(.fileReadNoPermission))),
+            Harness.behind(TurnLogError.incompleteTranscript(missing: [], unreadable: [])),
             Harness.describe(TurnRunnerError.displaced),
             Harness.describe(GuestBridgeError.notReady("signed out")),
             Harness.describe(GuestBridgeError.unresolved),
@@ -79,6 +81,15 @@ final class ChatNoticesRenderTests: XCTestCase {
             XCTAssertLessThanOrEqual(Self.linesAtTheLeast(line, in: Self.room), CGFloat(ChatNotices.lines),
                                      "\"\(line)\" is more than two lines of the bar at its least size")
         }
+    }
+
+    /// A save the log itself refused is not blamed on iCloud, and one iCloud did not take is.
+    func testTheNoticeForAnUnsavedTurnNamesWhatRefusedIt() {
+        let log = Harness.behind(TurnLogError.incompleteTranscript(missing: [], unreadable: []))
+        XCTAssertFalse(log.contains("iCloud"), log)
+        XCTAssertTrue(log.contains("missing"), log)
+        let cloud = Harness.behind(RecordDatabaseError.unavailable(underlying: CocoaError(.fileReadNoPermission)))
+        XCTAssertTrue(cloud.contains("iCloud is behind"), cloud)
     }
 
     /// The busy notice is the spinner and one text, where the turn is and then the count behind
