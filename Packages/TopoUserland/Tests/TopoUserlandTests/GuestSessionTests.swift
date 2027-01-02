@@ -647,7 +647,8 @@ final class GuestSessionTests: XCTestCase {
         // An input never echoed: the other turn's result ends nothing, and the bound ends the turn.
         let (silent, silentDone) = collect(try await session.send("again", id: "input-2"))
         await eventually("written") { process.turns.count == 2 }
-        await eventually("the watchdog asleep") { await clock.pending == 1 }
+        // The wait for a report that may follow the other turn's can be a sleep beside it.
+        await eventually("the watchdog asleep") { await clock.asleep(for: bound) == 1 }
         process.emit(Lines.`init`("S1"))
         process.emit(Lines.result("not yours", session: "S1"))
         await eventually("the other turn's result read") { lines.all.filter { $0.hasPrefix(stray) }.count == 2 }

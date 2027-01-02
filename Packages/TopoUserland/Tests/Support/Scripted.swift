@@ -14,6 +14,9 @@ actor ManualClock {
     /// How many sleeps are waiting.
     var pending: Int { sleepers.count }
 
+    /// How many sleeps are waiting whose whole `length` is still to come.
+    func asleep(for length: Duration) -> Int { sleepers.values.count { $0.deadline == now + length } }
+
     func sleep(for duration: Duration) async throws {
         let id = UUID()
         let deadline = now + duration
