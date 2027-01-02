@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import TopoCore
 import TopoCoreTesting
+import os
 
 @Suite struct TurnLogTests {
     let db = InMemoryRecordDatabase()
@@ -421,20 +422,20 @@ import TopoCoreTesting
     /// record. Mutant: the append then counts one on from where the check left the number.
     @Test func aCheckBesideASaveThatLandedStepsOverNoNumber() async throws {
         let inner = InMemoryRecordDatabase()
-        let gate = AnswerGate(inner)
+        let gate = HoldingDatabase(inner)
         let log = TurnLog(database: gate)
         let w = try await log.writer(for: hub)
         let one = try await w.append(.person, "one", parents: [], at: tA)
         let read = try await log.read()
 
-        await gate.hold()
+        gate.holdNextSave(landing: true)
         let saving = Task { try await w.append(.assistant, "two", continuing: read, at: tA + 1, justRead: true) }
-        #expect(await eventually { await gate.waiting })
+        #expect(await eventually { gate.holding })
         // The inbox's append, over a read from before the save: its check finds turn 2 there.
         await #expect(throws: TurnLogError.self) {
             _ = try await w.append(.person, "inbox", continuing: read, at: tA + 2)
         }
-        await gate.release()
+        gate.release()
         #expect(try await saving.value.ref == .ref("hub", 2))
         #expect(await w.nextRef == .ref("hub", 3))
 
@@ -498,6 +499,25 @@ import TopoCoreTesting
         #expect(healed.heads.contains(.ref("hub", 2)))
     }
 
+    /// The turns past the hole can be the ones the query's index has not caught up with. Mutant:
+    /// only the number after the query's last asked for by ID, which the hole answers as free.
+    @Test func aHoleBeforeTurnsTheQueryLacksIsFilled() async throws {
+        let db = InMemoryRecordDatabase()
+        for (seq, parents) in [(Int64(1), []), (2, ["hub/1"]), (4, ["hub/2"]), (6, ["hub/4"])] {
+            var record = turnRecord(device: "hub", seq: seq, parents: parents)
+            record["role"] = .string("assistant")
+            _ = try await db.save(record)
+        }
+        let behind = TurnLog(database: Hiding(db, [.ref("hub", 4), .ref("hub", 6)]))
+        let h = try await behind.writer(for: hub)
+        #expect(await h.nextRef == .ref("hub", 7))
+        let healed = try await TurnLog(database: db).read()
+        #expect(healed.isComplete)
+        #expect(healed[.ref("hub", 3)]?.parents == [.ref("hub", 2)])
+        // The turn before this one is known by ID alone, and the fill continues it all the same.
+        #expect(healed[.ref("hub", 5)]?.parents == [.ref("hub", 4)])
+    }
+
     /// A turn the query's index has not caught up with is there by ID, and one that does not parse
     /// is somebody's: neither is a hole. Mutant: what the query lacks filled without asking by ID.
     @Test func onlyANumberNoRecordHasIsFilled() async throws {
@@ -506,10 +526,12 @@ import TopoCoreTesting
         var bad = turnRecord(device: "hub", seq: 2, parents: ["hub/1"])
         bad["role"] = .string("narrator")
         _ = try await db.save(bad)
-        _ = try await db.save(turnRecord(device: "hub", seq: 3, parents: ["hub/2"]))
-        let before = await db.writes.count
-        _ = try await TurnLog(database: db).writer(for: hub)
-        #expect(await db.writes.count == before)
+        for seq in Int64(3)...5 { _ = try await db.save(turnRecord(device: "hub", seq: seq, parents: ["hub/\(seq - 1)"])) }
+        // A save over a record that is there is refused, and a refused save writes nothing either:
+        // what is counted is the saves asked for.
+        let asked = CountingSaves(Hiding(db, [.ref("hub", 4)]))
+        _ = try await TurnLog(database: asked).writer(for: hub)
+        #expect(asked.saves == 0)
         #expect(try await TurnLog(database: db).read().missing == [.ref("hub", 2)])
     }
 
@@ -833,6 +855,18 @@ import TopoCoreTesting
 }
 
 /// A store whose feed and queries leave out the turns named, which a fetch by ID still finds.
+/// Counts the saves asked of the database under it, the refused ones too.
+private final class CountingSaves: ForwardingDatabase, @unchecked Sendable {
+    let base: any RecordDatabase
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    init(_ base: any RecordDatabase) { self.base = base }
+    var saves: Int { count.withLock { $0 } }
+    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+        count.withLock { $0 += 1 }
+        return try await base.save(records)
+    }
+}
+
 private struct Hiding: ForwardingDatabase {
     let base: any RecordDatabase
     let hidden: Set<RecordID>
