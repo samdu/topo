@@ -98,6 +98,8 @@ final class ThingWorkTests: XCTestCase {
         XCTAssertTrue(ThingWorkWords.line(.busy(since: now.addingTimeInterval(-250)), agent, now: now).contains("4"))
         XCTAssertEqual(ThingWorkWords.line(.finished(at: now.addingTimeInterval(-20)), agent, now: now), "Finished just now")
         XCTAssertTrue(ThingWorkWords.line(.finished(at: now.addingTimeInterval(-130)), agent, now: now).contains("2"))
+        XCTAssertNil(ThingWorkWords.took(from: now.addingTimeInterval(-20), to: now))
+        XCTAssertEqual(ThingWorkWords.took(from: now.addingTimeInterval(-250), to: now)?.contains("4"), true)
     }
 
     /// Every pixel of his picture at half the points, in the room he takes at rest, and each pose a

@@ -162,9 +162,12 @@ enum ThingWorkWords {
 
     static func doing(_ pose: MascotState.Activity) -> String { pose == .idle ? "Working" : pose.rawValue.capitalized }
 
-    static func length(from: Date, to: Date) -> String {
+    static func length(from: Date, to: Date) -> String { took(from: from, to: to) ?? "just started" }
+
+    /// Nil under a minute, which is not worth telling of work that is over.
+    static func took(from: Date, to: Date) -> String? {
         let seconds = to.timeIntervalSince(from)
-        guard seconds >= 60 else { return "just started" }
+        guard seconds >= 60 else { return nil }
         return Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 1))
     }
 

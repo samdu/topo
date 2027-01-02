@@ -41,7 +41,7 @@ struct ThingDetails: View {
                             let latest = work.latest[thing.slug], state = work.state(of: thing.slug, at: time.date)
                             ThingWorkCard(agent: agent, state: state, pose: work.pose(of: thing.slug), steps: latest?.steps ?? steps,
                                           ended: latest?.ended ?? agent.changed,
-                                          took: latest.flatMap { one in one.ended.map { ThingWorkWords.length(from: one.began, to: $0) } }, now: time.date)
+                                          took: latest.flatMap { one in one.ended.flatMap { ThingWorkWords.took(from: one.began, to: $0) } }, now: time.date)
                         }
                     }
                 }
