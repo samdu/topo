@@ -385,32 +385,47 @@ public struct TurnLog: Sendable {
         return records.compactMap(Turn.init(record:)).sorted { $0.ref.sequence < $1.ref.sequence }
     }
 
-    /// A writer for this device, starting after its last written turn. The
-    /// query gives the starting point and a fetch by ID past it corrects
-    /// for an index that has not caught up. A hole in the device's run is filled first
-    /// (`fillHoles`): only its own writer may, and until it has no device continues the log.
+    /// A writer for this device, starting after its last written turn. The query gives the turns to
+    /// start from, and its index can be behind, so the numbers past them are asked for by ID
+    /// (`stored`). A hole in the device's run is filled first (`fillHoles`): only its own writer
+    /// may, and until it has no device continues the log.
     public func writer(for device: DeviceID) async throws -> TurnWriter {
-        let written = try await read(device: device, after: 0)
-        let last = written.last?.ref.sequence ?? 0
-        try await fillHoles(in: written, of: device)
-        let writer = TurnWriter(database: database, device: device, next: last + 1)
-        try await writer.syncWithLog()
-        return writer
+        let (turns, last) = try await stored(by: device)
+        try await fillHoles(in: turns, through: last, of: device)
+        return TurnWriter(database: database, device: device, next: last + 1)
+    }
+
+    /// The turns of `device` the log holds, by sequence number, and the last number that has a
+    /// record: the query's, and from there every record found by ID, a window at a time, until a
+    /// window holds none. A window and not the next number alone, since the number after a turn can
+    /// be one that was stepped over, with the turns past it not in the query's index yet.
+    private func stored(by device: DeviceID) async throws -> (turns: [Int64: Turn], last: Int64) {
+        var turns = Dictionary(try await read(device: device, after: 0).map { ($0.ref.sequence, $0) }, uniquingKeysWith: { first, _ in first })
+        var last = turns.keys.max() ?? 0
+        while true {
+            let window = (last + 1)...(last + 16)
+            let there = try await database.fetch(window.map { Turn.recordID(for: TurnRef(device: device, sequence: $0)) })
+            guard let newest = window.last(where: { there[Turn.recordID(for: TurnRef(device: device, sequence: $0))] != nil }) else {
+                return (turns, last)
+            }
+            for turn in there.values.compactMap(Turn.init(record:)) { turns[turn.ref.sequence] = turn }
+            last = newest
+        }
     }
 
     /// What a turn that fills a hole says, to the person and the mind alike.
     public static let holeText = "(Topo skipped a place in the conversation here. Nothing that was said is missing.)"
 
-    /// Writes a turn at every sequence number `device` stepped over: one below its newest turn that
+    /// Writes a turn at every sequence number `device` stepped over: one below its `last` that
     /// no record has, asked by ID, since the query's index can be behind. A record there that does
     /// not parse is left alone. Each fill is create-only and continues the device's turn before it
     /// when that is the mind's; after a person's it continues nothing, or it would read as the
     /// reply they are owed. The next person's turn joins it to the rest as it joins any fork.
-    private func fillHoles(in written: [Turn], of device: DeviceID) async throws {
-        guard let last = written.last?.ref.sequence else { return }
-        var held = Dictionary(written.map { ($0.ref.sequence, $0) }, uniquingKeysWith: { first, _ in first })
+    private func fillHoles(in turns: [Int64: Turn], through last: Int64, of device: DeviceID) async throws {
+        guard last > 0 else { return }
+        var held = turns
         let unseen = (1...last).filter { held[$0] == nil }
-        var at = written[0].at
+        var at = turns.min { $0.key < $1.key }?.value.at ?? Date()
         for start in stride(from: 0, to: unseen.count, by: 200) {
             let some = unseen[start..<min(start + 200, unseen.count)]
             let there = try await database.fetch(some.map { Turn.recordID(for: TurnRef(device: device, sequence: $0)) })

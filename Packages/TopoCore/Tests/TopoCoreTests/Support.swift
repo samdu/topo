@@ -127,32 +127,6 @@ actor ReadGate: ForwardingDatabase {
     }
 }
 
-/// A database whose next save lands and is not answered until the test says: what a slow link
-/// does to a save, seen by whatever asks the store meanwhile.
-actor AnswerGate: ForwardingDatabase {
-    let base: any RecordDatabase
-    private var holding = false
-    private var held: CheckedContinuation<Void, Never>?
-
-    init(_ inner: any RecordDatabase) { base = inner }
-
-    func hold() { holding = true }
-    var waiting: Bool { held != nil }
-    func release() {
-        held?.resume()
-        held = nil
-    }
-
-    func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
-        let saved = try await base.save(records)
-        if holding {
-            holding = false
-            await withCheckedContinuation { held = $0 }
-        }
-        return saved
-    }
-}
-
 /// A probe the test answers: the asker waits until it does.
 actor HeldProbe: LeaseProbe {
     private var waiter: CheckedContinuation<Bool, Never>?

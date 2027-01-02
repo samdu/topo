@@ -83,6 +83,15 @@ final class ChatNoticesRenderTests: XCTestCase {
         }
     }
 
+    /// A save the log itself refused is not blamed on iCloud, and one iCloud did not take is.
+    func testTheNoticeForAnUnsavedTurnNamesWhatRefusedIt() {
+        let log = Harness.behind(TurnLogError.incompleteTranscript(missing: [], unreadable: []))
+        XCTAssertFalse(log.contains("iCloud"), log)
+        XCTAssertTrue(log.contains("missing"), log)
+        let cloud = Harness.behind(RecordDatabaseError.unavailable(underlying: CocoaError(.fileReadNoPermission)))
+        XCTAssertTrue(cloud.contains("iCloud is behind"), cloud)
+    }
+
     /// The busy notice is the spinner and one text, where the turn is and then the count behind
     /// it, so what has to fit is the status with its count in the room the spinner leaves: every
     /// status the harness sets, with each model's name, and nothing, one or many waiting.
