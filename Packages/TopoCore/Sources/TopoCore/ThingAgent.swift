@@ -226,6 +226,8 @@ public struct TranscriptCleaner {
     private var cleaning: ThingAgent.Cleaning
     private let base: (String) -> String
     private let learns: Bool
+    /// A path whose own folders are no value, whatever printed them.
+    private let sparing: String
     /// What the answers left out said, hidden wherever else it is (`learns`): a value answered before
     /// this device kept what it answers (`AnsweredSecrets`), or one it has let go since, is in no
     /// list of its secrets, and a later command may have it typed out.
@@ -233,8 +235,8 @@ public struct TranscriptCleaner {
     /// The lines of an answer up to which each is a value; of a longer one, those that look like a key.
     private static let linesMost = 200
 
-    public init(hide: @escaping (String) -> String, learns: Bool = false, learned: Set<String> = []) {
-        (base, self.learns, self.learned) = (hide, learns, learned)
+    public init(hide: @escaping (String) -> String, learns: Bool = false, sparing: String = "", learned: Set<String> = []) {
+        (base, self.learns, self.sparing, self.learned) = (hide, learns, sparing, learned)
         cleaning = ThingAgent.Cleaning(hide: hide)
         if !learned.isEmpty { cleaning.hide = Self.both(hide, learned) }
     }
@@ -247,17 +249,29 @@ public struct TranscriptCleaner {
     /// `text` as the transcript's own strings are cleaned.
     public func hidden(_ text: String) -> String { cleaning.hide(text) }
 
-    /// Each line of an answer is a value, whole and after its first `=`, since a command can print more than one.
+    /// Each line of an answer is a value, whole and after its first `=` and its first `:`, and so is
+    /// each text in one that is JSON: a command can print more than one, and a secret can be a document.
     mutating func learn(_ answer: String) {
         guard learns else { return }
         var found = Set<String>()
+        let marks = CharacterSet(charactersIn: " \t\"',;")
         let lines = answer.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
         for line in lines where lines.count <= Self.linesMost || (!line.contains(" ") && !line.allSatisfy(\.isLetter)) {
             found.insert(line)
-            if let equals = line.firstIndex(of: "=") { found.insert(line[line.index(after: equals)...].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))) }
+            found.insert(line.trimmingCharacters(in: marks))
+            for mark in ["=", ":"] as [Character] {
+                if let at = line.firstIndex(of: mark) { found.insert(line[line.index(after: at)...].trimmingCharacters(in: marks)) }
+            }
         }
-        // Shorter is not looked for (`SecretHiding.hiding`), and where one was put is not one.
-        found = found.filter { $0.count >= 6 && !$0.contains("/tool-results/") && !$0.contains("/tasks/") }
+        if let document = try? JSONSerialization.jsonObject(with: Data(answer.utf8)) {
+            found.formUnion(ThingAgent.Cleaning.strings(in: document).flatMap { [$0] + $0.split(whereSeparator: \.isNewline).map(String.init) })
+        }
+        // Shorter is not looked for (`SecretHiding.hiding`), and where one was put, and how the
+        // command ended, is not one.
+        found = found.filter {
+            $0.count >= 6 && !$0.contains("/tool-results/") && !$0.contains("/tasks/") && $0.wholeMatch(of: /Exit code \d+/) == nil
+                && !($0.hasPrefix("/") && sparing.hasPrefix($0))
+        }
         guard !found.isSubset(of: learned) else { return }
         learned.formUnion(found)
         cleaning.hide = Self.both(base, learned)

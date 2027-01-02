@@ -126,6 +126,25 @@ import TopoTurn
         await brain.shutdown()
     }
 
+    /// A login that failed or a cancel says nothing of the conversation: it is kept.
+    @Test(arguments: ["signedout", "hang"]) func aCancelOrAFailedLoginIsNoEndOfIt(how: String) async throws {
+        let rig = try Rig(["FAKE_MOVED": how])
+        let (brain, _, own, context) = try await standing(rig)
+        let asked = turn("phone", 3, .person, "now")
+        await brain.prepare([asked], context: context)
+        let moved = try #require(try ledger(rig).session), given = rig.inputs.count
+        let asking = Task { try await brain.answer(request(asked, context: context)) }
+        if how == "hang" {
+            for _ in 0..<500 where rig.inputs.count == given { try await Task.sleep(for: .milliseconds(10)) }
+            asking.cancel()
+        }
+        await #expect(throws: (any Error).self) { try await asking.value }
+        let after = try ledger(rig)
+        #expect(after.session == moved && after.previous?.session == own && placed(rig) == [moved])
+        await brain.forget()
+        #expect(placed(rig) == [])
+    }
+
     /// The hub killed while it was answering its first turn.
     @Test func aHubStartedAgainInItsFirstTurnGoesBack() async throws {
         let rig = try Rig()

@@ -13,7 +13,7 @@
 # FAKE_HELD_START=1  answers `initialize` once a file named `release-start` is under FAKE_LOG, and not before
 # FAKE_MOVED=<what>  a session found where Claude Code keeps its own, as one another device sent is:
 #                    refuse (not resumed), die (ends the process once it has the input), fail (an
-#                    error result), hang (never a result)
+#                    error result), hang (never a result), signedout
 # An input containing FAIL ends with an error result; one containing SLOW waits 1.5 s to answer;
 # one containing HELD answers once a file named `release` is under FAKE_LOG, and not before;
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
@@ -115,7 +115,7 @@ def turn(line):
     emit({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": os.getcwd()})
     emit({"type": "user", "message": {"role": "user", "content": content}, "session_id": session,
           "parent_tool_use_id": None, "uuid": input_id, "isReplay": True})
-    if os.environ.get("FAKE_SIGNED_OUT") == "1":
+    if os.environ.get("FAKE_SIGNED_OUT") == "1" or (placed and os.environ.get("FAKE_MOVED") == "signedout"):
         emit({"type": "assistant", "message": {"id": str(uuid.uuid4()), "model": "<synthetic>", "role": "assistant",
               "content": [{"type": "text", "text": "Not logged in · Please run /login"}]},
               "session_id": session, "parent_tool_use_id": None, "error": "authentication_failed"})

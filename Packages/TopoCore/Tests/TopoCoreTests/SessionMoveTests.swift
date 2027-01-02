@@ -144,6 +144,20 @@ import Testing
         }
     }
 
+    /// However the answer writes it. A command's end and this folder's own path are no value.
+    @Test(arguments: ["NAME=correct-horse-battery", "password: correct-horse-battery", #"  "password": "correct-horse-battery","#,
+                      #"{"fields":[{"password":"correct-horse-battery"}]}"#, "Exit code 1\n/home/topo\ncorrect-horse-battery"])
+    func aValueInADocumentIsHidden(answer: String) async throws {
+        try await scratch { root in
+            let from = phone(root), said = String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
+            try write(#"{"uuid":"u0","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"topo secret get op://V/A/F"}}]}}"# + "\n"
+                + #"{"uuid":"u1","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":\#(said)}]}}"# + "\n"
+                + line(2, "curl -u me:correct-horse-battery; Exit code 1 in /home/topo"), "\(session).jsonl", in: root)
+            let text = String(decoding: try await pack(SessionPacker(), from, secrets: []).transcript, as: UTF8.self)
+            #expect(!text.contains("correct-horse-battery") && text.contains("Exit code 1 in /home/topo"), "\(text)")
+        }
+    }
+
     /// One said in fewer bytes than were cleaned before, and one as long with other words, begin again.
     @Test func aTranscriptThatIsNotTheOneCleanedIsCleanedWhole() async throws {
         try await scratch { root in
@@ -188,9 +202,9 @@ import Testing
         #expect(good.head.isSound)
         var heads: [SessionMove.Head] = []
         func bad(_ change: (inout SessionMove.Head) -> Void) { var head = good.head; change(&head); heads.append(head) }
-        bad { $0.session = "../../x" }
-        bad { $0.session = "../x"; $0.at = "/x/../x" }
-        bad { $0.session = "x"; $0.at = "/x/x" }
+        bad { $0.session = "../../x"; $0.at = "/x/../../x"; $0.transcript.name = "../../x.jsonl" }
+        bad { $0.session = "../x"; $0.at = "/x/../x"; $0.transcript.name = "../x.jsonl" }
+        bad { $0.session = "x"; $0.at = "/x/x"; $0.transcript.name = "x.jsonl" }
         bad { $0.at = "x/\($0.session)" }
         bad { $0.at = "/x/other" }
         bad { $0.results[0].name = "../a" }

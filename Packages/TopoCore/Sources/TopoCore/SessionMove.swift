@@ -134,14 +134,14 @@ public actor SessionPacker {
            SessionMove.digest(raw.prefix(kept.raw)) == kept.digest {
             now = kept
         } else {
-            now = Kept(session: session, secrets: secrets, raw: 0, digest: "", cleaner: TranscriptCleaner(hide: hide, learns: true), cleaned: Data())
+            now = Kept(session: session, secrets: secrets, raw: 0, digest: "", cleaner: TranscriptCleaner(hide: hide, learns: true, sparing: at), cleaned: Data())
         }
         kept = nil
         let known = now.cleaner.learned
         now.cleaned.append(now.cleaner.clean(Data(raw.dropFirst(now.raw))))
         if now.cleaner.learned != known {
             // A value an answer in it gave can stand in what came before that answer too.
-            now.cleaner = TranscriptCleaner(hide: hide, learns: true, learned: now.cleaner.learned)
+            now.cleaner = TranscriptCleaner(hide: hide, learns: true, sparing: at, learned: now.cleaner.learned)
             now.cleaned = now.cleaner.clean(Data(raw))
             now.results = [:]
         }

@@ -62,7 +62,7 @@ struct MindLedger: Codable, Equatable, Sendable {
     /// The conversation another device sent has answered, so it is this mind's. Returns the id of one
     /// no record names any more.
     mutating func settle() -> String? {
-        guard let left = previous, pending?.state == .answered, pending?.session == session else { return nil }
+        guard let left = previous, pending?.state == .answered else { return nil }
         previous = nil
         return left.placed
     }

@@ -103,7 +103,7 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
         self.script = script
         self.transport = transport
         self.session = session
-        own = session
+        first = session
     }
 
     /// The inputs sent, in order, and the uuid each carried.
@@ -158,21 +158,29 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
     /// but the first guest's: its process ends before it reads the input, and the next one is fresh.
     private(set) var resumed: [String?] = []
     var refusesOthers = false
-    private var own: String?
+    private var first: String?
     private var resuming: CheckedContinuation<Void, Never>?
     private var holdsResume = false
     /// Holds the next `resume` until `releaseResume`.
     func holdResume() { lock.withLock { holdsResume = true } }
     var resumeHeld: Bool { lock.withLock { resuming != nil } }
+    /// Lets it go on once the guest has been told to forget.
+    func releaseResumeOnceForgotten() { lock.withLock { releasesForgotten = true } }
+    private var releasesForgotten = false
+    /// One `resume` whose write of the kept id fails, as a full disk's does.
+    var losesNextResume = false
+    /// Whether the next `resume` ends refused, after it was held.
+    var refusesResume = false
     func releaseResume() { lock.withLock { defer { resuming = nil; holdsResume = false }; return resuming }?.resume() }
     /// Whether an agent is at work in it, which a move does not end.
     var agentAtWork = false
     func resume(_ id: String?, sparingAgents: Bool) async -> Bool {
         if sparingAgents, agentAtWork { return false }
         if lock.withLock({ holdsResume }) { await withCheckedContinuation { gate in lock.withLock { resuming = gate } } }
+        if refusesResume { refusesResume = false; return false }
         lock.withLock {
             resumed.append(id)
-            session = id
+            if losesNextResume { losesNextResume = false } else { session = id }
         }
         return true
     }
@@ -236,7 +244,7 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
             _ids.append(id)
         }
         let refused = lock.withLock { () -> Bool in
-            guard refusesOthers, let session, session != own else { return false }
+            guard refusesOthers, let now = self.session, now != first else { return false }
             self.session = nil
             return true
         }
@@ -364,7 +372,10 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
         return lock.withLock { confirmed }
     }
 
-    func forget() async { lock.withLock { session = nil } }
+    func forget() async {
+        lock.withLock { session = nil }
+        if lock.withLock({ releasesForgotten }) { releaseResume() }
+    }
 
     func status() async -> String { "scripted" }
 

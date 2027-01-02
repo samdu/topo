@@ -314,7 +314,8 @@ public actor NativeBrain: Brain {
             // of a line in it: the next turn starts another process rather than write to this one.
             if resident?.process === process { resident?.stalled = true }
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            throw NativeBrainError.failed(String(describing: error))
+            // One that ends Claude Code before it reads is an end of its turn too.
+            return try await goingBack(epoch: epoch) { throw NativeBrainError.failed(String(describing: error)) }
         }
         // The process has the input from here, whatever stops this turn: recorded before the
         // cancel is looked at, so a retry listens for it rather than send it again.
@@ -489,12 +490,15 @@ public actor NativeBrain: Brain {
         letGo = []
         let gone = resident
         resident = nil
+        let placed = readLedger() ? [ledger.placed, ledger.previous?.placed].compactMap { $0 } : []
         ledger = MindLedger()
         loaded = true
         unread = nil
         lastFailure = nil
         try? FileManager.default.removeItem(at: file)
         if let gone { _ = await gone.process.terminate() }
+        // Once nothing writes them: no record names them any more.
+        for session in placed { sessions?.remove(session) }
     }
 
     public func describe() async -> String { describe(reasons: true) }
@@ -599,7 +603,7 @@ public actor NativeBrain: Brain {
         guard self.epoch == epoch, !Task.isCancelled, ledger.pending == nil, let head = shelf.head() else { return }
         let refs = context.map(\.ref)
         let own = ledger.session == nil ? refs.count + 1 : refs.reduce(0) { $0 + (ledger.seen.contains($1) ? 0 : 1) }
-        guard head.unseen(refs) < own, let move = shelf.load() else {
+        guard head.unseen(refs) < own, let move = shelf.load(), move.head == head else {
             Perf.mark("hub.session.takeUp own")
             return shelf.clear()
         }

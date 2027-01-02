@@ -200,7 +200,7 @@ final class SessionCarryTests: XCTestCase {
             let moved = try XCTUnwrap(left.session)
             XCTAssertNotNil(left.previous)
             if inTurn {
-                left.pending = .init(input: "i", nonce: "n", parents: [], answering: [], covers: left.seen, session: moved, sentAt: Date(), state: .received)
+                left.pending = .init(input: "i", nonce: "n", parents: [], answering: [], covers: left.seen, session: moved, sentAt: Date(), state: .unresolved)
                 try left.save(ledgerFile)
             }
             let (again, next, guest) = try await launch(db, wire, on: inTurn ? moved : own, .reply("two"))
@@ -224,12 +224,124 @@ final class SessionCarryTests: XCTestCase {
         try FileManager.default.createDirectory(at: ledgerFile.appending(path: "x"), withIntermediateDirectories: true)
         await bridge.prepare([], context: try await TurnLog(database: db).read().ordered)
         XCTAssertEqual(guest.resumed, [])
+        XCTAssertEqual(transcripts, ["\(own).jsonl"])
         try FileManager.default.removeItem(at: ledgerFile)
         try kept.write(to: ledgerFile)
         _ = try await runner.run("second", model: .sonnet)
         let ledger = await bridge.current
         XCTAssertEqual(ledger.session, own)
         XCTAssertNil(ledger.previous)
+    }
+
+    /// The guest could not be put back on its own: nothing is sent, and the next pass puts it back.
+    func testAGoingBackThatFailsIsTriedAgain() async throws {
+        let db = InMemoryRecordDatabase(), wire = Wire()
+        let (runner, bridge, guest) = try await launch(db, wire, .reply("one"), .errorResult("no"), .reply("three"))
+        try await waiting(db, runner, bridge, wire)
+        await bridge.prepare([], context: try await TurnLog(database: db).read().ordered)
+        guest.losesNextResume = true
+        do { _ = try await runner.run("second", model: .sonnet); XCTFail("answered") } catch {}
+        let between = await bridge.current
+        XCTAssertEqual(between.previous?.session, own, "nothing names the guest's own")
+        XCTAssertEqual(transcripts.count, 2)
+        _ = try await runner.run("third", model: .sonnet)
+        let ledger = await bridge.current
+        XCTAssertEqual(ledger.session, own)
+        XCTAssertTrue(guest.inputs.last?.contains("answered at the Mac") == true)
+        XCTAssertEqual(transcripts, ["\(own).jsonl"])
+    }
+
+    /// Its process not confirmed gone may have answered: its file and the record stay until that is
+    /// known, and the reply is written then.
+    func testAReplyItMayHaveGivenIsNotThrownAway() async throws {
+        let db = InMemoryRecordDatabase(), wire = Wire()
+        let (runner, bridge, guest) = try await launch(db, wire, .reply("one"), .answeredThenExited("the reply"), .reply("three"))
+        try await waiting(db, runner, bridge, wire)
+        guest.confirmEnds(false)
+        do { _ = try await runner.run("second", model: .sonnet); XCTFail("answered") } catch {}
+        do { _ = try await runner.run("third", model: .sonnet); XCTFail("answered") } catch {}
+        let held = await bridge.current
+        XCTAssertNotNil(held.previous)
+        guest.confirmEnds(true)
+        _ = try await runner.run("fourth", model: .sonnet)
+        let said = try await TurnLog(database: db).read().ordered.map(\.text)
+        XCTAssertTrue(said.contains("the reply"), "\(said)")
+        let ledger = await bridge.current
+        XCTAssertNil(ledger.previous)
+        XCTAssertNotEqual(ledger.session, own)
+    }
+
+    /// What an agent said while a take-up was refused is still to be written.
+    func testWhatIsSaidUnaskedWhileATakeUpIsRefusedIsKept() async throws {
+        let db = InMemoryRecordDatabase(), wire = Wire()
+        let (runner, bridge, guest) = try await launch(db, wire, .reply("one"))
+        try await waiting(db, runner, bridge, wire)
+        let context = try await TurnLog(database: db).read().ordered
+        guest.refusesResume = true
+        guest.holdResume()
+        let taking = Task { await bridge.prepare([], context: context) }
+        try await eventually("the guest being put on it") { guest.resumeHeld }
+        guest.says("the agent is done", id: "a1", session: own)
+        let said = await bridge.unasked()
+        XCTAssertEqual(said?.text, "the agent is done")
+        guest.releaseResume()
+        await taking.value
+        let ledger = await bridge.current
+        XCTAssertEqual(ledger.unasked?.map(\.text), ["the agent is done"])
+        XCTAssertEqual(ledger.session, own)
+        XCTAssertNil(ledger.previous)
+        XCTAssertEqual(transcripts, ["\(own).jsonl"])
+    }
+
+    /// A turn cut off in it that the asking pass had not read stays cut off: it may have run tools.
+    func testATurnItWasCutOffOnIsNotAskedAgainByAPassThatNeverReadIt() async throws {
+        let db = InMemoryRecordDatabase(), wire = Wire()
+        let (runner, bridge, guest) = try await launch(db, wire, .reply("one"), .reply("two"))
+        try await waiting(db, runner, bridge, wire)
+        let older = try await TurnLog(database: db).read().ordered
+        await bridge.prepare([], context: older)
+        let unread = TurnRef(device: phone, sequence: 99)
+        let moved = try XCTUnwrap(try GuestLedger.load(ledgerFile).session)
+        var left = try GuestLedger.load(ledgerFile)
+        left.pending = .init(input: "i", nonce: "n", parents: [], answering: [unread], covers: left.seen, session: moved, sentAt: Date(), state: .unresolved)
+        try left.save(ledgerFile)
+        let (_, next, again) = try await launch(db, wire, on: moved, .reply("two"))
+        let asked = try XCTUnwrap(older.first { $0.text == "asked at the Mac" })
+        let request = BrainRequest(context: older, answering: [asked], parents: [asked.ref], nonce: "r", model: .sonnet)
+        do { _ = try await next.answer(request); XCTFail("answered") } catch {}
+        let ledger = await next.current
+        XCTAssertEqual(ledger.session, own)
+        XCTAssertEqual(ledger.pending?.state, .unresolved)
+        XCTAssertEqual(ledger.pending?.answering, [unread])
+        XCTAssertEqual(again.inputs, [])
+        XCTAssertEqual(guest.inputs.count, 1)
+    }
+
+    /// A newer one before the first has answered takes its place, the guest's own still the one gone
+    /// back to, and no words are given ahead to either.
+    func testASecondBeforeTheFirstAnsweredStillGoesBackToTheGuestsOwn() async throws {
+        let db = InMemoryRecordDatabase(), wire = Wire()
+        let (runner, bridge, guest) = try await launch(db, wire, .reply("one"), .reply("two"))
+        guest.refusesOthers = true
+        try await waiting(db, runner, bridge, wire)
+        await bridge.prepare([], context: try await TurnLog(database: db).read().ordered)
+        let first = await bridge.current.session
+        let heard = await bridge.hear("early", nonce: "e", context: nil, model: .sonnet)
+        XCTAssertFalse(heard)
+        try await write(db, .person, "more at the Mac", device: "mac")
+        try shelf.keep(try await hubs(db))
+        await bridge.expectMove()
+        try await eventually("the fetch begun") { wire.isFetching }
+        wire.answer(nil)
+        await bridge.prepare([], context: try await TurnLog(database: db).read().ordered)
+        let second = await bridge.current
+        XCTAssertNotEqual(second.session, first)
+        XCTAssertEqual(second.previous?.session, own)
+        XCTAssertEqual(transcripts, ["\(own).jsonl", "\(second.session ?? "").jsonl"])
+        _ = try await runner.run("second", model: .sonnet)
+        let ledger = await bridge.current
+        XCTAssertEqual(ledger.session, own)
+        XCTAssertEqual(transcripts, ["\(own).jsonl"])
     }
 
     /// A sign-out while the guest is being put on it leaves the guest none of the last login's.
@@ -242,7 +354,7 @@ final class SessionCarryTests: XCTestCase {
         guest.holdResume()
         let taking = Task { await bridge.prepare([], context: context) }
         try await eventually("the guest being put on it") { guest.resumeHeld }
-        await SigningOut.midFlight(login, reached: { guest.resumeHeld }) { guest.releaseResume() }
+        await SigningOut.midFlight(login, reached: { guest.resumeHeld }) { guest.releaseResumeOnceForgotten() }
         await taking.value
         let session = await guest.sessionID(), ledger = await bridge.current
         XCTAssertNil(session)
