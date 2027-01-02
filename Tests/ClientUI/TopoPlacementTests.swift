@@ -170,8 +170,8 @@ final class TopoPlacementTests: XCTestCase {
         let before = try XCTUnwrap(ChatReading.chat(app)?.contentBottom, "the chat reports no scroll")
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: box.midX + offset.dx, dy: box.midY + offset.dy))
-        // Up the screen: the fixture is drawn from its top, so there is room to scroll that way.
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -250)))
+        // Down the screen: the chat opens at its end, so there is room to scroll that way.
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 250)))
         let deadline = Date().addingTimeInterval(5)
         var moved = ChatReading.chat(app)?.contentBottom ?? before
         while abs(moved - before) < 20, Date() < deadline {
@@ -220,8 +220,8 @@ final class TopoPlacementTests: XCTestCase {
         XCTAssertTrue(ChatReading.microphone(app).waitForExistence(timeout: 60))
         let jump = app.buttons["chat-jump"]
         let transcript = app.scrollViews.firstMatch
-        // A fixture is drawn from its top, so up the screen first, until the transcript's end stops
-        // coming up it: at most eight swipes, more than the fixture's length takes.
+        // The chat opens at its newest turn, with the stack's padding still under it, so up the screen
+        // first, until the transcript's end stops coming up it: at most eight swipes.
         let launched = try settled(app)
         var end = launched
         var swipes = 0
@@ -275,7 +275,8 @@ final class TopoPlacementTests: XCTestCase {
         let before = try XCTUnwrap(ChatReading.chat(app)), ran = try XCTUnwrap(before.runs)
         var at = try settled(app)
         for swipe in 0..<4 {
-            if swipe.isMultiple(of: 2) { transcript.swipeUp(velocity: .slow) } else { transcript.swipeDown(velocity: .slow) }
+            // The chat opens at its end, so the first is down the screen.
+            if swipe.isMultiple(of: 2) { transcript.swipeDown(velocity: .slow) } else { transcript.swipeUp(velocity: .slow) }
             let now = try settled(app)
             XCTAssertGreaterThan(abs(now - at), 50, "swipe \(swipe) did not move the transcript")
             at = now

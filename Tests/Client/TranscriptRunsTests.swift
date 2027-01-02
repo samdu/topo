@@ -23,11 +23,7 @@ final class TranscriptRunsTests: XCTestCase {
         @ObservationIgnored var below: CGFloat = .infinity
         @ObservationIgnored weak var window: UIWindow?
 
-        /// The transcript's own scroll view: the tallest content in the window.
-        func scrollView() -> UIScrollView? {
-            func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-            return window.flatMap { all($0).max { $0.contentSize.height < $1.contentSize.height } }
-        }
+        func scrollView() -> UIScrollView? { window?.tallestScrollView }
     }
 
     fileprivate struct Hosted: View {
@@ -377,5 +373,13 @@ final class TranscriptRunsTests: XCTestCase {
         XCTAssertEqual(told, 0)
         edges.contentBottom = 600
         XCTAssertEqual(told, 1)
+    }
+}
+
+extension UIWindow {
+    /// The transcript's own scroll view: the tallest content in the window.
+    var tallestScrollView: UIScrollView? {
+        func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+        return all(self).max { $0.contentSize.height < $1.contentSize.height }
     }
 }
