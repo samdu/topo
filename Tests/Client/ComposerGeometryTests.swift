@@ -532,6 +532,7 @@ final class ComposerGeometryTests: XCTestCase {
             let drawn = Drawn()
             let view = ChatColumn(keyboard: false) {
                 Color.clear.background { mark("transcript", drawn) }
+            } over: {
             } line: {
                 if line {
                     Button("Send \"bins on Tuesday\" again") {}.buttonStyle(.bordered).font(.footnote).padding(.bottom, 8)
@@ -606,7 +607,9 @@ final class ComposerGeometryTests: XCTestCase {
                         words: String = "bins", size: CGSize = above, type: DynamicTypeSize = .large) throws -> Drawn {
         let drawn = Drawn()
         let view = ChatColumn(keyboard: row) {
-            Color.clear
+            Color.clear.background { frame("transcript", drawn) }
+        } over: {
+            WayBack(shown: jump) {}.background { frame("way", drawn) }
         } line: {
             if line {
                 Button {} label: { Label("Send \"bins on Tuesday\" again", systemImage: "arrow.clockwise").lineLimit(1) }
@@ -616,8 +619,7 @@ final class ComposerGeometryTests: XCTestCase {
         } card: {
             if card { MemoryOfferCard(choose: {}, notNow: {}).background { frame("card", drawn) } }
         } pane: { room in
-            Composer(draft: Draft(text: .constant(words), typing: .constant(false), row: row), room: room,
-                     jump: jump ? {} : nil)
+            Composer(draft: Draft(text: .constant(words), typing: .constant(false), row: row), room: room)
                 .overlayPreferenceValue(ComposerFrames.Pane.self) { pane in
                     GeometryReader { proxy in
                         Color.clear.onChange(of: Self.global(pane, proxy), initial: true) { _, rect in drawn.pane = rect }
@@ -738,91 +740,33 @@ final class ComposerGeometryTests: XCTestCase {
         }
     }
 
-    /// The way back to the newest turn, drawn: at rest on a 375-point phone, inside the pane and
-    /// clear of the way to the keyboard as that is drawn, on its line; on the 320-point phone, whose
-    /// flank holds no slot beside that mark, cut to nothing; in the row, nowhere.
-    func testTheWayBackIsDrawnInThePaneBesideTheWayToTheKeyboardAndNotInTheRow() throws {
-        let phone = CGSize(width: 375, height: 667 - 20 - 44)
-        let resting = try column(look { _ in }, row: false, jump: true, size: phone)
-        let pane = try XCTUnwrap(resting.pane)
-        let jump = try XCTUnwrap(resting.parts[.jump], "no way back at rest")
-        let keyboard = try XCTUnwrap(resting.parts[.keyboard])
-        XCTAssertEqual(jump.width, Look().composer.flank.slot, accuracy: 0.5, "the way back is not pressed across its slot")
-        XCTAssertEqual(jump.height, Look().composer.flank.slot, accuracy: 0.5, "the way back is not pressed down its slot")
-        XCTAssertGreaterThanOrEqual(jump.minX, keyboard.maxX - 0.5, "the way back \(jump) is over the way to the keyboard \(keyboard)")
-        XCTAssertEqual(jump.midY, keyboard.midY, accuracy: 0.5)
-        XCTAssertTrue(pane.insetBy(dx: -0.5, dy: -0.5).contains(jump), "the way back \(jump) is outside the pane \(pane)")
-        let small = try column(look { _ in }, row: false, jump: true, size: CGSize(width: 320, height: 568 - 20 - 44))
-        XCTAssertEqual(try XCTUnwrap(small.parts[.jump]).width, 0, "a way back drawn where the flank has no slot for it")
-        let row = try column(look { _ in }, row: true, jump: true, size: phone)
-        XCTAssertNil(row.parts[.jump], "the way back is drawn in the row")
-    }
-
-    /// The way back coming moves nothing: the pane, the well, the control and the way to the
-    /// keyboard are where they were without it, at the default look and at a mark, a slot and a
-    /// symbol much larger than the others'.
-    func testTheWayBackComingMovesNothing() throws {
-        let looks: [(String, Look)] = [
-            ("the default", look { _ in }),
-            ("a large flank", look {
-                $0.composer.flank.font = .system(size: 100)
-                $0.composer.flank.slot = 120
-                $0.composer.flank.jump = "arrow.down.to.line"
-            }),
-        ]
-        for (name, look) in looks {
-            for size in [CGSize(width: 320, height: 504), CGSize(width: 402, height: 874 - 62 - 44)] {
-                let without = try column(look, row: false, size: size)
-                let with = try column(look, row: false, jump: true, size: size)
-                XCTAssertEqual(with.pane, without.pane, "\(name) at \(size.width): the pane moved")
-                XCTAssertEqual(with.named["well"], without.named["well"], "\(name) at \(size.width): the well moved")
-                XCTAssertEqual(with.parts[.more], without.parts[.more], "\(name) at \(size.width): the control moved")
-                XCTAssertEqual(with.parts[.keyboard], without.parts[.keyboard], "\(name) at \(size.width): the way to the keyboard moved")
-                if let jump = with.parts[.jump], jump.width > 0, let pane = with.pane, let keyboard = with.parts[.keyboard] {
-                    XCTAssertTrue(pane.insetBy(dx: -0.5, dy: -0.5).contains(jump), "\(name) at \(size.width): outside the pane")
-                    XCTAssertGreaterThanOrEqual(jump.minX, keyboard.maxX - 0.5, "\(name) at \(size.width): over the way to the keyboard")
+    /// The way back to the newest turn stands in the middle of the transcript and wholly above what is
+    /// under it, the pane alone or with a line or a card on it, at rest and as the row, on a small
+    /// phone and across a wide screen. It is large enough to press, and its coming moves nothing: the
+    /// transcript's room, the pane and what is on it are where they were without it.
+    func testTheWayBackStandsOverTheMiddleOfTheTranscriptAndMovesNothing() throws {
+        let plain = look { _ in }
+        for size in [CGSize(width: 320, height: 504), CGSize(width: 402, height: 768), CGSize(width: 1032, height: 1200)] {
+            for (row, line, card) in [(false, false, false), (false, true, false), (false, false, true), (true, false, false), (true, true, false)] {
+                let what = "\(size.width) wide, row \(row), line \(line), card \(card)"
+                let without = try column(plain, row: row, card: card, line: line, size: size)
+                let with = try column(plain, row: row, card: card, line: line, jump: true, size: size)
+                let way = try XCTUnwrap(with.named["way"], what), transcript = try XCTUnwrap(with.named["transcript"], what)
+                XCTAssertEqual(way.midX, transcript.midX, accuracy: 0.5, "\(what): not in the middle")
+                XCTAssertGreaterThanOrEqual(way.width, 44, what)
+                // The 8 points it stands off what is under it are in its frame.
+                XCTAssertGreaterThanOrEqual(way.height - 8, 44, what)
+                for (name, under) in [("pane", with.pane), ("line", with.named["line"]), ("card", with.named["card"])] {
+                    guard let under else { continue }
+                    XCTAssertLessThanOrEqual(way.maxY, under.minY + 0.5, "\(what): over the \(name)")
+                }
+                XCTAssertEqual(with.pane, without.pane, "\(what): the pane moved")
+                XCTAssertEqual(with.parts, without.parts, "\(what): a mark moved")
+                for name in ["transcript", "well", "line", "card"] {
+                    XCTAssertEqual(with.named[name], without.named[name], "\(what): the \(name) moved")
                 }
             }
         }
-    }
-
-    /// At rest the way back stands in the trailing flank's outer half, its slot clear of the way
-    /// to the keyboard as drawn and inside the pane, on every phone from 375 points; at each end
-    /// of the look's ranges it stands there or nowhere, and a flank too narrow for both leaves it
-    /// out.
-    func testTheWayBackHasASlotOnlyWhereTheFlankHoldsIt() throws {
-        let marks = Look().composer.flank.slot
-        let plan = { (composer: Look.Composer, width: CGFloat, wide: CGFloat) in
-            ComposerPlan.resting(composer, geometry: ComposerGeometry.of(composer, row: false), width: width,
-                                 marks: marks, line: 20, wide: wide)
-        }
-        // The way to the keyboard is drawn 34 points wide at the default type.
-        for screen in [375, 393, 402, 440] as [CGFloat] {
-            XCTAssertNotNil(plan(Look.Composer(), screen * Look.Composer().widthFraction, 34).jump, "no way back on a \(screen)-point phone")
-        }
-        XCTAssertNil(plan(Look.Composer(), 320 * Look.Composer().widthFraction, 34).jump, "a way back over the way to the keyboard at 320")
-        for spacing in [0, 25, 80, 4000] as [CGFloat] {
-            for slot in [8, 24, 80, 4000] as [CGFloat] {
-                for inset in [0, 16, 4000] as [CGFloat] {
-                    for width in [100, 256, 1093] as [CGFloat] {
-                        for wide in [0, 34, 400] as [CGFloat] {
-                            var composer = Look.Composer()
-                            composer.spacing = spacing
-                            composer.flank.slot = slot
-                            composer.horizontalInset = inset
-                            let laid = plan(composer, width, wide)
-                            guard let jump = laid.jump else { continue }
-                            let what = "spacing \(spacing) slot \(slot) inset \(inset) width \(width) wide \(wide)"
-                            XCTAssertGreaterThanOrEqual(jump.x - laid.keyboard.x, max(slot, wide) / 2 + slot / 2 - 1e-6,
-                                                        "\(what): over the way to the keyboard")
-                            XCTAssertLessThanOrEqual(jump.x + slot / 2, width + 1e-6, "\(what): past the pane's end")
-                        }
-                    }
-                }
-            }
-        }
-        XCTAssertNil(ComposerPlan.row(Look.Composer(), draft: Look.Draft(), geometry: ComposerGeometry.of(Look.Composer(), row: true),
-                                      width: 365, marks: marks, line: 20) { _ in 20 }.jump, "a way back in the row")
     }
 
     /// At rest a spacing wider than the pane puts neither mark off it.
