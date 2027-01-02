@@ -457,6 +457,16 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         #expect(throws: MindHome.Unreadable.self) { try MindHome.prepare(work: work, config: config) }
     }
 
+    /// Mutants: the switch ignored; a login that could not be read taken for none, which would put
+    /// the person's other devices on the sign-in while this Mac answers.
+    @Test func aHubSaysItCouldAnswerUnlessItIsOffOrSignedOut() {
+        #expect(MindLogin.couldAnswer(on: true, login: .signedIn("claude.ai, max")))
+        #expect(MindLogin.couldAnswer(on: true, login: nil))
+        #expect(MindLogin.couldAnswer(on: true, login: .unknown("no answer")))
+        #expect(!MindLogin.couldAnswer(on: true, login: .signedOut))
+        #expect(!MindLogin.couldAnswer(on: false, login: .signedIn("claude.ai, max")))
+    }
+
     @Test func theLoginIsAskedOfTheMindsOwnConfig() async throws {
         let h = try HubRig()
         #expect(await MindLogin.check(h.configuration) == .signedIn("claude.ai, max"))

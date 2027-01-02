@@ -257,8 +257,13 @@ final class HubModel {
         MindSwitch.keep(on, key: launch.switchKey)
         Self.log.notice("mind switched \(on ? "on" : "off", privacy: .public)")
         writeStatus()
-        Task { await followSwitch() }
+        Task {
+            await followSwitch()
+            try? await directory.touch(device, at: Date(), signedIn: couldAnswer)
+        }
     }
+
+    private var couldAnswer: Bool { MindLogin.couldAnswer(on: mindOn, login: mind?.login) }
 
     /// Brings the mind to the switch the defaults hold, which a shell may have set: at launch once
     /// the mind is made, at every refresh, and at SIGUSR1.
@@ -476,7 +481,7 @@ final class HubModel {
         let endpoints = HubIdentity.addresses().map { "\($0):\(port ?? 0)" }
         let record = try await directory.register(Device(
             id: device, name: name, kind: .mac, publicKey: publicKey,
-            endpoints: endpoints, registeredAt: Date(), seenAt: Date(),
+            endpoints: endpoints, registeredAt: Date(), seenAt: Date(), signedIn: couldAnswer,
             build: BuildFacts.current[BuildFacts.buildVariable], commit: BuildFacts.current[BuildFacts.commitVariable]))
         pairingCode = PairingCode(record)
         if tools == nil, store == .cloudKit {
@@ -701,7 +706,7 @@ final class HubModel {
     }
 
     func refreshDevices() async {
-        try? await directory.touch(device, at: Date())
+        try? await directory.touch(device, at: Date(), signedIn: couldAnswer)
         if let all = try? await directory.all() { devices = all }
         lanFailure = await presence.failure
     }
