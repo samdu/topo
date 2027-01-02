@@ -106,7 +106,7 @@ struct HubThingTool: Tool {
     topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
     topo thing pin NAME                 keep it above the rest of the shelf, which has the last changed first; unpin NAME takes that back
     topo thing archive NAME             put it out of the way with its folder kept; unarchive NAME brings it back
-    topo thing delete NAME              delete it and all it has kept, on every device, for good: only when the person asks for that
+    topo thing delete NAME              delete it and all it has kept for good, and take it off every device's shelf: only when the person asks for that
 
     Your `things` skill says how to make one.
     """

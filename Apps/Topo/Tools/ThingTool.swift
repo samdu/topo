@@ -38,7 +38,7 @@ struct ThingTool: Tool {
     topo thing shelf                    show the shelf of all of them
     topo thing pin NAME                 keep it above the rest of the shelf, which has the last changed first; unpin NAME takes that back
     topo thing archive NAME             put it out of the way with its folder kept; unarchive NAME brings it back
-    topo thing delete NAME              delete it and all it has kept, on every device, for good: only when the person asks for that
+    topo thing delete NAME              delete it and all it has kept for good, and take it off every device's shelf: only when the person asks for that
     topo thing agents NAME              the agents that worked on it: each one's id, when, and what for
     topo thing resume NAME ID           make that agent one you can go on with, by SendMessage to its ID
 

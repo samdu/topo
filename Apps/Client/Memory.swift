@@ -614,7 +614,7 @@ final class Memory {
     }
 
     /// Deletes a Thing for good, and says why it was not; nil is done, which one deleted already is. It
-    /// is off the shelf at once, with no network too, and every device takes its own copy away as it syncs.
+    /// is off the shelf at once, with no network too, and every other device hides its own copy as it syncs.
     func deleteThing(_ slug: String) async -> String? {
         guard things.contains(where: { $0.slug == slug }) else { return deletions.contains(slug) ? nil : "there is no Thing named \(slug)" }
         // Its next write would be the start of another Thing.

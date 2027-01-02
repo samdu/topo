@@ -2,7 +2,7 @@ import Foundation
 
 /// That a Thing was deleted: a small file beside its folder, `things/<slug>.deleted.json`, always the
 /// same words, so that two devices that delete one write one file. It goes wherever the memory syncs and
-/// stays, so a device away for months still takes its own copy away. The name is not used again, which
+/// stays, so a device away for months still takes its own copy off the shelf. The name is not used again, which
 /// is what lets every device know, with no clock, that what it has under it is the deleted one's
 /// (`VaultMirror.settleDeletions`).
 public enum ThingDeletion {
