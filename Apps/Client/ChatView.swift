@@ -194,6 +194,8 @@ struct ChatView: View {
         return NavigationStack {
             ChatColumn(keyboard: keyboard) {
                 transcript(draft)
+            } over: {
+                WayBack(shown: jumpShown) { jumps += 1 }
             } line: {
                 if harness.hasWaiting {
                     // The line stopped on a failure; what was said is kept and goes again from here.
@@ -661,8 +663,7 @@ struct ChatView: View {
             // Whether the way back to the newest turn is offered: a `Bool` off the same geometry,
             // so the action runs when a scroll crosses the line and at none of its other frames.
             .onScrollGeometryChange(for: Bool.self) { geometry in
-                JumpToLatest.shown(content: geometry.contentSize.height, seenBottom: geometry.visibleRect.maxY,
-                                   seen: geometry.visibleRect.height, screens: look.composer.jumpScreens)
+                JumpToLatest.shown(geometry, screens: look.composer.jumpScreens)
             } action: { _, shown in
                 jumpShown = shown
                 #if DEBUG
@@ -731,8 +732,7 @@ struct ChatView: View {
                             micHeld: { micPress.hold() },
                             micReport: micReport,
                             focused: { focused = $0; ThingsDesk.shared.chatIsWritten = $0 },
-                            room: room,
-                            jump: jumpShown ? { jumps += 1 } : nil)
+                            room: room)
         }
             .environment(\.composerMenu, composerMenu)
         view.topEdge(in: Self.space) { paneEdges.paneTop = $0 }
@@ -1347,14 +1347,61 @@ enum ChatColumnRoom {
     }
 }
 
+extension JumpToLatest {
+    /// Off the scroll's own geometry. Its `visibleRect` is the scroll view's whole frame, which runs
+    /// under the bar, the pane and the keyboard, so the insets that hold those come off it.
+    static func shown(_ geometry: ScrollGeometry, screens: CGFloat) -> Bool {
+        let insets = geometry.contentInsets
+        return shown(content: geometry.contentSize.height, seenBottom: geometry.visibleRect.maxY - insets.bottom,
+                     seen: geometry.visibleRect.height - insets.top - insets.bottom, screens: screens)
+    }
+}
+
+/// The way back to the newest turn, while the chat offers it (`JumpToLatest`): a button over the bottom
+/// of the transcript, drawn as the control that sends a turn again is, in the flanks' ink, pressed to scroll to its end. It
+/// fades in and out, and comes and goes at once where motion is reduced.
+struct WayBack: View {
+    var shown: Bool
+    var press: @MainActor () -> Void
+    @Environment(\.look) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        // A stack that stays, so that there is something to animate the button's coming and going in.
+        VStack(spacing: 0) {
+            if shown {
+                // The mark's room is what makes the button the 44 points a thumb needs.
+                Button(action: press) { Image(systemName: look.composer.flank.jump).frame(width: 26, height: 26) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
+                    .tint(look.composer.flank.ink)
+                    // The turns scroll behind it, and its own fill lets them through.
+                    .background(Color(.systemBackground), in: Circle())
+                    .accessibilityLabel("Jump to the newest message")
+                    .accessibilityIdentifier("chat-jump")
+                    .mascotObstacle()
+                    .padding(.bottom, 8)
+                    .transition(.opacity)
+            }
+        }
+        .animation(JumpToLatest.moves(reduceMotion: reduceMotion) ? .easeInOut(duration: look.composer.duration) : nil,
+                   value: shown)
+    }
+}
+
 /// The chat's column: the transcript with a line under it, and the pane as a bar under both
 /// with a card over it. It measures the room the pane has to grow in and hands it to the pane.
-struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
+struct ChatColumn<Transcript: View, Over: View, Line: View, Card: View, Pane: View>: View {
     /// Whether the keyboard is on the screen, when the card is not drawn: with the keyboard up
     /// the column has room for the transcript, the line and the pane and for no more, and an
     /// offer nobody answered is still there when the keyboard goes down.
     var keyboard: Bool
     @ViewBuilder var transcript: Transcript
+    /// What is drawn over the bottom of the transcript, in the middle of it and above all that stands
+    /// under it, or nothing: the way back to the newest turn. It takes no room, so its coming and
+    /// going moves no turn.
+    @ViewBuilder var over: Over
     /// What stands over the pane, or nothing: a turn to send or ask again.
     @ViewBuilder var line: Line
     /// What stands over the pane while the keyboard is down, or nothing: the memory's offer.
@@ -1373,6 +1420,8 @@ struct ChatColumn<Transcript: View, Line: View, Card: View, Pane: View>: View {
         GeometryReader { column in
             transcript
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Inside the inset below, so it stands on whatever the inset holds.
+                .overlay(alignment: .bottom) { over }
                 // The composer is a bar under the transcript, and the inset is the whole of its
                 // declaration: the transcript scrolls under it while there is more to scroll, and
                 // at rest the last turn stops above it. What says whether anything is behind the
