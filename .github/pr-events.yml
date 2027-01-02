@@ -9,3 +9,10 @@ review_posted: >-
   Push nothing after a passing verdict: it starts a new round, and after a
   passing last round turns review_gate red. Hand non-blocking findings to the
   PM. Out of rounds, blocker open: stop, tell the PM.
+ci_failed: >-
+  If test is red with 'No passing status', it read no failed suite, which is
+  usual: it waits 2 minutes and the Mac suites take about an hour. A failed
+  read of the statuses prints the same, so check the commit's local/* statuses
+  and look further only if one failed. A run under way at the commit (yours, or
+  the janitor's after its update) arrives as validated, and a pass re-runs the
+  red check; with none under way, run scripts/validate-and-push.sh.

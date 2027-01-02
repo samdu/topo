@@ -786,11 +786,11 @@ final class Memory {
 
     /// A write of the app's own to the memory's folder, in turn with the pages' saves, so that a
     /// move of the folder and a login's end wait for it as for them. The end of the login it was
-    /// asked under calls it off.
+    /// asked under calls it off; asked with none, as the memory can be, it has no login's end to fear.
     private func writing<T: Sendable>(_ write: @escaping @Sendable (VaultMirror) async throws -> T) async -> T? {
-        let asked = login.epoch
+        let asked = login.epoch, under = asked.isCurrent
         while let out = keeping { await wrote(out) }
-        guard asked.isCurrent else { return nil }
+        guard !under || asked.isCurrent else { return nil }
         let done = Written<T>()
         let task = Task { done.value = await reading(write) }
         keeping = task

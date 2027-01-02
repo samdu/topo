@@ -301,6 +301,20 @@ final class ThingsTests: XCTestCase {
         XCTAssertNotNil(WidgetAction.run(["thing", "delete", "a"]).unlockReason)
     }
 
+    /// With the login found gone and nobody signed out, the memory stays and so does its shelf.
+    /// Mutant: a place written only under a login.
+    func testAPlaceNeedsNoLogin() async throws {
+        let vault = try folder(["things/a/index.html": "<p>"]), login = LoginLife()
+        let memory = memory(vault, login: login)
+        await memory.sync()
+        login.end()
+        await memory.sync()
+        let placed = await memory.place("a", pinned: true)
+        XCTAssertTrue(placed)
+        XCTAssertEqual(memory.things.first?.pinned, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: vault.appending(path: "things/a/shelf.json").path))
+    }
+
     func testTheToolPutsAThingInItsPlace() async throws {
         let one = try thing(["index.html": ""])
         nonisolated(unsafe) var did: [String] = []

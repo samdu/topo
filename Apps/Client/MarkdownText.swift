@@ -37,6 +37,7 @@ struct MarkdownText: View {
             ForEach(Array(Markdown.cached(source).enumerated()), id: \.offset) { _, block in
                 quoted(block)
                     .padding(.leading, leadOutside(block))
+                    .blockOfRow()
             }
         }
     }
