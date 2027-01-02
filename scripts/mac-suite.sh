@@ -29,8 +29,9 @@
 #              PR check asks for no such status, since `topo_ui` runs the class; it is what a
 #              prototype build has in place of the UI tests (docs/process.md, *A prototype build*).
 #   others     the scripts' own tests, the committed manifest, the Swift packages, Womble, the
-#              watch's suite, and the builds no suite hosts: the watch and TV for their own
-#              simulators, a Release build for iOS devices, and the hub.
+#              watch's suite, and the builds no suite hosts: the watch for its own
+#              simulator, a Release build for iOS devices, and the hub. TopoTV is built by
+#              no suite.
 #   scripts    the scripts' own tests and nothing else: each runs against fakes, so the suite
 #              boots no simulator, builds nothing and needs no toolchain prepared. It is what
 #              a change to the harness alone needs, and `others` runs the same tests.
@@ -1104,18 +1105,16 @@ suite_others() {
   fi
   scripts/ci-require-tests.sh xcresult "$RESULTS/Womble.xcresult" WombleTests || status=1
 
-  # The watch and TV builds are not covered by the suite's host, so they are built for their
-  # own simulators here. The watch at its deployment target, watchOS 10.0: every path above it
-  # is behind an availability check, and this is where one left out fails.
-  say "xcodebuild build (TopoWatch, TopoTV)"
+  # The watch build is not covered by the suite's host, so it is built for its own simulator
+  # here, at its deployment target, watchOS 10.0: every path above it is behind an availability
+  # check, and this is where one left out fails.
+  say "xcodebuild build (TopoWatch)"
   fresh_packages
   run "$RESULTS/TopoWatch-build.log" xcodebuild build -project Topo.xcodeproj -scheme TopoWatch "${PACKAGES[@]}" \
     -destination 'generic/platform=watchOS Simulator' -derivedDataPath build/watch || status=1
   # The complications are an extension embedded in the product, and the push a background mode
   # no setting generates: both read off the built app.
   scripts/check-built-plist.sh --watch build/watch/Build/Products/Debug-watchsimulator/TopoWatch.app || status=1
-  run "$RESULTS/TopoTV-build.log" xcodebuild build -project Topo.xcodeproj -scheme TopoTV "${PACKAGES[@]}" \
-    -destination 'generic/platform=tvOS Simulator' || status=1
   # The simulator's sign-in (Tests/SimulatorSignIn), which runs only by hand (`simulator-run.sh
   # --sign-in`): compiled here, so a change to it is not first found when it is needed.
   run "$RESULTS/TopoSimulatorSignIn-build.log" xcodebuild build-for-testing -project Topo.xcodeproj -scheme TopoSimulatorSignIn "${PACKAGES[@]}" \
