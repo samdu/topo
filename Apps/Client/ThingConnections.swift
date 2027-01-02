@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 
 /// A key a Thing's page needs and the person has not given: what it is for and where it goes, and
 /// everything waiting on the answer. It is answered once.

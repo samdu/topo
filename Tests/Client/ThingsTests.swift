@@ -641,7 +641,7 @@ final class ThingsTests: XCTestCase {
     func testTheToolShowsAThingAndSaysWhatIsWrongWithOne() async throws {
         let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
         let all = [try thing(["index.html": ""]), try thing(["thing.json": "{"], slug: "broken")]
-        let tool = ThingTool(things: { all }, desk: desk)
+        let tool = ThingTool(things: { all }, desk: desk, state: { .active })
         let shown = await tool.run(["show", "a"])
         XCTAssertEqual(shown.status, ToolReply.ok, shown.text)
         XCTAssertEqual(desk.open, "a")
@@ -658,6 +658,26 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(misused.status, ToolReply.usage)
     }
 
+    /// A turn answered with Topo in the background, or inactive as behind the lock: the reply does
+    /// not say the Thing is open.
+    func testAShowWithTopoOffTheScreenSaysSo() async throws {
+        let desk = ThingsDesk(defaults: defaults(), login: LoginLife())
+        let all = [try thing(["index.html": ""])]
+        for state in [UIApplication.State.background, .inactive] {
+            let tool = ThingTool(things: { all }, desk: desk, state: { state })
+            for call in [["show", "a"], ["shelf"]] {
+                let reply = await tool.run(call)
+                XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+                XCTAssertTrue(reply.text.contains("not on the screen"), reply.text)
+                XCTAssertFalse(reply.text.hasPrefix("open"), reply.text)
+            }
+        }
+        let front = ThingTool(things: { all }, desk: desk, state: { .active })
+        let shown = await front.run(["show", "a"])
+        XCTAssertTrue(shown.text.hasPrefix("open: "), shown.text)
+        XCTAssertEqual(desk.open, "a")
+    }
+
     /// The brief is for whoever works on the Thing: with one the tool asks for none, and writing it
     /// loads no page again.
     func testABriefIsReadByTheToolAndLoadsNothingAgain() async throws {
@@ -668,6 +688,22 @@ final class ThingsTests: XCTestCase {
         let tool = ThingTool(things: { [briefed] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()))
         let list = await tool.run(["list"])
         XCTAssertFalse(list.text.contains("AGENTS.md"), list.text)
+    }
+
+    /// A brief iCloud has not brought is not one that is missing: the Thing opens, and nothing asks
+    /// for another to be written over it.
+    func testABriefThatIsAwayIsNotAskedForAgain() async throws {
+        let page = VaultPath("things/a/index.html")!, brief = VaultPath("things/a/AGENTS.md")!
+        let away = Thing.read([page: ""], unreadable: [brief])
+        XCTAssertEqual(away.map(\.trouble), [nil])
+        let tool = ThingTool(things: { away }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()), state: { .active })
+        for call in [["list"], ["show", "a"]] {
+            let reply = await tool.run(call)
+            XCTAssertEqual(reply.status, ToolReply.ok, reply.text)
+            XCTAssertTrue(reply.text.contains("AGENTS.md is not on this device yet"), reply.text)
+            XCTAssertFalse(reply.text.contains("has no"), reply.text)
+        }
+        XCTAssertFalse(Thing.read([page: "", brief: "What to pack."], unreadable: [brief])[0].briefIsAway)
     }
 
     /// The hub may not open one on the phone: `thing` is no tool of a remote call's.

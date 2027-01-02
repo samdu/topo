@@ -1,5 +1,7 @@
 import Foundation
+import TopoCore
 import TopoTools
+import UIKit
 
 /// `topo thing`: the Things in the memory, and putting one in front of the person. Making and
 /// changing one is writing its files (`GuestTools.thingsSkill`).
@@ -7,6 +9,8 @@ struct ThingTool: Tool {
     /// The memory's Things, once what the guest has just written is read.
     let things: @MainActor @Sendable () async -> [Thing]
     let desk: ThingsDesk
+    /// Where Topo stands: a turn behind the lock or another app runs this with nothing on the screen.
+    var state: @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }
 
     let name = "thing"
     let summary = "the Things you made for the person: list them, or open one beside the chat"
@@ -22,11 +26,11 @@ struct ThingTool: Tool {
         switch (arguments.first, arguments.count) {
         case ("list", 1):
             let all = await things()
-            return .ok(all.isEmpty ? "no Things yet\n" : all.map(Self.line).joined(separator: "\n") + "\n")
+            return .ok(all.isEmpty ? "no Things yet\n" : all.map(\.line).joined(separator: "\n") + "\n")
         case ("shelf", 1):
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(nil)
-            return .ok("the shelf is open\n")
+            return .ok(await onScreen() ? "the shelf is open\n" : "the shelf \(Self.later)\n")
         case ("show", 2):
             let all = await things()
             guard let thing = all.first(where: { $0.slug == arguments[1] }) else {
@@ -35,15 +39,20 @@ struct ThingTool: Tool {
             if let trouble = thing.trouble { return .failed("topo: \(thing.slug) cannot be shown: \(trouble)\n") }
             guard !Task.isCancelled else { return PhoneTool.late }
             await desk.show(thing.slug)
-            return .ok("open: \(thing.title)\n" + (thing.isBriefed ? "" : "It has no \(Thing.brief) yet, which every Thing has: write it.\n"))
+            guard await onScreen() else { return .ok("\(thing.title) \(Self.later)\n" + Self.onBrief(thing)) }
+            return .ok("open: \(thing.title)\n" + Self.onBrief(thing))
         default:
             return .usage("topo: thing takes list, show NAME or shelf\n\n\(usage)\n")
         }
     }
 
-    private static func line(_ thing: Thing) -> String {
-        let what = thing.trouble.map { "cannot be shown: \($0)" } ?? thing.address?.absoluteString
-            ?? (thing.reaches.isEmpty ? "a page of its own" : "a page of its own, connected to " + thing.reaches.map(\.address.text).joined(separator: ", "))
-        return "\(thing.slug)\t\(thing.title)\t\(what)\(thing.isBriefed ? "" : "; it has no \(Thing.brief)")"
+    private static func onBrief(_ thing: Thing) -> String {
+        if thing.briefIsAway { return "Its \(Thing.brief) is not on this device yet: do not write one over it.\n" }
+        return thing.isBriefed ? "" : "It has no \(Thing.brief) yet, which every Thing has: write it.\n"
     }
+
+    /// Topo is behind another app, the lock or a panel of the system's, or on its way there, so what was asked for is there and nobody sees it yet.
+    static let later = "is not on the screen, since Topo is not in front on this device: it is what they see when they are next in Topo and go to the Things"
+
+    private func onScreen() async -> Bool { await state() == .active }
 }

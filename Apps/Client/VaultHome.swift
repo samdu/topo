@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import Security
+import TopoCore
 import TopoIdentity
 
 /// Where the vault folder is. Two homes: the app's own Documents, which every phone has from the
@@ -142,6 +143,11 @@ enum VaultHome {
             picked.appending(path: obsidianFolderName, directoryHint: .isDirectory)
                 .appending(path: vaultName(identity), directoryHint: .isDirectory)
         }
+    }
+
+    /// The place a folder in iCloud Drive is said to be, for the person's Mac (`VaultPlace`).
+    static func place(of folder: URL, ubiquityRoot root: URL? = VaultHome.ubiquityRoot()) -> VaultPlace? {
+        root.flatMap { components(of: folder, under: $0) }.flatMap(VaultPlace.iCloudDrive(at:))
     }
 
     /// How the settings row and the diagnostics row name a home.

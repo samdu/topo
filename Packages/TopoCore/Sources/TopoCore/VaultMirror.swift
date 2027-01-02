@@ -729,9 +729,16 @@ public actor VaultMirror {
     /// Every text file under one folder of the vault, by its path, read as `contents(at:)` reads
     /// one: inside a coordination, with no link followed, and beside them the names that hold
     /// something this could not read, which are not absences. Hidden names are left out, and a
-    /// folder that is not there holds nothing.
+    /// folder that is not there holds nothing. A file iCloud Drive has taken off this device is one
+    /// it cannot read: coordinating the folder brings none of them (`VaultDownloads` does).
     public func texts(under folder: VaultPath) async throws -> (files: [VaultPath: String], unreadable: Set<VaultPath>) {
         try await coordinatedRead(url(of: folder)) { _ in
+            #if os(macOS)
+            // In a process that brings what it opens, each such file would be waited for in turn,
+            // for as long as the network takes.
+            setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+            defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT) }
+            #endif
             let scan = try self.walkTree(under: folder)
             return (scan.files, scan.unreadable)
         }

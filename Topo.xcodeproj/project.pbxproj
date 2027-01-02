@@ -204,7 +204,6 @@
 		32830F67E46628FB06BD9EC0 /* SurfaceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5054B6ADCFC7118E2C6A1E /* SurfaceStore.swift */; };
 		32A8232D7FDF934BB5928D81 /* ContextTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = D69A78FA2EC3C07AC87C2955 /* ContextTool.swift */; };
 		331768992D55D95FADCE2B3B /* AlarmKitScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE3F8893AE0658B5AFD3928C /* AlarmKitScheduler.swift */; };
-		33FADCED655202CC03DA3DE0 /* VaultDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E270E681606D89AAEA041E6 /* VaultDownloads.swift */; };
 		3404A95F5289C28C39A31B32 /* ReplyLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4F042DCC74F43A0E82C5DC4 /* ReplyLayoutTests.swift */; };
 		3437864E6AD2F3E01FA3D8B7 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5D9DE746B7D268AD71B7A2 /* Theme.swift */; };
 		346669CC3EA1309F1E3A20EE /* TopoAlarmMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = F54B18265182AC56C06E8B76 /* TopoAlarmMetadata.swift */; };
@@ -398,7 +397,6 @@
 		6EF0576A04E62FEF82FF89AE /* WatchSurfaceSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 649A32DB00E91758914258B0 /* WatchSurfaceSyncTests.swift */; };
 		6F02825CA98AAE1641E9E6DC /* ScreenSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E23900C549F79062FA7DB56B /* ScreenSampler.swift */; };
 		6F3E814CE593A8C5793F4894 /* DownloadWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE401C13B7D8F3D497875DFC /* DownloadWatchdog.swift */; };
-		6FB46136563FED2942CB8295 /* VaultDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E270E681606D89AAEA041E6 /* VaultDownloads.swift */; };
 		6FD2BBED8FC4830C431B78EE /* NoticeButtons.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDB8DED91A7A54479C7C00EE /* NoticeButtons.swift */; };
 		6FFC2A606C2D11468B8EFD30 /* ShareSheetModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6631EE45BF498BF29CE5CE56 /* ShareSheetModel.swift */; };
 		700C982AFF5C33B59E3FD31E /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08FD9C8BEFD319CC8ED56DAC /* Conversation.swift */; };
@@ -769,7 +767,6 @@
 		D6AB5EE02C1150D8EFF6070B /* GuestUnixSocketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33A135EBDC6DF3894F1DD9A6 /* GuestUnixSocketTests.swift */; };
 		D6B21E35ABDB17797604EA6D /* ThingsScreenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F592B69DE04DE4F58350FD32 /* ThingsScreenTests.swift */; };
 		D6DB53F016C8B9406265E2CF /* ActivityWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA4CB7BF63D17CDEEE9D8599 /* ActivityWatcher.swift */; };
-		D6EF93EF3E2A2F6A9B7D96F6 /* VaultDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E270E681606D89AAEA041E6 /* VaultDownloads.swift */; };
 		D72FD9EFCE8F73DCF0140AB5 /* RemoteCallRunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F76B5FB637F7AF97C95DC1CE /* RemoteCallRunnerTests.swift */; };
 		D74E84DA8AC0C3C3D51D016B /* WatchRelevance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88A745D155637B885D24CB95 /* WatchRelevance.swift */; };
 		D77BA930BEA6AA08E48E32DF /* Endpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 098BB03EEAD7C55B231DB749 /* Endpoint.swift */; };
@@ -1382,7 +1379,6 @@
 		9C955455A14DE2782BF21F17 /* GuestSleepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestSleepTests.swift; sourceTree = "<group>"; };
 		9C9A782EE9118805036640C7 /* ReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplayTests.swift; sourceTree = "<group>"; };
 		9E1559ACE3C45245A9A17244 /* TopoWidgetUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopoWidgetUITests.swift; sourceTree = "<group>"; };
-		9E270E681606D89AAEA041E6 /* VaultDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultDownloads.swift; sourceTree = "<group>"; };
 		9E624F2EA4D0E819F8FE0215 /* VaultHomeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultHomeTests.swift; sourceTree = "<group>"; };
 		9E76FB1A1AE01CF01D39D057 /* GuestMountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GuestMountTests.swift; sourceTree = "<group>"; };
 		9E773E285B12C717E7007D29 /* TopoWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TopoWidgets.entitlements; sourceTree = "<group>"; };
@@ -2102,7 +2098,6 @@
 				2692590D1320E8D8078ECB31 /* Tuning.swift */,
 				B8ABE048D225EE488FD18262 /* TurnImage.swift */,
 				5CE876705729DEEE11391AD2 /* TurnWork.swift */,
-				9E270E681606D89AAEA041E6 /* VaultDownloads.swift */,
 				82E8447D928AACA5D0B36ABD /* VaultHome.swift */,
 				CCC0910114D0F4D264253EC5 /* VaultMigration.swift */,
 				C6BCB70D375EC37F314FCB10 /* VaultMount.swift */,
@@ -3502,7 +3497,6 @@
 				390AF266B4889AC3039F0FD6 /* TurnImage.swift in Sources */,
 				22F325649D6479C61A306F49 /* TurnWork.swift in Sources */,
 				16A65C1EE942A8C1B0AA5AD4 /* URLFetch.swift in Sources */,
-				33FADCED655202CC03DA3DE0 /* VaultDownloads.swift in Sources */,
 				D35DC59EA573D68164A6E5B8 /* VaultHome.swift in Sources */,
 				9C4656ACA5CED95740060C72 /* VaultMigration.swift in Sources */,
 				A03A91385AAB3873EC901FF3 /* VaultMount.swift in Sources */,
@@ -3752,7 +3746,6 @@
 				7282453229ACCB29ADD7001B /* TurnImage.swift in Sources */,
 				7F8BA2FB70A0DF3A33D52F07 /* TurnWork.swift in Sources */,
 				54F81B7B5C5DE84908889A25 /* URLFetch.swift in Sources */,
-				D6EF93EF3E2A2F6A9B7D96F6 /* VaultDownloads.swift in Sources */,
 				84CE3B4140640A9E25A88D50 /* VaultHome.swift in Sources */,
 				243871CD8C2AB6177AE98A7C /* VaultMigration.swift in Sources */,
 				FBA9410F54F2A098BAF3B9C6 /* VaultMount.swift in Sources */,
@@ -4150,7 +4143,6 @@
 				7DCF2A9E6AFD219505430A89 /* TurnWork.swift in Sources */,
 				5A9D25043527BD44D0A2D57E /* URLFetch.swift in Sources */,
 				5085BBEFC04DEA12CCDB38DB /* Userland.swift in Sources */,
-				6FB46136563FED2942CB8295 /* VaultDownloads.swift in Sources */,
 				A114674D0988C85DD51AB003 /* VaultHome.swift in Sources */,
 				87114BB903BFC9DED6136990 /* VaultMigration.swift in Sources */,
 				86FEC849BD4916FBBA107211 /* VaultMount.swift in Sources */,

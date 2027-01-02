@@ -324,4 +324,25 @@ import TopoCoreTesting
         try await store.setRemote(nil)
         #expect(try await store.remote() == nil)
     }
+
+    @Test func thePlaceOfTheFolderIsSaidBesideTheRemote() async throws {
+        #expect(try await store.place() == nil)
+        let vault = try #require(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "My vault"]))
+        try await store.setPlace(vault)
+        #expect(try await store.place() == vault)
+        #expect(try await store.remote() == nil)
+        try await store.setPlace(.phone)
+        #expect(try await store.place() == .phone)
+    }
+
+    /// The record is any writer's to write, so what it names is never a way out of the vaults' folders.
+    @Test func aPlaceThatIsNoVaultsIsNone() async throws {
+        for path in [["com~apple~CloudDocs", "Obsidian", ".."], ["com~apple~CloudDocs", "Obsidian"], ["com~apple~CloudDocs", "Taxes", "2026"],
+                     ["..", "..", ".ssh"], ["com~apple~CloudDocs", "Obsidian", "a/../../b"], ["com~apple~CloudDocs", "Obsidian", ""],
+                     ["com~apple~CloudDocs", "Obsidian", "a", "b"]] {
+            #expect(VaultPlace.iCloudDrive(at: path) == nil, "\(path)")
+            #expect(VaultPlace(url: "icloud-drive:" + path.joined(separator: "/")) == nil, "\(path)")
+        }
+        #expect(VaultPlace(url: "https://example.com") == nil)
+    }
 }

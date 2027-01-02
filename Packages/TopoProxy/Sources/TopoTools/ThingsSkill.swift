@@ -1,6 +1,15 @@
 /// The skill that says how to make a Thing (`docs/things.md`).
 public enum ThingsSkill {
-    public static let phone = """
+    public static let phone = text(memory: "/home/topo/memory", now: "; `topo thing show NAME` reads it now", finish: "When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. For a change to one they already have, `topo thing list` says whether anything is wrong with it, and an open page is loaded again when its files change, so nothing need be put in front of them.")
+
+    /// `memory` is the whole path this hub links the memory at.
+    public static func hub(memory: String) -> String {
+        text(memory: memory, first: "\n\nBefore you make or change one, run `topo thing list`. If it says the memory cannot be reached, make nothing, there or anywhere else, and tell the person what it said.", finish: "When its files are written, run `topo thing list`: it reads them and says what is wrong with one. You cannot open a Thing on the person's screen from this Mac. Tell them its title and that it is among their Things, behind the grid button in Topo, once iCloud Drive has brought it to their phone, which can take a while. An open page is loaded again when its files change.")
+    }
+
+    /// `memory` is the folder's whole path: Claude Code has a memory directory of its own, and told only
+    /// of "the memory" a mind writes there.
+    private static func text(memory: String, first: String = "", now: String = "", finish: String) -> String { """
     ---
     name: things
     description: How to make, change and read a Thing, a page or small tool of the person's own that stays open beside the chat on their phone or iPad - a packing list, a tracker, a board, a dashboard, an interface over their agents, servers or home, or a web page they want kept there. Use whenever the person asks for a Thing, for something to keep open, tick off or glance at, or about one they have.
@@ -8,7 +17,7 @@ public enum ThingsSkill {
 
     # things
 
-    A Thing is the folder `/home/topo/memory/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.
+    A Thing is the folder `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.\(first)
 
     **Who does the work.** When you are the one talking with the person, you do not make or change a Thing yourself. Hand it to an agent, with your Agent tool and in the background, tell the person in a few words that it is under way, and stay free to answer them. How is yours to choose: a fork of yourself when what they want is in the conversation already, a new agent when a clean start is better, and the model and effort the work needs. Each Thing has one agent at a time. While one is at work on it, send that one anything more they ask for, with SendMessage, and never start a second. To pick the Thing up again later, go on with its last agent or start a new one, whichever suits, unless the person says. Tell the agent what they asked for in their words, the folder, that it is this Thing's agent, and to use this skill. What it reports is for you: check it, and tell the person what they need in your own words. Reading a Thing to answer a question, and changing a value in `data.json` they ask you to, you do yourself.
 
@@ -28,7 +37,7 @@ public enum ThingsSkill {
         await topo.save({items: [...]})       // keep a value; done when it is on the phone, and it syncs
         addEventListener('topo:data', e => draw(e.detail))   // it changed from outside the page
 
-    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, and write it to change what the page shows, which the open page is told of when the memory is next read; `topo thing show NAME` reads it now. Read it just before you write it, and keep the shape the page expects. A dashboard over something only you can reach is a page that draws `data.json`, and you refresh that file when they ask.
+    Load before the first save, show nothing they can tick or type into until `topo.load()` has answered, and always listen for `topo:data` and put its `detail` in place of the whole of what the page holds, null included: a save made from an older value than the one kept is refused (the promise rejects) and the event brings the one that stands, and a page that does not look at `detail` is loaded again on every change. Save when the person changes something, never on a timer, since each save is synced. `localStorage` is not kept. `data.json` is yours as well: read it to know what they have ticked, running `topo thing list` first so that it is as new as it can be, and write it to change what the page shows, which the open page is told of when the memory is next read\(now). Read it just before you write it, and keep the shape the page expects. A dashboard over something only you can reach is a page that draws `data.json`, and you refresh that file when they ask.
 
     **Connected:** a page of its own can ask web addresses itself, while it is open, once `thing.json` names each:
 
@@ -45,8 +54,8 @@ public enum ThingsSkill {
 
     Make it look like it belongs: system font, `color-scheme: light dark`, a viewport meta tag, targets at least 44 points tall, text at least 16 px in fields, no title of its own since the bar has it, and layouts that work from 300 to 700 points wide.
 
-    When its files are written, run `topo thing show NAME`: it reads the memory again and opens the Thing in front of the person, or says what is wrong with it. `topo thing list` lists them all. For a change to one they already have, `topo thing list` says whether anything is wrong with it, and an open page is loaded again when its files change, so nothing need be put in front of them.
+    \(finish)
 
     To take one away, delete its folder, when the person has asked for that.
-    """
+    """ }
 }
