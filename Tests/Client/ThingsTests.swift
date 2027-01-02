@@ -227,7 +227,6 @@ final class ThingsTests: XCTestCase {
     func testADeletedThingGoesAtOnceWithItsKeys() async throws {
         let vault = try folder(["things/a/index.html": "<p>", "things/b/index.html": "<p>"])
         let memory = memory(vault, ensureZone: { throw URLError(.notConnectedToInternet) })
-        memory.defaults = defaults()
         nonisolated(unsafe) var held: Set<String> = ["a https://old.example", "a https://new.example", "ab https://old.example"]
         nonisolated(unsafe) var refuses = true
         memory.keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { if refuses { throw CocoaError(.fileWriteNoPermission) }; held.remove($0) }, accounts: { Array(held) })
@@ -265,10 +264,9 @@ final class ThingsTests: XCTestCase {
             try Data(text.utf8).write(to: url)
         }
         let database = InMemoryRecordDatabase(), inDrive = drive.standardizedFileURL.path
-        let memory = Memory(directory: root.appending(path: "Vault", directoryHint: .isDirectory), store: MemoryStore(database: database), device: DeviceID("pad"),
+        let memory = Memory(directory: root.appending(path: "Vault", directoryHint: .isDirectory), store: MemoryStore(database: database), device: DeviceID("pad"), defaults: defaults(),
                             bookmarks: InMemoryBookmarkStore(), ubiquityRoot: drive, isUbiquitous: { $0.standardizedFileURL.path.hasPrefix(inDrive) },
                             warm: { _ in VaultDownloads.Report() }, ensureZone: {})
-        memory.defaults = defaults()
         nonisolated(unsafe) var held: Set<String> = ["a https://one.example", "b https://one.example"]
         memory.keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { held.remove($0) }, accounts: { Array(held) })
         await memory.sync()

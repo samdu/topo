@@ -231,10 +231,10 @@ final class Memory {
     @ObservationIgnored private var agentsKept = Date.distantPast
     /// The keys the Things were given, on a device that has them, for a deleted one's to go too.
     @ObservationIgnored var keys: ThingKeys?
-    /// The names of the deleted Things, as the folder tells of them. Those this device has taken the keys
-    /// and the guest's transcripts of are kept across launches.
+    /// The names of the deleted Things, as the folder tells of them.
     @ObservationIgnored private var deletions: Set<String> = []
-    @ObservationIgnored var defaults: UserDefaults = .standard
+    /// Those this device has taken the keys and the guest's transcripts of, kept across launches.
+    @ObservationIgnored private var tidied: Set<String> { didSet { defaults?.set(tidied.sorted(), forKey: Self.tidiedKey) } }
     private static let tidiedKey = "things.deletionsTidied"
     /// The login the memory is held under: a retry of the old copy's removal that lands after
     /// it ended keeps nothing (`removeStranded`).
@@ -266,6 +266,7 @@ final class Memory {
         placeChosen = defaults?.bool(forKey: Self.chosenKey) ?? false
         signedOut = defaults?.bool(forKey: Self.signedOutKey) ?? false
         placeSeen = defaults?.string(forKey: Self.seenKey).flatMap(VaultPlace.init(url:))
+        tidied = Set(defaults?.stringArray(forKey: Self.tidiedKey) ?? [])
         // The second is the one offer an earlier build made.
         answered = Set(defaults?.stringArray(forKey: Self.answeredKey) ?? [])
             .union(defaults?.bool(forKey: "memoryOfferAnswered") == true ? [Offer.obsidian.key] : [])
@@ -740,7 +741,7 @@ final class Memory {
     /// Takes the keys and the guest's transcripts of each deleted Thing, once; what is refused is tried at
     /// the next pass.
     private func tidyDeletions() async {
-        for slug in deletions where !(defaults.stringArray(forKey: Self.tidiedKey) ?? []).contains(slug) {
+        for slug in deletions.subtracting(tidied) {
             work.forget(slug)
             var isLeft = false
             do { try keys?.take(of: slug) } catch {
@@ -751,13 +752,13 @@ final class Memory {
                 isLeft = true
                 TopoLog(.tools).notice("a deleted Thing's transcripts were not all taken: \(error)")
             }
-            if !isLeft { defaults.set((defaults.stringArray(forKey: Self.tidiedKey) ?? []).filter { deletions.contains($0) } + [slug], forKey: Self.tidiedKey) }
+            if !isLeft { tidied = tidied.intersection(deletions).union([slug]) }
         }
     }
 
     /// One under a deleted name was deleted in its turn.
     private func retidy(_ slug: String) {
-        defaults.set((defaults.stringArray(forKey: Self.tidiedKey) ?? []).filter { $0 != slug }, forKey: Self.tidiedKey)
+        tidied.remove(slug)
     }
 
     /// Pins a Thing or puts it away, or takes either back, and says whether it was kept. It is on
