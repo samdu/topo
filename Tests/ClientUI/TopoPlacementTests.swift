@@ -170,8 +170,8 @@ final class TopoPlacementTests: XCTestCase {
         let before = try XCTUnwrap(ChatReading.chat(app)?.contentBottom, "the chat reports no scroll")
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let start = origin.withOffset(CGVector(dx: box.midX + offset.dx, dy: box.midY + offset.dy))
-        // Up the screen: the fixture is drawn from its top, so there is room to scroll that way.
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -250)))
+        // Down the screen: the chat opens at its end, so there is room to scroll that way.
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 250)))
         let deadline = Date().addingTimeInterval(5)
         var moved = ChatReading.chat(app)?.contentBottom ?? before
         while abs(moved - before) < 20, Date() < deadline {
@@ -186,18 +186,44 @@ final class TopoPlacementTests: XCTestCase {
         app.terminate()
     }
 
-    /// Scrolled far up a long transcript, the way back to the newest turn is offered in the pane,
-    /// beside the way to the keyboard; a press on it takes the transcript to its end, where it was
+    /// With the keyboard up the way back stands over the pane there too, and a press there takes the
+    /// transcript to its end.
+    func testTheWayBackIsOverThePaneWithTheKeyboardUp() throws {
+        let app = ChatReading.launch(transcript: "full", tuning: "", look: #"{"composer": {"jumpScreens": 0.25}}"#)
+        let microphone = ChatReading.microphone(app), jump = app.buttons["chat-jump"], transcript = app.scrollViews.firstMatch
+        XCTAssertTrue(microphone.waitForExistence(timeout: 60))
+        app.buttons["Type instead"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard")
+        // The chat opens at its end and the keyboard keeps it there. Up from there, by a finger that
+        // stays clear of the keyboard, which it would take down with it.
+        let end = try settled(app)
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.16))
+        for _ in 0..<2 { from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 200))) }
+        XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered with the keyboard up")
+        XCTAssertGreaterThan(try settled(app), end + 100, "the transcript did not go up")
+        XCTAssertEqual(jump.frame.midX, transcript.frame.midX, accuracy: 1, "not in the middle of the transcript")
+        XCTAssertLessThan(jump.frame.maxY, microphone.frame.minY, "not above the pane")
+        ChatReading.attach(app, "the way back over the keyboard", to: self)
+        jump.tap()
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: jump)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 10), .completed, "still offered after the press")
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the press put the keyboard away")
+        XCTAssertEqual(try settled(app), end, accuracy: 16, "the press did not take the transcript to its end")
+        app.terminate()
+    }
+
+    /// Scrolled far up a long transcript, the way back to the newest turn is offered over the
+    /// middle of its foot, above the pane; a press on it takes the transcript to its end, where it was
     /// before the scroll, and it goes. The scroll tells the chat of the line once each way, however
     /// many frames it took (`ChatReport.jumpCrossings`). The look's line is a quarter of a screen,
     /// so the fixture is long enough to cross it.
     func testTheWayBackAppearsFarUpAndTakesTheTranscriptToItsEnd() throws {
         let app = ChatReading.launch(transcript: "full", tuning: "", look: #"{"composer": {"jumpScreens": 0.25}}"#)
         XCTAssertTrue(ChatReading.microphone(app).waitForExistence(timeout: 60))
-        let jump = app.buttons["composer-jump"]
+        let jump = app.buttons["chat-jump"]
         let transcript = app.scrollViews.firstMatch
-        // A fixture is drawn from its top, so up the screen first, until the transcript's end stops
-        // coming up it: at most eight swipes, more than the fixture's length takes.
+        // The chat opens at its newest turn, with the stack's padding still under it, so up the screen
+        // first, until the transcript's end stops coming up it: at most eight swipes.
         let launched = try settled(app)
         var end = launched
         var swipes = 0
@@ -224,10 +250,10 @@ final class TopoPlacementTests: XCTestCase {
         XCTAssertTrue(jump.waitForExistence(timeout: 10), "not offered at the top")
         XCTAssertEqual(jump.label, "Jump to the newest message")
         XCTAssertGreaterThan(try settled(app), end + 100, "the transcript did not go up")
-        let keyboard = app.buttons["Type instead"]
-        XCTAssertGreaterThan(jump.frame.minX, keyboard.frame.maxX - 0.5, "not beside the way to the keyboard")
-        XCTAssertEqual(jump.frame.midY, keyboard.frame.midY, accuracy: 0.5, "not on the flank's line")
+        XCTAssertEqual(jump.frame.midX, transcript.frame.midX, accuracy: 1, "not in the middle of the transcript")
+        XCTAssertLessThan(jump.frame.maxY, ChatReading.microphone(app).frame.minY, "not above the pane")
 
+        ChatReading.attach(app, "the way back", to: self)
         jump.tap()
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: gone, object: jump)], timeout: 10), .completed,
                        "still offered after the press")
@@ -251,7 +277,8 @@ final class TopoPlacementTests: XCTestCase {
         let before = try XCTUnwrap(ChatReading.chat(app)), ran = try XCTUnwrap(before.runs)
         var at = try settled(app)
         for swipe in 0..<4 {
-            if swipe.isMultiple(of: 2) { transcript.swipeUp(velocity: .slow) } else { transcript.swipeDown(velocity: .slow) }
+            // The chat opens at its end, so the first is down the screen.
+            if swipe.isMultiple(of: 2) { transcript.swipeDown(velocity: .slow) } else { transcript.swipeUp(velocity: .slow) }
             let now = try settled(app)
             XCTAssertGreaterThan(abs(now - at), 50, "swipe \(swipe) did not move the transcript")
             at = now

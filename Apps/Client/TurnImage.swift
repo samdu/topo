@@ -136,7 +136,7 @@ struct PersonWords: View {
     var body: some View {
         if let image, let picture = picture(image) {
             VStack(alignment: .trailing, spacing: look.markdown.blockSpacing) {
-                if !image.before.isEmpty { words(image.before) }
+                if !image.before.isEmpty { words(image.before).blockOfRow() }
                 Image(decorative: picture, scale: 1, orientation: .up)
                     .resizable()
                     .scaledToFit()
@@ -146,10 +146,11 @@ struct PersonWords: View {
                     .accessibilityLabel("Image \(image.name)")
                     .accessibilityAddTraits(.isImage)
                     .mascotObstacle(bare)
-                if !image.after.isEmpty { words(image.after) }
+                    .blockOfRow()
+                if !image.after.isEmpty { words(image.after).blockOfRow() }
             }
         } else {
-            words(said)
+            words(said).blockOfRow()
                 .task(id: image?.path) {
                     guard let image, let files, let picture = await TurnImages.load(image, from: files) else { return }
                     loaded = (image.path, picture)
