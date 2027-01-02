@@ -211,9 +211,9 @@ final class Memory {
     @ObservationIgnored private var agentsKept = Date.distantPast
     /// The keys the Things were given, on a device that has them, for a deleted one's to go too.
     @ObservationIgnored var keys: ThingKeys?
-    /// The deleted Things, by when, as the folder tells of them, and those this device has taken the
-    /// keys and the guest's transcripts of.
-    @ObservationIgnored private var deletions: [String: Date] = [:]
+    /// The names of the deleted Things, as the folder tells of them. Those this device has taken the keys
+    /// and the guest's transcripts of are kept across launches.
+    @ObservationIgnored private var deletions: Set<String> = []
     @ObservationIgnored var defaults: UserDefaults = .standard
     private static let tidiedKey = "things.deletionsTidied"
     /// The login the memory is held under: a retry of the old copy's removal that lands after
@@ -616,15 +616,14 @@ final class Memory {
     /// Deletes a Thing for good, and says why it was not; nil is done, which one deleted already is. It
     /// is off the shelf at once, with no network too, and every device takes its own copy away as it syncs.
     func deleteThing(_ slug: String) async -> String? {
-        guard things.contains(where: { $0.slug == slug }) else { return deletions[slug] == nil ? "there is no Thing named \(slug)" : nil }
+        guard things.contains(where: { $0.slug == slug }) else { return deletions.contains(slug) ? nil : "there is no Thing named \(slug)" }
         // Its next write would be the start of another Thing.
         guard await !work.isAtWork(on: slug) else { return "an agent is at work on it; stop that first, or wait until it is done" }
         let out = things.filter { $0.slug == slug }
         things.removeAll { $0.slug == slug }
         // A read that is out has it still, and so has one that began while it went.
         landed += 1
-        let at = now()
-        guard await writing({ try await $0.deleteThing(slug, at: at) }) == true else {
+        guard await writing({ try await $0.deleteThing(slug) }) == true else {
             if isSignedIn(), !things.contains(where: { $0.slug == slug }) { things = (things + out).sorted(by: Thing.isBefore) }
             return "the memory's folder cannot be written to now"
         }
@@ -633,32 +632,34 @@ final class Memory {
         for path in keeps.keys where path.components.dropLast() == ["\(Thing.folder)", slug] {
             for answer in keeps.removeValue(forKey: path)?.answers ?? [] { answer(.gone) }
         }
-        deletions[slug] = at
+        deletions.insert(slug)
+        retidy(slug)
         await tidyDeletions()
         carryKeeps()
         return nil
     }
 
     /// Takes the keys and the guest's transcripts of each deleted Thing, once; what is refused is tried at
-    /// the next pass. Only those from before, since a Thing of the name may have been made since.
+    /// the next pass.
     private func tidyDeletions() async {
-        var tidied = (defaults.dictionary(forKey: Self.tidiedKey) as? [String: Date] ?? [:]).filter { deletions[$0.key] != nil }
-        for (slug, at) in deletions where tidied[slug].map({ $0 < at }) ?? true {
+        for slug in deletions where !(defaults.stringArray(forKey: Self.tidiedKey) ?? []).contains(slug) {
             work.forget(slug)
-            // No later than now, or one dated ahead would take what the next Thing of the name is given.
-            let last = min(at, now())
             var isLeft = false
-            do { try keys?.take(of: slug, upTo: last) } catch {
+            do { try keys?.take(of: slug) } catch {
                 isLeft = true
                 TopoLog(.tools).notice("a deleted Thing's keys were not all taken: \(error)")
             }
-            do { if let agents { try await Task.detached { try agents.forget(slug, upTo: last) }.value } } catch {
+            do { if let agents { try await Task.detached { try agents.forget(slug) }.value } } catch {
                 isLeft = true
                 TopoLog(.tools).notice("a deleted Thing's transcripts were not all taken: \(error)")
             }
-            if !isLeft { tidied[slug] = at }
+            if !isLeft { defaults.set((defaults.stringArray(forKey: Self.tidiedKey) ?? []).filter { deletions.contains($0) } + [slug], forKey: Self.tidiedKey) }
         }
-        if tidied != defaults.dictionary(forKey: Self.tidiedKey) as? [String: Date] { defaults.set(tidied, forKey: Self.tidiedKey) }
+    }
+
+    /// One under a deleted name was deleted in its turn.
+    private func retidy(_ slug: String) {
+        defaults.set((defaults.stringArray(forKey: Self.tidiedKey) ?? []).filter { $0 != slug }, forKey: Self.tidiedKey)
     }
 
     /// Pins a Thing or puts it away, or takes either back, and says whether it was kept. It is on

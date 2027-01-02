@@ -39,15 +39,14 @@ final class ThingAgentsTests: XCTestCase {
         VaultMirror(directory: vault, store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"))
     }
 
-    /// A deleted Thing's go from every session, and those of one made under its name since, or of another, stay.
+    /// A deleted Thing's go from every session, and another's stay.
     func testADeletedThingsTranscriptsGo() async throws {
-        try write("old", for: "things/packing: a list", "one", at: then)
-        try write("old", in: "S2", for: "things/packing: a list", "one", at: then)
-        try write("new", for: "things/packing: a list", "two", at: then.addingTimeInterval(20))
+        try write("one", for: "things/packing: a list", "one", at: then)
+        try write("one", in: "S2", for: "things/packing: a list", "one", at: then)
         try write("other", for: "things/other: a list", "one", at: then)
-        try agents.forget("packing", upTo: then.addingTimeInterval(10))
-        XCTAssertEqual(Set(agents.working().map(\.agent.id)), ["new", "other"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: session("S2").appending(path: "agent-old.meta.json").path))
+        try agents.forget("packing")
+        XCTAssertEqual(agents.working().map(\.agent.id), ["other"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: session("S2").appending(path: "agent-one.meta.json").path))
     }
 
     /// Kept once done or still for a minute, again when it has grown, and never for an agent of

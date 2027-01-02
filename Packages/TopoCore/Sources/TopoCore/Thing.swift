@@ -101,14 +101,14 @@ public struct Thing: Identifiable, Equatable, Sendable {
         }
         var folders = inFolder(texts)
         let rest = inFolder(others), dates = inFolder(changed)
-        let deleted = Set(ThingDeletion.read(texts).keys)
+        let deleted = ThingDeletion.read(texts)
         var away: Set<String> = []
         for path in unreadable where path.components.count == 3 && path.components[0] == folder && texts[path] == nil
             && [page, about, data].contains(path.components[2]) {
             folders[path.components[1], default: [:]][path.components[2]] = nil
             away.insert(path.components[1])
         }
-        // What is left where one was deleted is no Thing until it has a page or a name again.
+        // What an agent still at work left where one was deleted is no Thing.
         for slug in deleted where !away.contains(slug) && [page, about].allSatisfy({ folders[slug]?[$0] == nil && rest[slug]?[$0] == nil }) { folders[slug] = nil }
         return folders.map { slug, files in
             var thing = make(slug, files)
@@ -118,6 +118,7 @@ public struct Thing: Identifiable, Equatable, Sendable {
             if let one = [page, about, data].first(where: { thing.others[$0] != nil }), isSlug(slug) {
                 thing.trouble = "its \(one) is not text"
             } else if away.contains(slug), isSlug(slug) { thing.trouble = "some of its files are not on this device yet" }
+            if deleted.contains(slug) { thing.trouble = "a Thing named \(slug) was deleted, and that name is not used again, so this one is on no other device; its folder needs another name" }
             return thing
         }
             .sorted(by: isBefore)

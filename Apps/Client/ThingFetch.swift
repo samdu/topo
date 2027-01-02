@@ -14,8 +14,8 @@ struct ThingKeys: Sendable {
     var read: @Sendable (_ account: String) throws -> Data?
     var write: @Sendable (_ account: String, Data) throws -> Void
     var delete: @Sendable (_ account: String) throws -> Void
-    /// The name of each and when it was last given.
-    var accounts: @Sendable () throws -> [(name: String, given: Date)] = { [] }
+    /// The name of each.
+    var accounts: @Sendable () throws -> [String] = { [] }
 
     static let keychain: ThingKeys = {
         let identity = TopoIdentity.current
@@ -35,9 +35,7 @@ struct ThingKeys: Sendable {
                                               kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true] as CFDictionary, &found)
             if status == errSecItemNotFound { return [] }
             guard status == errSecSuccess, let items = found as? [[String: Any]] else { throw ControlSecrets.Failure(status: status) }
-            return items.compactMap { one in
-                (one[kSecAttrAccount as String] as? String).map { ($0, one[kSecAttrModificationDate as String] as? Date ?? .distantPast) }
-            }
+            return items.compactMap { $0[kSecAttrAccount as String] as? String }
         })
     }()
 
@@ -79,9 +77,9 @@ struct ThingKeys: Sendable {
         return ThingReach.Key.isItem(kept) ? nil : kept
     }
 
-    /// Takes every key a deleted Thing was given by then, those for addresses it no longer names too.
-    func take(of slug: String, upTo at: Date) throws {
-        for one in try accounts() where one.name.hasPrefix(slug + " ") && one.given <= at { try delete(one.name) }
+    /// Takes every key a deleted Thing was given, those for addresses it no longer names too.
+    func take(of slug: String) throws {
+        for name in try accounts() where name.hasPrefix(slug + " ") { try delete(name) }
     }
 
     func set(_ key: String?, of slug: String, for address: ThingAddress) throws {

@@ -222,19 +222,17 @@ final class ThingsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a/shelf.json").path))
     }
 
-    /// Off the shelf and out of the folder at once with no network, its keys from before with it, one for an
+    /// Off the shelf and out of the folder at once with no network, its keys with it, one for an
     /// address it no longer names too, and a page still open keeps nothing.
     func testADeletedThingGoesAtOnceWithItsKeys() async throws {
         let vault = try folder(["things/a/index.html": "<p>", "things/b/index.html": "<p>"])
         let memory = memory(vault, ensureZone: { throw URLError(.notConnectedToInternet) })
         memory.defaults = defaults()
-        nonisolated(unsafe) var held: [String: Date] = ["a https://old.example": .distantPast, "a https://new.example": .now + 3600, "ab https://old.example": .distantPast]
+        nonisolated(unsafe) var held: Set<String> = ["a https://old.example", "a https://new.example", "ab https://old.example"]
         nonisolated(unsafe) var refuses = true
-        memory.keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { if refuses { throw CocoaError(.fileWriteNoPermission) }; held[$0] = nil },
-                                accounts: { held.map { ($0.key, $0.value) } })
+        memory.keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { if refuses { throw CocoaError(.fileWriteNoPermission) }; held.remove($0) }, accounts: { Array(held) })
         await memory.sync()
         XCTAssertEqual(memory.things.map(\.slug).sorted(), ["a", "b"])
-        try await Task.sleep(for: .milliseconds(20))
         let why = await memory.deleteThing("a"), again = await memory.deleteThing("a"), none = await memory.deleteThing("c")
         XCTAssertNil(why)
         XCTAssertNil(again, "one that is gone is deleted")
@@ -247,7 +245,7 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(held.count, 3)
         refuses = false
         await memory.sync()
-        XCTAssertEqual(held.keys.sorted(), ["a https://new.example", "ab https://old.example"])
+        XCTAssertEqual(held, ["ab https://old.example"])
         XCTAssertEqual(memory.things.map(\.slug), ["b"])
     }
 

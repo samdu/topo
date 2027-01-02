@@ -102,12 +102,11 @@ final class HubMemoryTests: XCTestCase {
         let vault = vault(in: drive)
         for name in ["things/a/index.html", "things/a/.agents/one.jsonl", "things/b/index.html"] { try write("<p>", name, in: vault) }
         try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
-        try await Task.sleep(for: .milliseconds(20))
         // The second finds it done.
         for _ in 0..<2 { try await hub.delete("a") }
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
         let said = try text("things/a.deleted.json", in: vault)
-        XCTAssertNotNil(ThingDeletion(path: try XCTUnwrap(ThingDeletion.path(of: "a")), text: said))
+        XCTAssertEqual(ThingDeletion.read([try XCTUnwrap(ThingDeletion.path(of: "a")): said]), ["a"])
         let left = try await hub.things()
         XCTAssertEqual(left.map(\.slug), ["b"])
         for slug in ["c", "../b", ""] {

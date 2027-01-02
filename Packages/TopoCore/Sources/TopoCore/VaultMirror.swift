@@ -152,7 +152,7 @@ public actor VaultMirror {
         var seen = previous.heads
 
         var vault = try await read()
-        // First, so that what is left of a deleted Thing is not taken for the person's edits.
+        // First, so that what is left under a deleted Thing's name is not taken for the person's edits.
         try await settleDeletions(onDisk: &onDisk, previous: &previous, vault: &vault, unreadable: scan.unreadable, report: &report, at: now)
         seen = previous.heads
         var wanted = resolutions(onDisk: onDisk, previous: previous, vault: vault,
@@ -277,10 +277,10 @@ public actor VaultMirror {
 
     private func applyToDisk(vault: Vault, onDisk startingDisk: [VaultPath: String], previous: State) async throws -> Applied {
         var out = Applied(onDisk: startingDisk)
-        // A deletion read since this pass settled them, or one this folder would not give way to: the
-        // Thing's folder is as it was until the next pass has.
-        let held = Self.unsettled(vault: vault, onDisk: startingDisk)
-        func isHeld(_ path: VaultPath) -> Bool { held.contains { ThingDeletion.isOf($0, path) } }
+        // A deletion that came since this pass settled them: that Thing's folder and the word of it are
+        // left as they are until the next pass has.
+        let held = ThingDeletion.read(vault.files.mapValues(\.text)).subtracting(ThingDeletion.read(startingDisk))
+        func isHeld(_ path: VaultPath) -> Bool { held.contains { ThingDeletion.isOf($0, path) || ThingDeletion.path(of: $0) == path } }
         for (path, digest) in previous.files where isHeld(path) { out.state.files[path] = digest }
         for (path, heads) in previous.heads where isHeld(path) { out.state.heads[path] = heads }
 
@@ -799,55 +799,34 @@ public actor VaultMirror {
     // MARK: A Thing deleted for good
 
     private static let gonePrefix = ".topo-gone-"
-    /// In a folder on its way out, what is to be said beside it: one with this still in it was cut off.
-    private static let unsaid = ".topo-deleting"
 
-    /// Deletes a Thing: its folder is renamed out of the way, which is the moment it is deleted, and it is
-    /// said so where it was. All that is in `things/<slug>/` from then on is another Thing's. False when
-    /// it could not be, and then it is as it was.
-    public func deleteThing(_ slug: String, at now: Date = Date()) async throws -> Bool {
+    /// Deletes a Thing: says so beside its folder and renames the folder out of the way. False when it
+    /// could not be, and then it is as it was. Cut off between the two, it is deleted everywhere else,
+    /// and here it stands on the shelf as one that cannot be shown until it is deleted again.
+    public func deleteThing(_ slug: String) async throws -> Bool {
         guard let path = ThingDeletion.path(of: slug) else { return false }
-        return try await setAside(slug, saying: ThingDeletion(at: now).text, at: path)
-    }
-
-    private func setAside(_ slug: String, saying text: String, at said: VaultPath) async throws -> Bool {
-        try await inThings { things, cancellation in
+        return try await inThings { things, cancellation in
             try cancellation.check()
-            let gone = Self.gonePrefix + slug + "-" + UUID().uuidString
             var status = stat()
-            let isThere = fstatat(things, slug, &status, AT_SYMLINK_NOFOLLOW) == 0
-            if isThere {
-                let folder = openat(things, slug, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                if folder >= 0 {
-                    _ = Self.place(Data(text.utf8), as: Self.unsaid, in: folder)
-                    close(folder)
-                }
-                guard renameat(things, slug, things, gone) == 0 else { return false }
-            }
-            guard Self.place(Data(text.utf8), as: said.name, in: things) else {
-                if isThere { renameat(things, gone, things, slug) }
+            let wasSaid = fstatat(things, path.name, &status, AT_SYMLINK_NOFOLLOW) == 0
+            guard Self.place(Data(ThingDeletion.text.utf8), as: path.name, in: things) else { return false }
+            guard fstatat(things, slug, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return true }
+            let gone = Self.gonePrefix + UUID().uuidString
+            guard renameat(things, slug, things, gone) == 0 else {
+                if !wasSaid { _ = unlinkat(things, path.name, 0) }
                 return false
             }
-            if isThere { Self.empty(gone, in: things) }
+            Self.empty(gone, in: things)
             return true
         } ?? false
     }
 
-    /// Says what a deletion that was cut off had not, and takes away what one left. What will not go is
-    /// hidden and no part of the vault, and is tried again each time.
+    /// Takes away what a deletion left. What will not go is hidden and no part of the vault, and is tried
+    /// again each time.
     private func finishDeletions() async throws {
         _ = try await inThings { things, cancellation in
             for name in Self.names(in: things) where name.hasPrefix(Self.gonePrefix) {
                 try cancellation.check()
-                let slug = String(name.dropFirst(Self.gonePrefix.count).dropLast(37))
-                let folder = openat(things, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                if folder >= 0 {
-                    defer { close(folder) }
-                    if let said = ThingDeletion.path(of: slug), case .text(let text) = self.reading(Self.unsaid, in: folder), ThingDeletion(path: said, text: text) != nil {
-                        guard Self.place(Data(text.utf8), as: said.name, in: things) else { continue }
-                        _ = unlinkat(folder, Self.unsaid, 0)
-                    }
-                }
                 Self.empty(name, in: things)
             }
         }
@@ -877,7 +856,7 @@ public actor VaultMirror {
         return names
     }
 
-    /// Takes a folder away with all in it, following no link, its note of what is unsaid first. As much as will go.
+    /// Takes a folder away with all in it, following no link. As much as will go.
     private static func empty(_ name: String, in folder: Int32) {
         if unlinkat(folder, name, 0) == 0 { return }
         var inside = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
@@ -888,142 +867,50 @@ public actor VaultMirror {
         }
         guard inside >= 0 else { return }
         _ = fchmod(inside, 0o700)
-        _ = unlinkat(inside, unsaid, 0)
         for one in names(in: inside) { empty(one, in: inside) }
         close(inside)
         _ = unlinkat(folder, name, AT_REMOVEDIR)
     }
 
-    /// The Things whose deletion the store tells of and the folder does not.
-    private static func unsettled(vault: Vault, onDisk: [VaultPath: String]) -> Set<String> {
-        Set(ThingDeletion.read(vault.files.mapValues(\.text)).keys.filter { slug in
-            guard let path = ThingDeletion.path(of: slug) else { return false }
-            return onDisk[path] != vault.files[path]?.text
-        })
-    }
-
-    /// Brings the deletions the folder and the store tell of into step. No clock has a part in it:
-    /// - One the folder has and the store has not was made here. What is in the folder now came after it; every
-    ///   head the store has of the Thing came before, and is ended.
-    /// - One the store has and the folder never had is of the Thing that is in the folder, which goes.
-    /// - Two made apart are of the same Thing, and what either device has now came after.
+    /// A deleted Thing's name is never another's, so nothing under it is the vault's: what the store has
+    /// there is ended, whoever wrote it and whenever, and what the folder has there is never sent. Where
+    /// the word of it is new to this folder, the Thing this mirror had put there goes. Anything else there
+    /// is somebody's that was never synced, and stays where it is (`Thing.read` says why it is not shown).
     private func settleDeletions(onDisk: inout [VaultPath: String], previous: inout State, vault: inout Vault,
                                  unreadable: Set<VaultPath>, report: inout Report, at now: Date) async throws {
-        let stored = vault.files.mapValues(\.text)
-        for slug in Set(ThingDeletion.read(onDisk).keys).union(ThingDeletion.read(stored).keys).sorted() {
-            guard let path = ThingDeletion.path(of: slug), !unreadable.contains(path) else { continue }
-            let here = onDisk[path].flatMap { ThingDeletion(path: path, text: $0) == nil ? nil : $0 }
-            let there = stored[path].flatMap { ThingDeletion(path: path, text: $0) == nil ? nil : $0 }
-            let isKnown = here.map { previous.files[path] == digest($0) } ?? (previous.files[path] != nil)
-            let heads = vault.heads(of: path), known = previous.heads[path] ?? []
-
-            /// What the folder was shown of the Thing before is of another one. With a file of the new one
-            /// in the store already, what is here is beside it and not after it.
-            func begin() {
-                for path in previous.files.keys where ThingDeletion.isOf(slug, path) { previous.files[path] = nil }
-                for path in Set(previous.heads.keys).union(vault.knownPaths) where ThingDeletion.isOf(slug, path) {
-                    previous.heads[path] = vault.heads(of: path).contains { vault.notes[$0]?.isDeleted == false } ? nil : vault.heads(of: path)
+        let here = ThingDeletion.read(onDisk)
+        for slug in here.union(ThingDeletion.read(vault.files.mapValues(\.text))).sorted() {
+            guard let said = ThingDeletion.path(of: slug), !unreadable.contains(said) else { continue }
+            // Taken out of the folder by the person, which gives the name back. What is made under it next
+            // follows the ends of what was there.
+            if !here.contains(slug), previous.files[said] != nil {
+                for path in vault.knownPaths where ThingDeletion.isOf(slug, path) && vault.files[path] == nil { previous.heads[path] = vault.heads(of: path) }
+                continue
+            }
+            if !here.contains(slug) {
+                let isMine = previous.files.keys.contains { ThingDeletion.isOf(slug, $0) }
+                var isSaid = isMine ? try await deleteThing(slug) : false
+                if isSaid { report.removed += onDisk.keys.filter { ThingDeletion.isOf(slug, $0) } }
+                // With nothing of it here to take, it is only said.
+                if !isSaid, !isMine || !disk.fileExists(atPath: directory.appending(path: "\(Thing.folder)/\(slug)").path(percentEncoded: false)),
+                   case .done = try await coordinatedReplace(url(of: said), expecting: nil, with: ThingDeletion.text) { isSaid = true }
+                if isSaid { onDisk[said] = ThingDeletion.text } else {
+                    report.skipped.append("\(Thing.folder)/\(slug)")
+                    report.reasons["\(Thing.folder)/\(slug)"] = "was deleted on another device and could not be taken away here"
                 }
             }
-            func stand(_ text: String) {
-                onDisk[path] = text
-                previous.files[path] = digest(text)
-                previous.heads[path] = vault.heads(of: path)
-            }
-
-            switch (here, there) {
-            case (let here?, let there) where here != there && !isKnown && (there == nil || Set(heads) == Set(known)):
-                for file in vault.knownPaths where ThingDeletion.isOf(slug, file) {
-                    if try await end(file, heads: vault.heads(of: file), vault: &vault, at: now) { report.deleted.append(file) }
-                }
-                try Task.checkCancellation()
-                _ = try await noteWriter().write(here, to: path, after: heads, continuing: vault, at: now)
-                vault = try await read()
-                report.pushed.append(path)
-                begin()
-                stand(here)
-            case (let here?, let there?) where here == there:
-                // Said, and the pass that said it was cut off before it kept what it had shown the folder.
-                if !isKnown { begin(); stand(here) }
-            case (let here?, let there?):
-                let isLater = isKnown && heads.allSatisfy { head in known.allSatisfy { Self.isAfter(head, $0, in: vault) } }
-                if isLater {
-                    try await giveWay(slug, to: there, path: path, onDisk: &onDisk, previous: previous, vault: &vault, report: &report, at: now)
-                } else if case .done = try await coordinatedReplace(url(of: path), expecting: here, with: there) {
-                    onDisk[path] = there
-                }
-                guard onDisk[path] == there else { continue }
-                if heads.count > 1 {
-                    _ = try await noteWriter().write(there, to: path, after: heads, continuing: vault, at: now)
-                    vault = try await read()
-                }
-                if isLater || !isKnown { begin() }
-                stand(there)
-            case (nil, let there?) where !isKnown:
-                try await giveWay(slug, to: there, path: path, onDisk: &onDisk, previous: previous, vault: &vault, report: &report, at: now)
-                guard onDisk[path] == there else { continue }
-                begin()
-                stand(there)
-            default: break
-            }
-            guard there != nil || here != nil else { continue }
-            // One pushed by a device that had not read of the deletion as it wrote.
-            for file in vault.knownPaths where ThingDeletion.isOf(slug, file) {
-                let ends = vault.notes.values.filter { $0.path == file && $0.isDeleted && $0.nonce.hasPrefix(Self.gonePrefix) }.map(\.ref)
-                guard !ends.isEmpty else { continue }
-                let stale = vault.heads(of: file).filter { head in vault.notes[head]?.isDeleted == false && !ends.contains { Self.isAfter(head, $0, in: vault) } }
-                if try await end(file, heads: stale, vault: &vault, at: now) { report.deleted.append(file) }
-            }
-        }
-        // What would not give way is neither sent nor written over.
-        for slug in Self.unsettled(vault: vault, onDisk: onDisk) where previous.files[ThingDeletion.path(of: slug)!] == nil {
             for path in onDisk.keys where ThingDeletion.isOf(slug, path) { onDisk[path] = nil }
-            for path in previous.files.keys where ThingDeletion.isOf(slug, path) { previous.files[path] = nil }
-            report.skipped.append("\(Thing.folder)/\(slug)")
-            report.reasons["\(Thing.folder)/\(slug)"] = "was deleted on another device and could not be taken away here"
+            for path in vault.knownPaths where ThingDeletion.isOf(slug, path) {
+                let heads = vault.heads(of: path)
+                guard heads.contains(where: { vault.notes[$0]?.isDeleted == false }) else { continue }
+                try Task.checkCancellation()
+                _ = try await noteWriter().delete(path, after: heads, continuing: vault, at: now)
+                vault = try await read()
+                report.deleted.append(path)
+            }
+            // Until it is gone from here, what was put here is known to have been.
+            if onDisk[said] != nil { for path in previous.files.keys where ThingDeletion.isOf(slug, path) { previous.files[path] = nil } }
         }
-    }
-
-    /// The folder's Thing goes, for a deletion it had not heard of, and so do the heads this folder stood at.
-    private func giveWay(_ slug: String, to text: String, path: VaultPath, onDisk: inout [VaultPath: String], previous: State,
-                         vault: inout Vault, report: inout Report, at now: Date) async throws {
-        guard try await setAside(slug, saying: text, at: path) else { return }
-        for file in onDisk.keys where ThingDeletion.isOf(slug, file) {
-            onDisk[file] = nil
-            report.removed.append(file)
-        }
-        onDisk[path] = text
-        for file in vault.knownPaths where ThingDeletion.isOf(slug, file) {
-            let mine = Set(previous.heads[file] ?? [])
-            let stale = vault.heads(of: file).filter { mine.contains($0) && vault.notes[$0]?.isDeleted == false }
-            if try await end(file, heads: stale, vault: &vault, at: now) { report.deleted.append(file) }
-        }
-    }
-
-    /// Ends heads of one file, leaving any other as it is. Nothing for none that is live.
-    private func end(_ path: VaultPath, heads: [NoteRef], vault: inout Vault, at now: Date) async throws -> Bool {
-        let ending = Set(heads)
-        guard ending.contains(where: { vault.notes[$0]?.isDeleted == false }) else { return false }
-        try Task.checkCancellation()
-        let others = vault.heads(of: path).compactMap { ending.contains($0) ? nil : vault.notes[$0] }.filter { !$0.isDeleted }
-        let writer = try await noteWriter()
-        if let newest = others.max(by: { ($0.at, $0.ref) < ($1.at, $1.ref) }) {
-            _ = try await writer.write(newest.text, to: path, after: heads + [newest.ref], continuing: vault, at: newest.at)
-        } else {
-            _ = try await writer.delete(path, after: vault.heads(of: path), continuing: vault, at: now, nonce: Self.gonePrefix + UUID().uuidString)
-        }
-        vault = try await read()
-        return others.isEmpty
-    }
-
-    /// Whether `one` is `other` or was written by somebody who had seen it.
-    private static func isAfter(_ one: NoteRef, _ other: NoteRef, in vault: Vault) -> Bool {
-        var looked: Set<NoteRef> = [], next = [one]
-        while let ref = next.popLast() {
-            if ref == other { return true }
-            if looked.insert(ref).inserted { next += vault.notes[ref]?.parents ?? [] }
-        }
-        return false
     }
 
     /// What became of a `replace`.

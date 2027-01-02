@@ -24,7 +24,7 @@ public enum ThingsSkill {
 
     # things
 
-    A Thing is the folder `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.\(first)
+    A Thing is the folder `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens, and never one a deleted Thing had: `NAME.deleted.json` beside the folders says so, and another made under it reaches no other device. Its title can be the same. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.\(first)
 
     \(work)
 

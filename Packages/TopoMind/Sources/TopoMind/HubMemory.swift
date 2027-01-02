@@ -229,7 +229,7 @@ public actor HubMemory {
         let vault = try await vault()
         if try await !things(in: vault).contains(where: { $0.slug == slug }) {
             guard let path = ThingDeletion.path(of: slug), case .text(let said) = try await mirror(vault).contents(at: path),
-                  ThingDeletion(path: path, text: said) != nil else { throw Missing.noThing(slug) }
+                  ThingDeletion.read([path: said]).contains(slug) else { throw Missing.noThing(slug) }
             return
         }
         guard try await mirror(vault).deleteThing(slug) else { throw Missing.unwritten(slug, why: "its folder's name is no Thing's, or the memory cannot be written to now") }
