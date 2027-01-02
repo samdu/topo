@@ -99,8 +99,8 @@ public protocol Brain: Sendable {
     func unasked() async -> UnaskedWords?
     /// The model setting changed; a brain that holds a process may restart it once idle.
     func use(model: ClaudeModel) async
-    /// The turns about to be asked about and the log they are asked in, told before the lease is
-    /// judged for the ask, so a brain that brings something of theirs from the store (a file a
+    /// The turns about to be asked about and the log they are asked in, told before every ask of
+    /// words the brain did not hear ahead, and in `answerPending` before the lease is judged for it, so a brain that brings something of theirs from the store (a file a
     /// turn names) does it before the lease's last word rather than between that word and the ask.
     func prepare(_ answering: [Turn], context: [Turn]) async
     /// The compaction setting changed; a brain that holds a process may restart it once idle.

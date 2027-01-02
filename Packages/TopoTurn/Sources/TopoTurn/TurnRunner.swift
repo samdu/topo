@@ -378,7 +378,7 @@ public actor TurnRunner {
         }
         // The words are recorded with the brain, or it did not take them, before the turn is
         // bound: a bind that ran ahead of the record would leave `answer` to ask a second time.
-        _ = await hearing?.value
+        let heard = await hearing?.value == true
         Perf.mark("turn.person.saved")
         let replyNonce = Self.replyNonce(for: [person.ref])
         if person.at != at {
@@ -404,7 +404,13 @@ public actor TurnRunner {
         await progress?(.asking(person: person))
         do {
             // On a retry `before` already holds the recovered person turn; it is asked once.
-            let request = BrainRequest(context: before.ordered.filter { $0.ref != person.ref }, answering: [person],
+            let context = before.ordered.filter { $0.ref != person.ref }
+            // Words the brain has are with it already; any other turn it is made ready for first.
+            if !heard {
+                await brain.prepare([person], context: context)
+                try Task.checkCancellation()
+            }
+            let request = BrainRequest(context: context, answering: [person],
                                        parents: [person.ref], nonce: replyNonce, model: model)
             let reply = try await asked(request)
             Perf.mark("turn.brain.answered")
