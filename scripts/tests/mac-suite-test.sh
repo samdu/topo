@@ -283,10 +283,11 @@ is "green: four test actions, each without xcodebuild's diagnostics" \
 # for the pins it was resolved from and made afresh for any other, since Xcode 27.2 carries the
 # trait set of the last resolution into the next.
 is "green: every build and test of the project resolves its packages into build/packages" \
-  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj ' "$CALLS"):$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-clonedSourcePackagesDirPath build/packages( |$)' "$CALLS")" "11:11"
+  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj ' "$CALLS"):$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-clonedSourcePackagesDirPath build/packages( |$)' "$CALLS")" "10:10"
 # None looks in the login keychain for a package's credentials: its prompt has nobody to answer it.
 is "green: every build and test of the project keeps its package credentials out of the keychain" \
-  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-packageAuthorizationProvider netrc ' "$CALLS")" 11
+  "$(grep -cE '^xcodebuild (build|build-for-testing|test|test-without-building) -project Topo.xcodeproj .*-packageAuthorizationProvider netrc ' "$CALLS")" 10
+is "green: no suite builds the TV app" "$(grep -ciE 'TopoTV|tvOS' "$CALLS")" 0
 is "green: others compiles the simulator's sign-in, which only runs by hand" \
   "$(calls 'xcodebuild build-for-testing -project Topo.xcodeproj -scheme TopoSimulatorSignIn')" 1
 is "green: generation left the committed project as it was, and nothing gated it" "$(git -C "$tree" status --porcelain -- Topo.xcodeproj)" ""
@@ -335,7 +336,7 @@ suite device-moved others
 is "pins that moved: exits 0" "$status" 0
 is "pins that moved: built in a directory made afresh" "$(calls 'device-build over what was there')" 0
 is "pins that moved: the package state is made afresh" "$([ -e "$tree/build/packages/workspace-state.json" ] || echo afresh):$(cat "$tree/build/packages/Package.resolved" 2>/dev/null)" "afresh:$(pin two bbb)"
-is "pins that moved: every resolution of the suite came after the state was made afresh" "$(resolved "$(pin two bbb)"):$(calls 'packages=')" "7:7"
+is "pins that moved: every resolution of the suite came after the state was made afresh" "$(resolved "$(pin two bbb)"):$(calls 'packages=')" "6:6"
 # The same in each suite that resolves on its own: the state is fresh before its first resolution.
 pin three > "$pins"
 suite packages-unit topo_unit
