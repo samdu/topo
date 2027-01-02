@@ -198,7 +198,7 @@ final class TuningTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let memory = Memory(directory: directory.appendingPathComponent("Vault", isDirectory: true),
                             store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"),
-                            isSignedIn: { true }, ensureZone: {})
+                            ensureZone: {})
         let tuning = Tuning(defaults: defaults())
         tuning.set(.clearance, to: 30)
         var worn: Look?

@@ -328,11 +328,68 @@ import TopoCoreTesting
     @Test func thePlaceOfTheFolderIsSaidBesideTheRemote() async throws {
         #expect(try await store.place() == nil)
         let vault = try #require(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "My vault"]))
-        try await store.setPlace(vault)
+        try await store.setPlace(vault, by: DeviceID("phone"))
         #expect(try await store.place() == vault)
         #expect(try await store.remote() == nil)
-        try await store.setPlace(.phone)
+        try await store.setPlace(.phone, by: DeviceID("phone"), chosen: true)
         #expect(try await store.place() == .phone)
+    }
+
+    /// One setting for every device: a person's choice on any of them changes it, and nothing else does.
+    @Test func thePlaceIsOneSettingThatAPersonChanges() async throws {
+        let vault = try #require(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "My vault"]))
+        let other = try #require(VaultPlace.iCloudDrive(at: ["com~apple~CloudDocs", "Obsidian", "Memory"]))
+        let phone = DeviceID("phone"), pad = DeviceID("pad")
+        // A first launch chooses nothing, so a device already in a folder says it over that.
+        #expect(try await store.setPlace(.phone, by: pad) == .phone)
+        #expect(try await store.setPlace(vault, by: phone) == vault)
+        // Unasked nothing changes it, whoever set it.
+        #expect(try await store.setPlace(.phone, by: phone) == vault)
+        #expect(try await store.setPlace(other, by: phone) == vault)
+        // A person on either device changes it for both, Topo's own storage included.
+        #expect(try await store.setPlace(other, by: pad, chosen: true) == other)
+        #expect(try await store.setPlace(.phone, by: phone, chosen: true) == .phone)
+        #expect(try await store.setPlace(other, by: pad) == .phone)
+        #expect(try await store.setPlace(.phone, by: pad) == .phone)
+        #expect(try await store.setPlace(vault, by: phone) == .phone)
+        #expect(try await store.isInTopoByChoice())
+        // A choice said late does not undo one made since it: the pad had seen the vault set.
+        #expect(try await store.setPlace(other, by: pad, chosen: true, over: vault) == .phone)
+        #expect(try await store.setPlace(other, by: pad, chosen: true, over: .phone) == other)
+    }
+
+    /// A kind of place a later build adds is not taken for no setting by this one.
+    @Test func aPlaceThisBuildCannotReadStandsUntilAPersonChooses() async throws {
+        let base = InMemoryRecordDatabase()
+        var record = Record(type: VaultRemote.recordType, id: RecordID("memory/home"))
+        record["url"] = .string("github:someone/memory")
+        record["branch"] = .string("pad")
+        _ = try await base.save(record)
+        let store = MemoryStore(database: base)
+        #expect(try await store.setPlace(.phone, by: DeviceID("phone")) == nil)
+        #expect(try await base.fetch(RecordID("memory/home"))?.string("url") == "github:someone/memory")
+        #expect(try await store.setPlace(.phone, by: DeviceID("phone"), chosen: true) == .phone)
+    }
+
+    /// Two devices saying at once: the word that lost is judged again over the one that won.
+    @Test func aFolderSaidMeanwhileStands() async throws {
+        let vault = try #require(VaultPlace.iCloudDrive(at: ["iCloud~md~obsidian", "Documents", "My vault"]))
+        final class Racing: ForwardingDatabase, @unchecked Sendable {
+            let base: any RecordDatabase
+            private let vault: VaultPlace
+            private let lock = NSLock()
+            private var raced = false
+            init(_ base: any RecordDatabase, _ vault: VaultPlace) { (self.base, self.vault) = (base, vault) }
+            func save(_ records: [Record], through base: any RecordDatabase) async throws -> [Record] {
+                if lock.withLock({ defer { raced = true }; return !raced }) {
+                    try await MemoryStore(database: base).setPlace(vault, by: DeviceID("phone"))
+                }
+                return try await base.save(records)
+            }
+        }
+        let base = InMemoryRecordDatabase()
+        try await MemoryStore(database: Racing(base, vault)).setPlace(.phone, by: DeviceID("pad"))
+        #expect(try await MemoryStore(database: base).place() == vault)
     }
 
     /// The record is any writer's to write, so what it names is never a way out of the vaults' folders.

@@ -228,6 +228,13 @@ public actor VaultMirror {
         }
     }
 
+    /// Takes away what a write or a deletion cut off left in a folder that is not synced here, where no
+    /// pass does.
+    public func sweep() async throws {
+        try await sweepScratch()
+        try await finishDeletions()
+    }
+
     /// Takes away the scratch names a killed pass left behind. Its own coordinated write, not
     /// something done inside the scan's read: taking a name out of the folder is a change to it
     /// whoever else has it open is owed, and every one of them is a mutation with the
@@ -783,10 +790,18 @@ public actor VaultMirror {
     /// something this could not read, which are not absences, among them those that are files but
     /// not text (`others`), each with a stamp that changes as it does. Hidden names are left out,
     /// and a folder that is not there holds nothing. `changed` is when each file was last written on
-    /// this device, which for one that was synced is when it came.
+    /// this device, which for one that was synced is when it came. A file iCloud Drive has taken off
+    /// this device is one it cannot read: coordinating the folder brings none of them
+    /// (`VaultDownloads` does).
     public func texts(under folder: VaultPath) async throws
         -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], changed: [VaultPath: Date]) {
         try await coordinatedRead(url(of: folder)) { _ in
+            #if os(macOS)
+            // In a process that brings what it opens, each such file would be waited for in turn,
+            // for as long as the network takes.
+            setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+            defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT) }
+            #endif
             let scan = try self.walkTree(under: folder)
             var changed: [VaultPath: Date] = [:]
             for path in [scan.files.keys.map { $0 }, scan.others.keys.map { $0 }].joined() {
@@ -957,6 +972,97 @@ public actor VaultMirror {
         case .gone: return .changed(nil)
         case .different(let current): return .changed(current)
         case .blocked(let why): return .blocked(why)
+        }
+    }
+
+    /// Settles what two devices wrote of one file at once in a folder iCloud Drive carries. iCloud
+    /// shows one on every device and keeps the other as a version nobody sees; each of those is
+    /// written beside the file under a conflict copy's name, and only then taken from the versions.
+    /// One that cannot be read, or whose copy cannot be written, stays a version for the next look,
+    /// holds back none of the others, and is answered with why.
+    /// The name is made of what the version itself says, so two devices settling one make one copy.
+    /// Hidden files are left alone, as everywhere.
+    public func settleConflicts(_ versions: @escaping @Sendable (URL) -> [ConflictVersion] = ConflictVersion.unresolved) async throws -> Settled {
+        var settled = Settled()
+        for path in conflicted(versions) {
+            for version in versions(url(of: path)) {
+                try Task.checkCancellation()
+                do {
+                    if let copy = try await settle(version, of: path) { settled.kept.append(copy) }
+                } catch let error as CancellationError {
+                    throw error
+                } catch {
+                    settled.left[path] = "\(error)"
+                }
+            }
+        }
+        return settled
+    }
+
+    /// What a look at the versions did: the copies written, and the files with one that is a version still.
+    public struct Settled: Sendable, Equatable {
+        public var kept: [VaultPath] = []
+        public var left: [VaultPath: String] = [:]
+
+        /// What there is to say of those left, or nil.
+        public var complaint: String? {
+            guard let (path, why) = left.min(by: { $0.key < $1.key }) else { return nil }
+            let more = left.count > 1 ? ", and of \(left.count - 1) more" : ""
+            return "what another device wrote of \(path.string)\(more) is not kept beside it yet, and iCloud holds it still: \(why)"
+        }
+    }
+
+    private struct CopyRefused: Error, CustomStringConvertible {
+        var copy: VaultPath
+        var description: String { "\(copy.string) could not be written" }
+    }
+
+    /// The copy written, or nil where the folder held the text already.
+    private func settle(_ version: ConflictVersion, of path: VaultPath) async throws -> VaultPath? {
+        let data = try await Self.coordinated(version.url, reading: true, options: 0) { url, _ in try version.read(url) }
+        let beside = try await siblings(of: path)
+        var held = try await self.data(at: path, most: .max) == data
+        for copy in beside where !held && ConflictCopy.isCopy(copy, of: path) {
+            held = try await self.data(at: copy, most: .max) == data
+        }
+        var kept: VaultPath?
+        if !held {
+            let copy = ConflictCopy.path(of: path, device: DeviceID(version.device), at: version.date, avoiding: beside)
+            guard try await create(copy, holding: data) else { throw CopyRefused(copy: copy) }
+            kept = copy
+        }
+        try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { _, cancellation in
+            try cancellation.check()
+            try version.settle()
+        }
+        return kept
+    }
+
+    private func conflicted(_ versions: (URL) -> [ConflictVersion]) -> [VaultPath] {
+        let root = plainPath(directory)
+        guard let walk = disk.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
+        return walk.compactMap { found -> VaultPath? in
+            guard let url = found as? URL, (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  plainPath(url).hasPrefix(root + "/"), !versions(url).isEmpty else { return nil }
+            return VaultPath(String(plainPath(url).dropFirst(root.count + 1)))
+        }.sorted()
+    }
+
+    /// The files in the folder `path` is in.
+    private func siblings(of path: VaultPath) async throws -> [VaultPath] {
+        let folder = url(of: path).deletingLastPathComponent()
+        return try await coordinatedRead(folder) { url in
+            try FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false)).map { path.sibling(named: $0) }
+        }
+    }
+
+    /// Writes a file that is not there; false where something is, or it could not be written.
+    private func create(_ path: VaultPath, holding data: Data) async throws -> Bool {
+        try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { url, cancellation in
+            guard let folder = try self.openFolder(of: url) else { return false }
+            defer { close(folder) }
+            guard case .missing = self.reading(url.lastPathComponent, in: folder) else { return false }
+            return try Self.place(data, as: url.lastPathComponent, in: folder, check: cancellation.check)
         }
     }
 
@@ -1231,6 +1337,11 @@ public actor VaultMirror {
 
     /// The shape on disk. A state this cannot read is an empty one, which
     /// costs a conflict copy for anything edited since rather than an edit.
+    /// The digest each file had in a baseline, by path, or none where it is not one.
+    static func digests(inBaseline data: Data) -> [String: String] {
+        (try? JSONDecoder().decode(StoredState.self, from: data)).flatMap { $0.version == 1 ? $0.files : nil } ?? [:]
+    }
+
     private struct StoredState: Codable {
         var version: Int
         var files: [String: String]

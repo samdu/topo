@@ -96,10 +96,10 @@ final class ThingsTests: XCTestCase {
 
     // MARK: Keeping
 
-    private func memory(_ directory: URL, signedIn: @escaping @Sendable () -> Bool = { true },
+    private func memory(_ directory: URL,
                         ensureZone: @escaping @Sendable () async throws -> Void = {}, login: LoginLife? = nil) -> Memory {
         Memory(directory: directory, store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"),
-               isSignedIn: signedIn, ensureZone: ensureZone, login: login ?? LoginLife())
+               ensureZone: ensureZone, login: login ?? LoginLife())
     }
 
     private func folder(_ files: [String: String]) throws -> URL {
@@ -247,6 +247,49 @@ final class ThingsTests: XCTestCase {
         await memory.sync()
         XCTAssertEqual(held, ["ab https://old.example"])
         XCTAssertEqual(memory.things.map(\.slug), ["b"])
+    }
+
+    /// In the folder iCloud Drive carries, which no sync runs on: what a deletion cut off left is emptied
+    /// as the app opens, and one deleted elsewhere whose folder is here still is said to be, loses its
+    /// keys, and can be deleted again. Nothing is kept aside or sent. Mutant: no `finishDeletions` in `sweep`.
+    func testADeletionInASharedFolder() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "topo-things-shared-\(UUID().uuidString)", directoryHint: .isDirectory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let drive = root.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory)
+        let shared = drive.appending(path: "iCloud~md~obsidian/Documents/Memory", directoryHint: .isDirectory)
+        for (path, text) in ["things/a/index.html": "<p>", "things/b/index.html": "<p>", "things/a.deleted.json": "{\"deleted\":true}\n",
+                             "things/c/data.json": "[1]", "things/c.deleted.json": "{\"deleted\":true}\n",
+                             "things/.topo-gone-1/index.html": "<p>", "things/.topo-gone-1/.agents/one.jsonl": "{}"] {
+            let url = shared.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let database = InMemoryRecordDatabase(), inDrive = drive.standardizedFileURL.path
+        let memory = Memory(directory: root.appending(path: "Vault", directoryHint: .isDirectory), store: MemoryStore(database: database), device: DeviceID("pad"),
+                            bookmarks: InMemoryBookmarkStore(), ubiquityRoot: drive, isUbiquitous: { $0.standardizedFileURL.path.hasPrefix(inDrive) },
+                            warm: { _ in VaultDownloads.Report() }, ensureZone: {})
+        memory.defaults = defaults()
+        nonisolated(unsafe) var held: Set<String> = ["a https://one.example", "b https://one.example"]
+        memory.keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { held.remove($0) }, accounts: { Array(held) })
+        await memory.sync()
+        let refusal = await memory.keepInICloudDrive(shared)
+        XCTAssertNil(refusal)
+        await memory.sync()
+        XCTAssertNotNil(memory.home.scope)
+        XCTAssertEqual(memory.things.map(\.slug).sorted(), ["a", "b"], "saved data alone is no Thing")
+        XCTAssertEqual(memory.things.first { $0.slug == "a" }?.trouble?.contains("delete it again"), true)
+        XCTAssertNil(memory.things.first { $0.slug == "b" }?.trouble)
+        XCTAssertEqual(held, ["b https://one.example"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appending(path: "things/.topo-gone-1").path))
+
+        let why = await memory.deleteThing("a")
+        XCTAssertNil(why)
+        await memory.sync()
+        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+        let left = try FileManager.default.contentsOfDirectory(atPath: shared.appending(path: "things").path)
+        XCTAssertEqual(left.sorted(), ["a.deleted.json", "b", "c", "c.deleted.json"])
+        let sent = try await MemoryStore(database: database).read()
+        XCTAssertTrue(sent.files.isEmpty)
     }
 
     func testTheToolDeletesAndSaysWhyNot() async throws {
@@ -576,15 +619,16 @@ final class ThingsTests: XCTestCase {
         XCTAssertEqual(answers, [.gone], "answered once")
     }
 
-    /// A login found gone, with no sign-out made here, takes the Things as it takes the folder.
-    func testALoginFoundGoneLeavesNoThing() async throws {
+    /// The Things are the person's and not the login's: a device never signed in to Claude shows them,
+    /// and one they signed out of does not until they sign in there again.
+    func testThingsNeedNoClaudeLogin() async throws {
         let vault = try folder(["things/a/index.html": "<p>"])
-        let login = Flag()
-        login.isOn = true
-        let memory = memory(vault, signedIn: { login.isOn })
+        let memory = memory(vault)
+        MemoryWake.follow(signedIn: false, memory: memory)
+        defer { MemoryWake.remove() }
         await memory.sync()
-        XCTAssertEqual(memory.things.count, 1)
-        login.isOn = false
+        XCTAssertEqual(memory.things.map(\.slug), ["a"])
+        memory.forget()
         await memory.sync()
         XCTAssertEqual(memory.things, [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.path))

@@ -207,7 +207,8 @@ struct ThingsBeside<Chat: View>: View {
                                                       transcript: { await memory.transcript(of: $0) },
                                                       file: { await memory.file($0, of: $1) },
                                                       place: { await memory.place($0, pinned: $1, archived: $2) },
-                                                      delete: { await memory.deleteThing($0) }))
+                                                      delete: { await memory.deleteThing($0) },
+                                                      hidesElsewhere: memory.home.scope == nil))
             .environment(memory.work)
     }
 

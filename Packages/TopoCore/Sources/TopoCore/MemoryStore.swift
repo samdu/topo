@@ -91,21 +91,40 @@ public struct MemoryStore: Sendable {
         try await database.fetch(VaultPlace.recordID)?.string("url").flatMap(VaultPlace.init(url:))
     }
 
-    /// Records where the folder is; nothing is written when the record says so already.
-    public func setPlace(_ place: VaultPlace) async throws {
-        try await set(VaultRemote(url: place.url), at: VaultPlace.recordID)
+    /// Whether a person has set the memory to Topo's own storage, which a first launch has not.
+    public func isInTopoByChoice() async throws -> Bool {
+        try await database.fetch(VaultPlace.recordID)?.string("url") == VaultPlace.phoneChosen
     }
 
-    private func set(_ remote: VaultRemote, at id: RecordID) async throws {
+    /// Sets where the memory is for every device of the person's, and answers what is set after. It is
+    /// one setting for the account: `chosen` is a person's choice on `device` just now, and the one
+    /// thing that changes a setting made. Unasked, a device only fills in one nobody has made, which
+    /// the storage a device begins on is not. A value this build cannot read is a setting too.
+    ///
+    /// `over` is the setting the person had seen: a choice said late does not undo one made since.
+    @discardableResult
+    public func setPlace(_ place: VaultPlace, by device: DeviceID, chosen: Bool = false, over seen: VaultPlace? = nil) async throws -> VaultPlace? {
+        let url = place == .phone && chosen ? VaultPlace.phoneChosen : place.url
+        return try await set(VaultRemote(url: url, branch: device.rawValue), at: VaultPlace.recordID) { found in
+            guard let said = found.string("url"), said != url else { return found.string("url") != nil }
+            if chosen, let seen, let other = VaultPlace(url: said), other != seen, other != place { return true }
+            return !chosen && (said != VaultPlace.phone.url || place == .phone)
+        }.string("url").flatMap(VaultPlace.init(url:))
+    }
+
+    /// Nothing is written over a record that `stands`, asked of each version read. Answers the
+    /// record as it is after.
+    @discardableResult
+    private func set(_ remote: VaultRemote, at id: RecordID, unless stands: (Record) -> Bool = { _ in false }) async throws -> Record {
         for _ in 0..<4 {
             let found = try await database.fetch(id)
-            if let found, found.string("url") == remote.url, found.string("branch") == remote.branch { return }
+            if let found, stands(found) { return found }
+            if let found, found.string("url") == remote.url, found.string("branch") == remote.branch { return found }
             var record = found ?? Record(type: VaultRemote.recordType, id: id)
             record["url"] = .string(remote.url)
             record["branch"] = .string(remote.branch)
             do {
-                _ = try await database.save(record)
-                return
+                return try await database.save(record)
             } catch RecordDatabaseError.serverRecordChanged {
                 continue
             }
