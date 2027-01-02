@@ -58,7 +58,7 @@ final class ReaderPlaceTests: XCTestCase {
     /// Runs `each` for all of these at once, `limit` at a time, in windows of their own: what they take is
     /// nearly all waiting for a layout to settle, which one does no slower beside others. Each has a `Pane` of
     /// its own and finds its window there, `window` being the last one opened.
-    /// Not for a turn of the device: several animated at once leave rows unmade that one alone does not.
+    /// Not for turns of the device: one at times leaves rows unmade, and several at once do so every time (#1328).
     private func atOnce<Case: Sendable>(_ cases: [Case], limit: Int = 5, _ each: @escaping @MainActor (Case) async throws -> Void) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for (i, one) in cases.enumerated() {
