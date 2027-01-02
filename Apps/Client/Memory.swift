@@ -3,31 +3,26 @@ import Foundation
 import Observation
 import TopoAuth
 import TopoCore
+import UIKit
 
-/// The memory as the phone keeps it: a folder of markdown mirrored both ways against the store,
-/// so the person reads and writes the memory as plain files and a sync is what carries their work
-/// to the other devices and brings back what those devices did.
+/// The memory as this device has it: a folder of markdown the person, Obsidian and the mind read and
+/// write as plain files.
 ///
-/// The folder has two homes. `<Documents>/Vault` is the one every phone has from the first launch:
-/// Files shows it under On My iPhone › Topo and any editor that opens documents in place reads and
-/// writes it. The other is a folder in iCloud Drive the person picked, which Obsidian opens on the
-/// phone and iCloud Drive carries to their Macs. Which one it is, is `home`; everything else here
-/// is the same either way, and the mirror, the revisions and the store do not know the difference.
+/// The folder has two homes, and `home` says which. `<Documents>/Vault` is the one every device has
+/// from the first launch: Files shows it under On My iPhone › Topo, and it is mirrored both ways
+/// against the store. The other is a folder in iCloud Drive the person picked, which every device of
+/// theirs and Obsidian open: it is the only copy, iCloud Drive carries it, and nothing of it goes to
+/// the store or comes from it.
 ///
-/// One mirror for the app and one sync at a time: a request arriving during a pass is served by
-/// one more pass after it rather than by a second mirror, since two syncs over one folder would
-/// each read what the other was halfway through writing. Every cue is the same call — the
-/// foreground, each pass of the answering loop, a reply landing, a silent push saying a revision
-/// was written — so how often the folder is current is a question about the cues and not about
-/// this.
+/// One pass at a time: a request arriving during one is served by one more after it, since two over
+/// one folder would each read what the other was halfway through writing. Every cue is the same call:
+/// the foreground, each pass of the answering loop, a reply landing, a silent push saying a revision
+/// was written.
 ///
-/// Sign-out takes the folder away. The memory is the person's and lives in their iCloud; a phone
-/// that is signed out keeps no copy of it. A sync still in flight at that moment is cancelled: it
-/// stops at the last thing it did and writes nothing after it, and the folder goes once it has
-/// stopped, so a pass cannot put a file back after the folder was taken away. Nor can a later cue: the mirror runs only while this
-/// device holds a login, the same condition the harness answers under, and a cue arriving without
-/// one — a foreground, a launch as a viewer — takes away any folder it finds instead of filling
-/// one, so an interrupted sign-out settles at the next cue rather than standing.
+/// It needs no Claude login, since the memory is the person's and what reaches it is their Apple
+/// Account. A sign-out here is the one thing that ends it: the folder in this app's container and
+/// the grant of a picked one go, and a mark kept until the next sign-in stops every cue after it. A
+/// pass in flight then is cancelled, stops at the last thing it did, and the folder goes once it has.
 @MainActor
 @Observable
 final class Memory {
@@ -73,27 +68,34 @@ final class Memory {
     /// What the last move did, and what it left behind. A source that would not empty after the
     /// commit is reported here and never rolled back, since the home has moved.
     private(set) var stranded: Stranded?
-    /// A move in flight, and the last one to fail. The settings screen reads both.
-    private(set) var moving = false
+    /// A move in flight, or one getting ready to begin, and the last one to fail. The settings screen
+    /// reads both.
+    var isMoving: Bool { moving || preparing }
+    private var moving = false
+    private var preparing = false
     private(set) var moveError: String?
     /// What the last warm-up of an iCloud Drive folder asked for and got.
     private(set) var lastDownloads: VaultDownloads.Report?
 
     struct Stranded: Equatable {
-        /// The folder the move carried the vault out of.
+        /// The app's own folder, the only one a move empties: other devices work in one in iCloud Drive.
         var folder: URL
-        /// The URL access has to be started on to reach it, which is the one the grant was given
-        /// on. Carried here and not read off the home, because by the time this stands the home
-        /// is the *other* folder: the way back leaves a stranded folder in iCloud Drive and a
-        /// home with no scope at all, so a retry that asked the home would reach nothing.
-        var scope: URL?
         /// Files the move carried and could not take away — never a name it skipped on purpose,
         /// which was the person's and is not the memory's to remove.
         var names: [String]
-        /// Whether that folder is the app's own, which is what the line says and what decides
-        /// whether the folder itself may go once it is empty.
-        var isLocal: Bool
     }
+
+    /// Whether the person signed out of Claude here and has not signed in since. Kept across launches.
+    private(set) var signedOut: Bool
+    /// The folder in iCloud Drive the person's other devices keep the memory in, while this one is
+    /// not in it.
+    private(set) var elsewhere: VaultPlace?
+    /// The person's other devices that could hold the memory, asked for while it is on this one alone.
+    private(set) var others: [String] = []
+    /// The offers the person has answered, each once.
+    private var answered: Set<String>
+    /// What was kept of two devices' edits of one file at once, by this launch.
+    private(set) var conflicts: [VaultPath] = []
 
     /// The look the vault's own `look.json` makes, read after every pass that reached the end of
     /// itself, and the compiled look until one says otherwise. The app hands it to the
@@ -162,11 +164,15 @@ final class Memory {
 
     private let store: MemoryStore
     private let device: DeviceID
-    private let isSignedIn: @Sendable () -> Bool
+    private let defaults: UserDefaults?
+    private let devices: @Sendable () async throws -> [Device]
+    private let versions: @Sendable (URL) -> [ConflictVersion]
     private let bookmarks: any VaultBookmarkStore
     private let ubiquityRoot: URL?
     private let isUbiquitous: @Sendable (URL) -> Bool
     private let warm: @Sendable (URL) async -> VaultDownloads.Report
+    /// The same for a folder about to be moved into or out of, whose every file has to be here.
+    private let fetch: @Sendable (URL) async -> VaultDownloads.Report
     private let ensureZone: @Sendable () async throws -> Void
     private let now: @Sendable () -> Date
     private var mirror: VaultMirror?
@@ -199,32 +205,71 @@ final class Memory {
     /// it writing to the screen, and stops one login's cleanup taking away the next one's
     /// folder.
     private var generation = 0
+    /// The place this launch has said the folder is in, when the record was last asked, and whether
+    /// the person has chosen a place that is not said yet (`sayPlace`).
+    private var placeSaid: VaultPlace?
+    private var placeAsked = Date.distantPast
+    private var placeChosen: Bool { didSet { defaults?.set(placeChosen, forKey: Self.chosenKey) } }
+    /// The setting as this device last heard it, which is what a choice made here is made over.
+    private var placeSeen: VaultPlace? { didSet { defaults?.set(placeSeen?.url, forKey: Self.seenKey) } }
+    /// Advanced as the home moves and at a sign-out, so an answer about the one before is dropped.
+    private var homes = 0
+    /// Whether the memory is set to Topo's own storage while this device is in a folder.
+    private var follows = false
+    /// Offers to join put off until the next launch: the setting stands, so it is asked again.
+    private var putOff: Set<String> = []
+    @ObservationIgnored private var placing: Task<Void, Never>?
+    /// The folder whose cut-off writes have been taken away by this launch.
+    private var swept: URL?
+    /// Why it could not be said, for the diagnostics row: a Mac then goes on working in the old folder.
+    private var placeError: String?
     /// Where the guest's agents are, on a device that has a guest, and when what they wrote was
     /// last kept.
     @ObservationIgnored var agents: ThingAgents? { didSet { work.agents = agents } }
     /// Which Things have an agent at work, and which had one.
     @ObservationIgnored let work = ThingWork()
     @ObservationIgnored private var agentsKept = Date.distantPast
+    /// The keys the Things were given, on a device that has them, for a deleted one's to go too.
+    @ObservationIgnored var keys: ThingKeys?
+    /// The names of the deleted Things, as the folder tells of them.
+    @ObservationIgnored private var deletions: Set<String> = []
+    /// Those this device has taken the keys and the guest's transcripts of, kept across launches.
+    @ObservationIgnored private var tidied: Set<String> { didSet { defaults?.set(tidied.sorted(), forKey: Self.tidiedKey) } }
+    private static let tidiedKey = "things.deletionsTidied"
     /// The login the memory is held under: a retry of the old copy's removal that lands after
     /// it ended keeps nothing (`removeStranded`).
     private let login: LoginLife
     /// What `removeStranded` runs over the old copy; a test parks it to put a sign-out under it.
-    @ObservationIgnored var emptyAgain: @Sendable (URL, [String], Bool) async throws -> (left: [String], removed: Bool) = {
-        try await VaultMigration.emptyAgain($0, of: $1, removingFolder: $2)
+    @ObservationIgnored var emptyAgain: @Sendable (URL, [String]) async throws -> [String] = {
+        try await VaultMigration.emptyAgain($0, of: $1)
     }
 
     init(directory: URL, store: MemoryStore, device: DeviceID = DeviceIdentity.current,
-         isSignedIn: @escaping @Sendable () -> Bool,
+         defaults: UserDefaults? = nil,
+         devices: @escaping @Sendable () async throws -> [Device] = { [] },
+         versions: @escaping @Sendable (URL) -> [ConflictVersion] = ConflictVersion.unresolved,
          bookmarks: any VaultBookmarkStore = KeychainBookmarkStore(),
          ubiquityRoot: URL? = VaultHome.ubiquityRoot(),
          isUbiquitous: @escaping @Sendable (URL) -> Bool = VaultHome.isUbiquitous,
          warm: @escaping @Sendable (URL) async -> VaultDownloads.Report = { await VaultDownloads.warm($0) },
+         fetch: @escaping @Sendable (URL) async -> VaultDownloads.Report = { await VaultDownloads.warm($0, timeout: .seconds(60), baseline: true) },
          ensureZone: @escaping @Sendable () async throws -> Void = { try await TopoCloudKit.ensureZone() },
          now: @escaping @Sendable () -> Date = { Date() }, login: LoginLife = .shared) {
         self.localDirectory = directory
         self.store = store
         self.device = device
-        self.isSignedIn = isSignedIn
+        self.defaults = defaults
+        self.devices = devices
+        self.versions = versions
+        self.fetch = fetch
+        // Kept across launches: until it is said, the other devices are still in the place before.
+        placeChosen = defaults?.bool(forKey: Self.chosenKey) ?? false
+        signedOut = defaults?.bool(forKey: Self.signedOutKey) ?? false
+        placeSeen = defaults?.string(forKey: Self.seenKey).flatMap(VaultPlace.init(url:))
+        tidied = Set(defaults?.stringArray(forKey: Self.tidiedKey) ?? [])
+        // The second is the one offer an earlier build made.
+        answered = Set(defaults?.stringArray(forKey: Self.answeredKey) ?? [])
+            .union(defaults?.bool(forKey: "memoryOfferAnswered") == true ? [Offer.obsidian.key] : [])
         self.bookmarks = bookmarks
         self.ubiquityRoot = ubiquityRoot
         self.isUbiquitous = isUbiquitous
@@ -238,12 +283,15 @@ final class Memory {
 
     /// The app's memory: the folder Files shows or the one the person picked, over the same
     /// record database the harness uses (`AppRecords` in the app) and under the same device identity.
-    static func standard(login: LoginCache = .standard,
-                         database: @autoclosure () -> any RecordDatabase = TopoCloudKit.database(),
-                         ensureZone: @escaping @Sendable () async throws -> Void = { try await TopoCloudKit.ensureZone() }) -> Memory {
-        Memory(directory: Memory.standardDirectory, store: MemoryStore(database: database()),
-               isSignedIn: { login.isSignedIn }, ensureZone: ensureZone)
+    static func standard(database: any RecordDatabase, ensureZone: @escaping @Sendable () async throws -> Void) -> Memory {
+        Memory(directory: Memory.standardDirectory, store: MemoryStore(database: database), defaults: .standard,
+               devices: { try await DeviceDirectory(database: database).all() }, ensureZone: ensureZone)
     }
+
+    private static let signedOutKey = "memorySignedOut"
+    private static let answeredKey = "memoryOffersAnswered"
+    private static let chosenKey = "memoryPlaceChosen"
+    private static let seenKey = "memoryPlaceSeen"
 
     static var standardDirectory: URL {
         let documents = (try? FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
@@ -260,10 +308,9 @@ final class Memory {
         // A move has the folder open under a coordinated write of its own, and the home is about
         // to be somewhere else, so there is nothing here for a pass to run against.
         guard !paused else { return }
-        guard isSignedIn() else {
-            // A cue can reach a phone with no login — the foreground after a sign-out, a
-            // launch as a viewer — and nothing of the memory belongs on one. A folder a
-            // sign-out did not get to the end of goes here instead of filling up.
+        guard !signedOut else {
+            // A cue can reach a phone after a sign-out, and nothing of the memory belongs on one. A
+            // folder a sign-out did not get to the end of goes here instead of filling up.
             await removeFolder()
             return
         }
@@ -275,10 +322,9 @@ final class Memory {
             if stopping == winding { stopping = nil }
         }
         // That wait is as long as the pass it waits for, and a sign-out can happen twice in
-        // it: the login checked at the door is not the login this pass would run under, and
-        // a sign-out that found no pass to cancel left its cleanup to whatever woke next.
-        // So the door is checked again here, after every wait and before anything is made.
-        guard isSignedIn() else {
+        // it: one that found no pass to cancel left its cleanup to whatever woke next. So the
+        // door is checked again here, after every wait and before anything is made.
+        guard !signedOut else {
             await removeFolder()
             return
         }
@@ -314,7 +360,7 @@ final class Memory {
 
     private func onePass() async {
         passes += 1
-        // A pass beginning is this device holding a login and using it, which changes hands
+        // A pass beginning is this device's memory in use, which changes hands
         // as much as a sign-out does: a cleanup left over from before this pass takes nothing
         // away, and a report from before it reaches nothing.
         generation += 1
@@ -327,6 +373,7 @@ final class Memory {
             // pass against the local folder here would fill this phone with a memory the person
             // asked to keep somewhere else.
             lastError = Failure(at: now(), message: "the memory's folder cannot be reached: \(why)")
+            sayPlaceBeside()
             return
         }
         let folder = home.folder ?? localDirectory
@@ -342,23 +389,38 @@ final class Memory {
             // Before the store is asked for anything: a Thing works with no network.
             await writeKeeps()
             await readThings(from: mirror, generation: mine)
-            if !zoneReady {
-                try await ensureZone()
-                zoneReady = true
-            }
             if home.scope != nil {
-                // What iCloud Drive has taken off this device is asked for before the scan reads
-                // it; what has not arrived by the bound is left for the next pass, which is a file
-                // the mirror reports as unreadable and acts on in neither direction.
+                // The record is iCloud's to answer, and nothing in the folder waits for it.
+                sayPlaceBeside()
+                // Never made here: one that is not there has not arrived, or was deleted on another
+                // device, and an empty one in its place would be the memory gone.
+                guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { throw SharedFolder.missing }
+                if swept != folder {
+                    try await mirror.sweep()
+                    swept = folder
+                }
+                // What iCloud Drive has taken off this device, or has something newer of, is asked
+                // for before it is read; what has not arrived by the bound is left for the next pass.
                 let downloads = await warm(folder)
                 guard mine == generation else { return }
                 lastDownloads = downloads.isEmpty ? nil : downloads
+                lastReport = nil
             } else {
+                if !zoneReady {
+                    try await ensureZone()
+                    zoneReady = true
+                }
+                // Before the sync, which can fail for as long as a record is damaged. A choice is
+                // said after one instead: the other devices leave the folder as they hear it, and
+                // fill from the store, which has to hold what the folder held.
+                if !placeChosen { await sayPlace() }
                 lastDownloads = nil
+                let report = try await mirror.sync()
+                guard mine == generation else { return }
+                lastReport = report
+                if placeChosen { await sayPlace() }
+                guard mine == generation else { return }
             }
-            let report = try await mirror.sync()
-            guard mine == generation else { return }
-            lastReport = report
             lastSync = now()
             lastError = nil
             // After the sync and not during it: the document is a file of the vault's like any
@@ -371,12 +433,19 @@ final class Memory {
             await readThings(from: mirror, generation: mine)
             if let agents, mine == generation, now().timeIntervalSince(agentsKept) >= ThingAgents.quiet {
                 agentsKept = now()
-                let refused = await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
+                let refused = await agents.keep(for: Set(things.map(\.slug)).subtracting(deletions), in: mirror, now: now())
                 if !refused.isEmpty { TopoLog(.cloud).notice("agents not kept: \(refused.joined(separator: "; "))") }
                 var kept: [String: ThingAgent] = [:]
                 for thing in things { kept[thing.slug] = try? await mirror.agents(of: thing.slug).first }
                 guard mine == generation else { return }
                 if work.kept != kept { work.kept = kept }
+            }
+            // Last, so a version that cannot be read holds back nothing above.
+            if home.scope != nil, mine == generation {
+                let settled = try await mirror.settleConflicts(versions)
+                guard mine == generation else { return }
+                conflicts += settled.kept
+                if let left = settled.complaint { lastError = Failure(at: now(), message: left) }
             }
         } catch is CancellationError {
             // Sign-out, or the screen going. The pass stopped at the last thing it did and
@@ -386,6 +455,59 @@ final class Memory {
             guard mine == generation else { return }
             lastError = Failure(at: now(), message: Self.describe(error))
         }
+    }
+
+    enum SharedFolder: Error { case missing }
+
+    /// Says where the memory is when the person has chosen it here, and otherwise hears what is set for
+    /// all their devices (`MemoryStore.setPlace`): at each move, once a launch and at most once a
+    /// minute after. One that cannot be said is said by a later pass, and costs this one nothing.
+    private func sayPlace() async {
+        let place: VaultPlace? = switch home {
+        case .local: .phone
+        case .iCloudDrive(_, let folder): VaultHome.place(of: folder, ubiquityRoot: ubiquityRoot)
+        case .lost: nil
+        }
+        let at = now()
+        guard placeChosen || place != placeSaid || at.timeIntervalSince(placeAsked) >= 60 else { return }
+        placeAsked = at
+        let mine = homes, chosen = placeChosen
+        do {
+            if !zoneReady {
+                try await ensureZone()
+                zoneReady = true
+            }
+            let stands = if let place { try await store.setPlace(place, by: device, chosen: chosen, over: chosen ? placeSeen : nil) } else { try await store.place() }
+            var beside: [Device] = []
+            if place == .phone, stands == .phone { beside = try await devices() }
+            let back = try await place == nil && stands == .phone ? store.isInTopoByChoice() : place != .phone && stands == .phone
+            guard mine == homes else { return }
+            (placeSaid, placeError, placeChosen, placeSeen) = (place, nil, false, stands)
+            elsewhere = stands == .phone || stands == place ? nil : stands
+            follows = back
+            // A watch and a television hold no memory, and a device not opened for a month is one put away.
+            others = beside.filter { $0.id != device && [.mac, .phone, .pad].contains($0.kind) && at.timeIntervalSince($0.seenAt) < 30 * 86400 }.map(\.name)
+        } catch {
+            guard mine == homes else { return }
+            placeError = Self.describe(error)
+        }
+    }
+
+    /// The same with nobody waiting for iCloud's answer.
+    private func sayPlaceBeside() {
+        guard placing == nil else { return }
+        placing = Task {
+            await sayPlace()
+            placing = nil
+            await follow()
+        }
+    }
+
+    /// Goes back to Topo's own storage as the person chose on another device, with what this one has of
+    /// the folder: something can have been written there after that device took its copy.
+    private func follow() async {
+        guard follows, !placeChosen, !signedOut, !isMoving else { return }
+        await comeHome(choosing: false)
     }
 
     /// The look the vault holds, read where every other file of it is read: inside the mirror's
@@ -442,7 +564,7 @@ final class Memory {
     /// whatever a pass is waiting on, and `answer` is called when it is in the file or never will
     /// be: a save the folder cannot take yet waits for the next pass.
     func keep(_ text: String, over read: String?, for slug: String, answer: @escaping (Kept) -> Void) {
-        guard isSignedIn(), let at = things.firstIndex(where: { $0.slug == slug }),
+        guard !signedOut, let at = things.firstIndex(where: { $0.slug == slug }),
               let path = VaultPath("\(Thing.folder)/\(slug)/\(Thing.data)") else { return answer(.gone) }
         let holds = things[at].files[Thing.data]
         guard holds == read else {
@@ -493,7 +615,7 @@ final class Memory {
         while let (path, keep) = keeps.first(where: { !waiting.contains($0.key) }) {
             // A folder being carried, or one that cannot be reached, takes nothing: the pass that
             // follows either writes these.
-            guard !paused, isSignedIn() else { return }
+            guard !paused, !signedOut else { return }
             if case .lost = home { return }
             let scoped = home.scope?.startAccessingSecurityScopedResource() == true
             let scope = home.scope
@@ -557,7 +679,7 @@ final class Memory {
         repeat {
             // A save that landed while this read was out is newer than what it read.
             before = landed
-            guard let read = try? await mirror.texts(under: folder), mine == generation, isSignedIn() else { return }
+            guard let read = try? await mirror.texts(under: folder), mine == generation, !signedOut else { return }
             (texts, unreadable, others, changed) = read
         } while before != landed
         for thing in things {
@@ -571,6 +693,10 @@ final class Memory {
                 others[path] = stamp
             }
         }
+        for slug in deletions {
+            guard let path = ThingDeletion.path(of: slug), unreadable.contains(path), others[path] == nil else { continue }
+            texts[path] = ThingDeletion.text
+        }
         // And one still on its way is newer than both.
         for (path, keep) in keeps where texts.keys.contains(where: { $0.components.starts(with: path.components.dropLast()) }) {
             texts[path] = keep.text
@@ -579,6 +705,60 @@ final class Memory {
         }
         let read = Thing.read(texts, unreadable: unreadable, others: others, changed: changed)
         if read != things { things = read }
+        deletions = ThingDeletion.read(texts)
+        await tidyDeletions()
+    }
+
+    /// Deletes a Thing for good, and says why it was not; nil is done. It is off the shelf at once, with no
+    /// network too. One deleted already is deleted again, with what has come back under its name unseen.
+    func deleteThing(_ slug: String) async -> String? {
+        guard things.contains(where: { $0.slug == slug }) || deletions.contains(slug) else { return "there is no Thing named \(slug)" }
+        guard Thing.isSlug(slug) else { return "its folder's name is no Thing's, so it can only be deleted in Files" }
+        // Its next write would be the start of another Thing.
+        guard await !work.isAtWork(on: slug) else { return "an agent is at work on it; stop that first, or wait until it is done" }
+        let out = things.filter { $0.slug == slug }
+        things.removeAll { $0.slug == slug }
+        // A read that is out has it still, and so has one that began while it went.
+        landed += 1
+        guard await writing({ try await $0.deleteThing(slug) }) == true else {
+            if !signedOut, !things.contains(where: { $0.slug == slug }) { things = (things + out).sorted(by: Thing.isBefore) }
+            return "the memory's folder cannot be written to now"
+        }
+        landed += 1
+        // A read that ended while it went put it back.
+        things.removeAll { $0.slug == slug }
+        // A page's saves go with it: one made since finds no Thing.
+        for path in keeps.keys where path.components.dropLast() == ["\(Thing.folder)", slug] {
+            for answer in keeps.removeValue(forKey: path)?.answers ?? [] { answer(.gone) }
+        }
+        deletions.insert(slug)
+        retidy(slug)
+        await tidyDeletions()
+        carryKeeps()
+        return nil
+    }
+
+    /// Takes the keys and the guest's transcripts of each deleted Thing, once; what is refused is tried at
+    /// the next pass.
+    private func tidyDeletions() async {
+        for slug in deletions.subtracting(tidied) {
+            work.forget(slug)
+            var isLeft = false
+            do { try keys?.take(of: slug) } catch {
+                isLeft = true
+                TopoLog(.tools).notice("a deleted Thing's keys were not all taken: \(error)")
+            }
+            do { if let agents { try await Task.detached { try agents.forget(slug) }.value } } catch {
+                isLeft = true
+                TopoLog(.tools).notice("a deleted Thing's transcripts were not all taken: \(error)")
+            }
+            if !isLeft { tidied = tidied.intersection(deletions).union([slug]) }
+        }
+    }
+
+    /// One under a deleted name was deleted in its turn.
+    private func retidy(_ slug: String) {
+        tidied.remove(slug)
     }
 
     /// Pins a Thing or puts it away, or takes either back, and says whether it was kept. It is on
@@ -614,11 +794,11 @@ final class Memory {
 
     /// A write of the app's own to the memory's folder, in turn with the pages' saves, so that a
     /// move of the folder and a login's end wait for it as for them. The end of the login it was
-    /// asked under calls it off.
+    /// asked under calls it off; asked with none, as the memory can be, it has no login's end to fear.
     private func writing<T: Sendable>(_ write: @escaping @Sendable (VaultMirror) async throws -> T) async -> T? {
-        let asked = login.epoch
+        let asked = login.epoch, under = asked.isCurrent
         while let out = keeping { await wrote(out) }
-        guard asked.isCurrent else { return nil }
+        guard !under || asked.isCurrent else { return nil }
         let done = Written<T>()
         let task = Task { done.value = await reading(write) }
         keeping = task
@@ -647,7 +827,7 @@ final class Memory {
         guard !paused else { return nil }
         let home = readHome()
         if case .lost = home { return nil }
-        guard isSignedIn() else { return nil }
+        guard !signedOut else { return nil }
         let scoped = home.scope?.startAccessingSecurityScopedResource() == true
         defer { if scoped, let scope = home.scope { scope.stopAccessingSecurityScopedResource() } }
         return try? await read(vault(at: home.folder ?? localDirectory))
@@ -682,6 +862,14 @@ final class Memory {
     /// Sign-out. The mirror stops, the folder goes, and what the screen was showing about the
     /// memory goes with it.
     func forget() {
+        signedOut = true
+        defaults?.set(true, forKey: Self.signedOutKey)
+        // The grant goes, so the next sign-in is asked for the folder again.
+        answered = answered.filter { $0 == Offer.obsidian.key }
+        defaults?.set(answered.sorted(), forKey: Self.answeredKey)
+        homes += 1
+        (elsewhere, others, conflicts, placeChosen, follows) = (nil, [], [], false, false)
+        putOff = []
         generation += 1
         let generation = self.generation
         let running = self.running
@@ -695,6 +883,9 @@ final class Memory {
         mirror = nil
         mirrorFolder = nil
         zoneReady = false
+        placeSaid = nil
+        placeError = nil
+        placeAsked = .distantPast
         lastReport = nil
         lastSync = nil
         lastError = nil
@@ -724,6 +915,13 @@ final class Memory {
             guard let self, self.generation == generation else { return }
             await self.removeFolder()
         }
+    }
+
+    /// A sign-in here, or a launch that finds one: the memory is kept again.
+    func signedIn() {
+        guard signedOut else { return }
+        signedOut = false
+        defaults?.set(false, forKey: Self.signedOutKey)
     }
 
     private func removeFolder() async {
@@ -793,19 +991,63 @@ final class Memory {
     /// How the settings row and the diagnostics row name the home.
     var homeSummary: String {
         switch home {
-        case .local: "On this iPhone"
+        case .local: "On this \(Self.thisDevice)"
         case .iCloudDrive(_, let folder): VaultHome.describe(folder, ubiquityRoot: ubiquityRoot)
         case .lost(let why): "lost: \(why)"
         }
     }
 
-    /// Whether the offer card stands: a vault with more than a handful in it, still on this phone.
-    /// The card is shown once and Not now is for good, which is the caller's to remember.
+    static let thisDevice = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+
+    /// What the card above the composer asks. Not now is for good, but for `join`: the memory is set
+    /// to that folder for every device, so this one asks again at its next launch.
+    enum Offer: Equatable {
+        /// The memory is set to this folder in iCloud Drive, and this device has not been given it.
+        case join(VaultPlace)
+        /// They have Topo on these too, and the memory is on this device alone.
+        case share([String])
+        /// A vault with more than a handful in it, on the one device they have.
+        case obsidian
+
+        var key: String {
+            switch self {
+            case .join(let place): "join \(place)"
+            case .share: "share"
+            case .obsidian: "obsidian"
+            }
+        }
+    }
+
     static let offerThreshold = 5
 
-    func offersICloudDrive(answered: Bool) -> Bool {
-        guard !answered, case .local = home else { return false }
-        return (lastReport?.files ?? 0) > Self.offerThreshold
+    var offer: Offer? {
+        guard !signedOut, !isMoving else { return nil }
+        let offer: Offer
+        if let elsewhere { offer = .join(elsewhere) }
+        else if case .local = home, !others.isEmpty { offer = .share(others) }
+        else if case .local = home, (lastReport?.files ?? 0) > Self.offerThreshold { offer = .obsidian }
+        else { return nil }
+        return answered.contains(offer.key) || putOff.contains(offer.key) ? nil : offer
+    }
+
+    func answer(_ offer: Offer) {
+        // Asked about iCloud Drive once, they are not asked again for a lesser reason.
+        answered.insert(Offer.obsidian.key)
+        if case .join = offer { putOff.insert(offer.key) } else { answered.insert(offer.key) }
+        defaults?.set(answered.sorted(), forKey: Self.answeredKey)
+    }
+
+    /// The folder the memory is set to, where `picked` is another: keeping it there changes the
+    /// setting for every device, which takes the person's word.
+    func parts(_ picked: URL) async -> VaultPlace? {
+        let started = picked.startAccessingSecurityScopedResource()
+        defer { if started { picked.stopAccessingSecurityScopedResource() } }
+        guard case .success(let pick) = VaultHome.judge(picked, ubiquityRoot: ubiquityRoot, isUbiquitous: isUbiquitous) else { return nil }
+        let place = VaultHome.place(of: VaultHome.folder(for: pick, picked: picked), ubiquityRoot: ubiquityRoot)
+        let said = (try? await store.place()) ?? elsewhere
+        if let said { placeSeen = said }
+        guard let said, said != .phone, said != place else { return nil }
+        return said
     }
 
     /// Moves the memory into a folder the person picked. Answers the reason it did not, or nil.
@@ -832,74 +1074,156 @@ final class Memory {
             return moveError
         }
         let destination = VaultHome.folder(for: pick, picked: picked)
+        guard !isMoving else { return "a move is already running" }
+        preparing = true
+        defer { preparing = false }
+        let began = homes
         // From wherever the memory is now, which is not always this phone: picking a second
         // folder while the memory already lives in a first one is a move between them, and one
         // that read the source off `localDirectory` would carry an empty folder and leave the
         // memory in the first.
         switch home {
         case .local:
-            return await move(from: localDirectory, to: destination, scope: nil, wasLocal: true,
-                              removingSourceFolder: true) { [bookmarks] in
+            // Level with the store first, so that what another device wrote before it joined that
+            // folder is not carried into it as this one's own.
+            await sync()
+            let level = lastError == nil && lastReport != nil
+            if let away = await missing(from: destination, joining: true) { return refuse(away) }
+            guard began == homes else { return refuse("the memory was signed out of here") }
+            return await move(from: localDirectory, to: destination, emptying: true, level: level) { [bookmarks] in
                 try bookmarks.save(bookmark)
             }
         case .iCloudDrive(let from, let folder):
             guard folder != destination else { return nil }
             let started = from.startAccessingSecurityScopedResource()
             defer { if started { from.stopAccessingSecurityScopedResource() } }
-            return await move(from: folder, to: destination, scope: from, wasLocal: false,
-                              removingSourceFolder: false) { [bookmarks] in
+            // One that has gone has nothing to carry, as a lost one has not.
+            guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { return await take(bookmark, of: destination) }
+            for folder in [folder, destination] {
+                if let away = await missing(from: folder, joining: folder == destination) { return refuse(away) }
+            }
+            guard began == homes else { return refuse("the memory was signed out of here") }
+            return await move(from: folder, to: destination, emptying: false) { [bookmarks] in
                 try bookmarks.save(bookmark)
             }
         case .lost:
-            // The memory is in a folder this phone cannot reach, so there is nothing to carry
-            // out of it and nothing here may say where it went.
-            moveError = "the folder the memory is in cannot be reached, so there is nothing to "
-                + "move out of it: keep the memory on this iPhone first, and pick again after"
-            return moveError
+            // Nothing is carried out of a folder that cannot be reached: the memory is in the one
+            // the person has just picked, or it is not there to be had.
+            return await take(bookmark, of: destination)
         }
     }
 
-    /// Brings the memory back into the app's own container: the same operation with the folders
-    /// swapped, and the baseline coming back with the files.
+    /// Makes a folder that holds the memory already the home, with nothing carried into it.
+    private func take(_ bookmark: Data, of folder: URL) async -> String? {
+        guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else {
+            return refuse("there is no \(folder.lastPathComponent) folder there")
+        }
+        return await settle(choosing: true) { [bookmarks] in try bookmarks.save(bookmark) }
+    }
+
+    /// Changes the home with nothing carried. The guest's turns and the pass in flight are in the
+    /// folder before, as in a move, and are waited out.
+    private func settle(choosing: Bool = false, commit: () throws -> Void) async -> String? {
+        let began = homes, pass = running
+        paused = true
+        await writer?.pause()
+        queued = false
+        await pass?.value
+        await keeping?.value
+        var refused: String?
+        if began != homes { refused = refuse("the memory was signed out of here") } else {
+            do {
+                try commit()
+                moveError = nil
+                rehome()
+                placeChosen = choosing
+            } catch { refused = refuse("the keychain would not take the change: \(error)") }
+        }
+        paused = false
+        writer?.resume()
+        if let refused { return refused }
+        await sync()
+        return nil
+    }
+
+    private func refuse(_ why: String) -> String {
+        moveError = why
+        return why
+    }
+
+    /// Why a folder in iCloud Drive cannot be moved into or out of yet, once every file of it that is
+    /// not on this device has been asked for: a file nobody here has seen is one nothing may be
+    /// written over, or left behind.
+    private func missing(from folder: URL, joining: Bool) async -> String? {
+        let report = await fetch(folder)
+        if !report.isEmpty, report.arrived.count < report.asked.count {
+            return "iCloud has not brought all of that folder to this \(Self.thisDevice) yet (\(report.asked.count - report.arrived.count) to come). Leave Topo open and try again in a minute"
+        }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+        if names.isEmpty, !joining || elsewhere != nil && VaultHome.place(of: folder, ubiquityRoot: ubiquityRoot) == elsewhere {
+            return "that folder is empty on this \(Self.thisDevice), and your memory is set to it. It may still be on its way; try again in a minute"
+        }
+        return nil
+    }
+
+    /// Lets go of what was held of the home before, once the bookmark says another.
+    private func rehome() {
+        homes += 1
+        stranded = nil
+        mirror = nil
+        mirrorFolder = nil
+        dropPresenter()
+        home = readHome()
+        (elsewhere, others, conflicts, placeAsked, follows) = (nil, [], [], .distantPast, false)
+        lastReport = nil
+        lastSync = nil
+        lastError = nil
+        lastDownloads = nil
+    }
+
+    /// Brings a copy of the memory back into the app's own container, with the baseline, from which
+    /// the mirror goes on, and sets that for every device: each goes back to Topo's own storage once
+    /// this one's copy is in the store (`follow`). The folder in iCloud Drive keeps what it holds.
     @discardableResult
-    func keepOnThisPhone() async -> String? {
+    func keepOnThisPhone() async -> String? { await comeHome(choosing: true) }
+
+    /// `choosing` is the person's choice here, which sets it for every device; without it this one
+    /// device goes back.
+    @discardableResult
+    private func comeHome(choosing: Bool) async -> String? {
         switch home {
         case .local:
+            // Set to a folder this device has not been given, which can be one that is gone for good.
+            guard choosing, elsewhere != nil, !isMoving else { return nil }
+            placeChosen = true
+            await sync()
             return nil
         case .iCloudDrive(let picked, let folder):
             let started = picked.startAccessingSecurityScopedResource()
             defer { if started { picked.stopAccessingSecurityScopedResource() } }
-            // The folder the person picked is theirs and stays; what goes out of it is what the
-            // memory put there.
-            return await move(from: folder, to: localDirectory, scope: picked, wasLocal: false,
-                              removingSourceFolder: false) { [bookmarks] in
+            guard !isMoving else { return "a move is already running" }
+            preparing = true
+            defer { preparing = false }
+            let began = homes
+            // One that has gone has nothing to carry, and is no reason to change every device's.
+            guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else {
+                return await settle { [bookmarks] in try bookmarks.clear() }
+            }
+            if let away = await missing(from: folder, joining: false) { return refuse(away) }
+            guard began == homes else { return refuse("the memory was signed out of here") }
+            return await move(from: folder, to: localDirectory, emptying: false, level: true, choosing: choosing) { [bookmarks] in
                 try bookmarks.clear()
             }
         case .lost:
             // A lost home is the one way back that carries nothing: there is no folder to read,
             // which is what lost means. Dropping the bookmark is the whole of it, and the pass
-            // that follows fills this phone's folder from the store, which is where every
-            // revision is. Whatever is in the folder that could not be reached is in the
-            // person's iCloud Drive still, and is theirs.
-            guard !moving else { return "a move is already running" }
-            do {
-                try bookmarks.clear()
-            } catch {
-                moveError = "the keychain would not let the folder go: \(error)"
-                return moveError
-            }
-            moveError = nil
-            stranded = nil
-            mirror = nil
-            mirrorFolder = nil
-            dropPresenter()
-            home = readHome()
-            lastReport = nil
-            lastSync = nil
-            lastError = nil
-            lastDownloads = nil
-            await sync()
-            return nil
+            // that follows fills this phone's folder from the store, which has the memory as it was
+            // when it went to iCloud Drive. Whatever is in the folder that could not be reached is
+            // there still, and the record goes on saying so.
+            guard !isMoving else { return "a move is already running" }
+            preparing = true
+            defer { preparing = false }
+            return await settle { [bookmarks] in try bookmarks.clear() }
         }
     }
 
@@ -907,20 +1231,24 @@ final class Memory {
     /// over, the writer is held off from before the first file is read until the home has moved or
     /// the move has failed, the folders are carried under one coordinated write, and the commit is
     /// `commit` — the one write that says where the vault is.
-    private func move(from source: URL, to destination: URL, scope: URL?, wasLocal: Bool,
-                      removingSourceFolder: Bool,
+    ///
+    /// `emptying` takes what was carried out of the source, which only the app's own folder is.
+    private func move(from source: URL, to destination: URL, emptying: Bool, level: Bool = false, choosing: Bool = true,
                       commit: @escaping @Sendable () throws -> Void) async -> String? {
         guard !moving else { return "a move is already running" }
+        // An earlier sign-out's cleanup, before this begins: one during it waits for this to end, so
+        // nothing after here may wait for it.
+        let began = homes
+        while let winding = stopping {
+            await winding.value
+            if stopping == winding { stopping = nil }
+        }
+        guard began == homes else { return refuse("the memory was signed out of here") }
+        let pass = running
         moving = true
         paused = true
         moveError = nil
-        defer {
-            moving = false
-            paused = false
-            let waiting = moveWaiters
-            moveWaiters = []
-            for waiter in waiting { waiter.resume() }
-        }
+        defer { endMove() }
         // A guest turn writes through a mount of the folder the home names when the turn is sent,
         // so one still running when the copy began would write into a folder the move is leaving
         // behind: it is waited out, and none is sent until the home has moved.
@@ -930,8 +1258,7 @@ final class Memory {
         // the folder this move is about to carry, and a cancelled one leaves the baseline saying
         // less than the folder holds.
         queued = false
-        await running?.value
-        await stopping?.value
+        await pass?.value
         // And so is a page's save: one after it waits for the folder to have moved.
         await keeping?.value
         // The presenter names the folder it was made for, and this process is about to hold a
@@ -942,18 +1269,21 @@ final class Memory {
         do {
             let outcome = try await VaultMigration.move(from: source, to: destination,
                                                         device: device, at: now(),
-                                                        removingSourceFolder: removingSourceFolder,
-                                                        commit: commit)
-            home = readHome()
+                                                        level: level, leaving: VaultHome.place(of: source, ubiquityRoot: ubiquityRoot),
+                                                        entering: VaultHome.place(of: destination, ubiquityRoot: ubiquityRoot),
+                                                        emptying: emptying, commit: commit)
+            // Signed out of meanwhile: the grant goes, as the cleanup waiting for this takes it, and
+            // nothing was chosen for the next sign-in to say.
+            let stands = began == homes
+            if !stands { try? bookmarks.clear() }
+            // What the last pass said was about the old folder; the sync below fills it in again.
+            rehome()
             writer?.resume()
-            stranded = outcome.left.isEmpty ? nil
-                : Stranded(folder: source, scope: scope, names: outcome.left, isLocal: wasLocal)
-            // The folder has moved, so what the last pass said about the old one is not about
-            // this one; the sync below is what fills these in again.
-            lastReport = nil
-            lastSync = nil
-            lastError = nil
-            lastDownloads = nil
+            stranded = outcome.left.isEmpty ? nil : Stranded(folder: source, names: outcome.left)
+            placeChosen = choosing && stands
+            // The home has moved, so the pass at the end of this runs in it, and a sign-out's cleanup
+            // waits no longer.
+            endMove()
         } catch {
             // Before the commit, so the home is where it was and the source is untouched; the
             // destination holds whatever partial copy was made, which the next attempt writes
@@ -963,7 +1293,11 @@ final class Memory {
             moveError = Self.describeMove(error)
             return moveError
         }
-        // Against the new folder, from the baseline that came with it.
+        // At once and not at the next pass: until it is said, a Mac's mind writes into the old folder.
+        // After one that is still saying the old place, which would otherwise be the last word. The
+        // way back is said by the pass, once the store has what the folder held.
+        await placing?.value
+        if home.scope != nil { await sayPlace() }
         await sync()
         return nil
     }
@@ -971,31 +1305,34 @@ final class Memory {
     /// Tries again to take away what the move carried and could not. Never a rollback: the home
     /// moved at the commit, and this is only the old copy going.
     ///
-    /// The same cleanup the move ran, name by name, and never a removal of the folder itself
-    /// unless it is the app's own and it ends up empty. A folder in the person's iCloud Drive
-    /// holds their Obsidian settings and whatever else they keep beside their notes, and a
-    /// control that took a whole folder away would take those with it.
+    /// The same cleanup the move ran, name by name.
     func removeStranded() async {
-        guard let stranded, !moving else { return }
+        guard let stranded, !isMoving else { return }
         let epoch = login.epoch
-        let started = stranded.scope?.startAccessingSecurityScopedResource() == true
-        defer { if started, let scope = stranded.scope { scope.stopAccessingSecurityScopedResource() } }
         do {
-            let outcome = try await emptyAgain(stranded.folder, stranded.names, stranded.isLocal)
+            let left = try await emptyAgain(stranded.folder, stranded.names)
             // A sign-out since cleared the row; what the retry found was the last login's.
             guard epoch.isCurrent else { return }
-            if outcome.left.isEmpty {
+            if left.isEmpty {
                 self.stranded = nil
                 moveError = nil
             } else {
-                self.stranded = Stranded(folder: stranded.folder, scope: stranded.scope,
-                                         names: outcome.left, isLocal: stranded.isLocal)
-                moveError = "\(outcome.left.count) of the old copy would still not go"
+                self.stranded = Stranded(folder: stranded.folder, names: left)
+                moveError = "\(left.count) of the old copy would still not go"
             }
         } catch {
             guard epoch.isCurrent else { return }
             moveError = Self.describe(error)
         }
+    }
+
+    private func endMove() {
+        guard moving else { return }
+        moving = false
+        paused = false
+        let waiting = moveWaiters
+        moveWaiters = []
+        for waiter in waiting { waiter.resume() }
     }
 
     /// Waits out a move in flight. A sign-out's cleanup clears the bookmark and takes the folder
@@ -1012,6 +1349,8 @@ final class Memory {
         switch error {
         case VaultTransfer.Failure.unreadable(let path):
             "\(path) could not be read, so the memory stayed where it was"
+        case VaultTransfer.Failure.notArrived(let path):
+            "iCloud has not brought \(path) here yet, so the memory stayed where it was; try again in a minute"
         case VaultTransfer.Failure.unwritable(let path):
             "\(path) could not be written into the new folder, so the memory stayed where it was"
         case VaultTransfer.Failure.unverified(let path):
@@ -1029,7 +1368,7 @@ final class Memory {
     var summary: String {
         var parts: [String] = [homeSummary]
         if let lastSync {
-            parts.append("synced \(Self.clock(lastSync))")
+            parts.append("\(home.scope == nil ? "synced" : "read") \(Self.clock(lastSync))")
         } else {
             parts.append(lastError == nil ? "not synced yet" : "never synced")
         }
@@ -1047,11 +1386,19 @@ final class Memory {
             parts.append(downloads)
         }
         if let stranded {
-            parts.append("the old copy is still \(stranded.isLocal ? "on this iPhone" : "in iCloud Drive")"
-                + " (\(stranded.names.count))")
+            parts.append("the old copy is still on this \(Self.thisDevice) (\(stranded.names.count))")
         }
         if let moveError {
             parts.append("move: \(moveError)")
+        }
+        if let placeError {
+            parts.append("the other devices are not told where this is: \(placeError)")
+        }
+        if let elsewhere {
+            parts.append("it is set to \(elsewhere.name), which this device has not been given")
+        }
+        if !conflicts.isEmpty {
+            parts.append("kept \(conflicts.count) edited on two devices at once: \(conflicts.suffix(3).map(\.string).joined(separator: ", "))")
         }
         if let lastError {
             parts.append("failed \(Self.clock(lastError.at)): \(lastError.message)")
@@ -1065,6 +1412,8 @@ final class Memory {
 
     private static func describe(_ error: any Error) -> String {
         switch error {
+        case SharedFolder.missing:
+            return "the folder is not in iCloud Drive on this \(thisDevice): it was deleted, or has not arrived yet"
         case MemoryError.incompleteVault(let missing, let unreadable):
             let parts = missing.map(\.description).sorted() + unreadable.map(\.name).sorted()
             return "the store is missing revisions (\(parts.joined(separator: ", "))); it syncs again next pass"
@@ -1096,11 +1445,9 @@ final class VaultPresenter: NSObject, NSFilePresenter {
 /// Who a silent push about a revision wakes.
 ///
 /// `PushWake`'s shape, with a different owner. A turn is answered by the screen that is
-/// answering, so that handler stands exactly as long as the answering loop does; the memory is
-/// mirrored by any phone that holds a login, whatever screen it happens to be showing — a first
-/// run, a sign-in that has not been answered yet — so this one follows the login instead.
-/// `TopoApp` is where it is put up and taken down, and at a sign-out it is gone, so a push
-/// arriving after reaches nothing.
+/// answering, so that handler stands exactly as long as the answering loop does; the memory is kept
+/// whatever screen is showing and whether or not anybody is signed in to Claude, so this one stands
+/// from launch. After a sign-out a push only finds that there is nothing to keep.
 @MainActor
 enum MemoryWake {
     static var handler: (@MainActor () async -> Void)?
@@ -1113,13 +1460,10 @@ enum MemoryWake {
         handler = nil
     }
 
-    /// Installed exactly while this device holds a login.
+    /// The sign-in's phase, at launch and as it changes: a sign-in is what ends a sign-out.
     static func follow(signedIn: Bool, memory: Memory) {
-        if signedIn {
-            install { [memory] in await memory.sync() }
-        } else {
-            remove()
-        }
+        if signedIn { memory.signedIn() }
+        install { [memory] in await memory.sync() }
     }
 }
 

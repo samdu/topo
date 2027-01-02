@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import XCTest
 
@@ -55,6 +56,96 @@ final class VaultTransferTests: XCTestCase {
         XCTAssertEqual(read(".topo/mirror.json", in: destination), "{\"version\":1}")
         // Nothing is taken off the source: the removal is the caller's, after the commit.
         XCTAssertEqual(names(in: source), [".topo/mirror.json", "Groceries.md", "notes/today.md"])
+    }
+
+    /// A baseline naming these files as `texts` has them.
+    private func baseline(_ texts: [String: String]) throws -> String {
+        let digests = texts.mapValues { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+        let json = try JSONSerialization.data(withJSONObject: ["version": 1, "files": digests, "heads": [String: [String]]()], options: .sortedKeys)
+        return String(decoding: json, as: UTF8.self)
+    }
+
+    /// What a joining device has of a Thing the folder has deleted stays behind, its picture, transcript
+    /// and save too, which would be there with no Thing to show them. One with a page the folder never
+    /// had comes whole. Mutant: no look at what the folder has deleted.
+    func testAThingTheFolderDeletedIsNotBroughtBackInPieces() throws {
+        let source = makeFolder("source"), destination = makeFolder("destination")
+        for slug in ["packing", "tides"] {
+            write("<p>\(slug)", to: "things/\(slug)/index.html", in: source)
+            write("[1]", to: "things/\(slug)/data.json", in: source)
+            write("png", to: "things/\(slug)/photo.png", in: source)
+            write("{}", to: "things/\(slug)/.agents/agent-a1.jsonl", in: source)
+            write(ThingDeletion.text, to: "things/\(slug).deleted.json", in: destination)
+        }
+        write(try baseline(["things/packing/index.html": "<p>packing", "things/tides/index.html": "<p>older"]), to: ".topo/mirror.json", in: destination)
+
+        let outcome = try VaultTransfer.copy(from: source, to: destination, device: device, at: now)
+
+        let its = ["data.json", "index.html", "photo.png"]
+        XCTAssertEqual(names(in: destination).filter { $0.hasPrefix("things/") }.sorted(),
+                       (["things/packing.deleted.json", "things/tides.deleted.json", "things/tides/.agents/agent-a1.jsonl"] + its.map { "things/tides/\($0)" }).sorted())
+        XCTAssertEqual(outcome.known.filter { $0.hasPrefix("things/") }, (["things/packing/.agents/agent-a1.jsonl"] + its.map { "things/packing/\($0)" }).sorted())
+    }
+
+    /// A second device's copy joins the folder the first has worked in since: what the folder had
+    /// and has changed or deleted is left behind, and what it never had arrives.
+    func testAMemoryJoiningAnotherBringsOnlyWhatThatOneNeverHad() throws {
+        for level in [false, true] {
+            let (mine, shared) = (makeFolder("mine"), makeFolder("shared"))
+            let before = ["same.md": "same", "edited.md": "old", "deleted.md": "gone", "both.md": "old", "mine.md": "old", "dropped.md": "old", "dropped-edited.md": "old"]
+            for (name, text) in before where !name.hasPrefix("dropped") { write(text, to: name, in: mine) }
+            write("mine", to: "both.md", in: mine)
+            write("mine", to: "mine.md", in: mine)
+            write("new here", to: "new.md", in: mine)
+            let own = try baseline(["same.md": "same"]), its = try baseline(before)
+            write(own, to: ".topo/mirror.json", in: mine)
+            for (name, text) in ["same.md": "same", "edited.md": "newer", "both.md": "theirs", "mine.md": "old", "dropped.md": "old", "dropped-edited.md": "newer", ".topo/mirror.json": its] { write(text, to: name, in: shared) }
+
+            let outcome = try VaultTransfer.copy(from: mine, to: shared, device: device, at: now, level: level)
+
+            XCTAssertEqual(outcome.known, (level ? [] : [".topo/mirror.json"]) + ["deleted.md", "edited.md"])
+            XCTAssertEqual(read("edited.md", in: shared), "newer")
+            XCTAssertNil(read("deleted.md", in: shared), "a file deleted in the folder came back")
+            XCTAssertEqual(read("new.md", in: shared), "new here")
+            // Deleted on a device level with the store, and only where nobody has edited it since.
+            XCTAssertEqual(read("dropped.md", in: shared) == nil, level)
+            XCTAssertEqual(outcome.removed, level ? ["dropped.md"] : [])
+            XCTAssertEqual(read("dropped-edited.md", in: shared), "newer")
+            XCTAssertEqual(read("both.md", in: shared), "theirs")
+            XCTAssertEqual(read(try XCTUnwrap(outcome.conflicted["both.md"]), in: shared), "mine")
+            // Only a copy level with the store is known to be the newer of the two.
+            XCTAssertEqual(read("mine.md", in: shared), level ? "mine" : "old")
+            XCTAssertEqual(outcome.conflicted["mine.md"] == nil, level)
+            XCTAssertEqual(read(".topo/mirror.json", in: shared), level ? own : its)
+        }
+    }
+
+    /// A copy cut short leaves no baseline, so the next one takes no file it had not come to for one the
+    /// folder has since deleted.
+    func testACopyCutShortSaysNothingOfTheFilesItDidNotReach() throws {
+        let (source, destination) = (makeFolder("source"), makeFolder("destination"))
+        for name in ["a.md", "b.md"] { write("old", to: name, in: source) }
+        write(try baseline(["a.md": "old", "b.md": "old"]), to: ".topo/mirror.json", in: source)
+        write("in the way", to: "b.md/x.md", in: destination)
+        XCTAssertThrowsError(try VaultTransfer.copy(from: source, to: destination, device: device, at: now))
+        XCTAssertEqual(read("a.md", in: destination), "old")
+        XCTAssertNil(read(".topo/mirror.json", in: destination))
+        try FileManager.default.removeItem(at: destination.appendingPathComponent("b.md"))
+        let outcome = try VaultTransfer.copy(from: source, to: destination, device: device, at: now)
+        XCTAssertEqual(outcome.known, [])
+        XCTAssertEqual(read("b.md", in: destination), "old")
+        XCTAssertTrue(outcome.baseline)
+    }
+
+    /// A file iCloud has not brought here says nothing of what it holds, and is not written over.
+    func testAFileThatHasNotArrivedStopsTheTransfer() throws {
+        let (source, destination) = (makeFolder("source"), makeFolder("destination"))
+        write("mine", to: "notes/today.md", in: source)
+        write("", to: "notes/.today.md.icloud", in: destination)
+        XCTAssertThrowsError(try VaultTransfer.copy(from: source, to: destination, device: device, at: now)) {
+            XCTAssertEqual($0 as? VaultTransfer.Failure, .notArrived("notes/today.md"))
+        }
+        XCTAssertNil(read("notes/today.md", in: destination))
     }
 
     func testASourceWithNoBaselineCarriesNone() throws {

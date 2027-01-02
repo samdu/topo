@@ -1,4 +1,5 @@
 import CoreFoundation
+import TopoCore
 import XCTest
 
 @testable import Topo
@@ -160,14 +161,41 @@ final class PanePresenceTests: XCTestCase {
         XCTAssertFalse(JumpToLatest.shown(content: 3000, seenBottom: .infinity, seen: 580, screens: 1))
     }
 
-    /// Room taken under the turns leaves a reader at the end there; a scroll away does not, and
-    /// room taken under one further up does not bring them to it.
-    func testOnlyAScrollTakesTheReaderFromTheEnd() {
-        let end = ReaderAtEnd(below: 0, offset: 900)
-        XCTAssertTrue(ReaderAtEnd(below: 45, offset: 900).holds(after: end, held: true), "a control came")
-        XCTAssertTrue(ReaderAtEnd(below: 30, offset: 870).holds(after: end, held: true), "still near it")
-        XCTAssertFalse(ReaderAtEnd(below: 45, offset: 855).holds(after: end, held: true), "a scroll up")
-        XCTAssertFalse(ReaderAtEnd(below: 345, offset: 600).holds(after: .init(below: 300, offset: 600), held: false), "a control came further up")
-        XCTAssertTrue(ReaderAtEnd(below: 10, offset: 890).holds(after: .init(below: 300, offset: 600), held: false), "scrolled back")
+    /// Where a reader is: at the end, or so far down the row on the line they read at.
+    func testAReaderIsAtTheEndOrSoFarDownARow() {
+        func place(_ frames: [String: ClosedRange<CGFloat>], below: CGFloat = 900) -> ReaderPlace? {
+            .of(Dictionary(uniqueKeysWithValues: frames.map { (AnyHashable($0), CGRect(x: 0, y: $1.lowerBound, width: 300, height: $1.upperBound - $1.lowerBound)) }),
+                seen: .init(size: CGSize(width: 300, height: 600), content: 5000, below: below))
+        }
+        XCTAssertEqual(place(["a": 0...600], below: 0), .end)
+        XCTAssertEqual(place(["a": 0...600], below: 39), .end, "near it")
+        XCTAssertEqual(place(["a": -100...100, "b": 110...310]), .row("b", down: .init(90, edges: [], height: 200)))
+        XCTAssertEqual(place(["a": -1800...600]), .row("a", down: .init(2000, edges: [], height: 2400)), "one taller than the screen")
+        XCTAssertEqual(place(["a": 100...196, "b": 208...300]), .row("a", down: .init(100, edges: [], height: 96)), "between two, the nearer, and the points under it")
+        XCTAssertNil(place([:]))
+    }
+
+    /// The words on the line stay there when the row they are in has another height.
+    func testARowIsScrolledToWhereItsWordsAreOnTheLine() throws {
+        for (height, seen) in [(3700.0, 640.0), (200, 640), (900, 300), (640, 640), (639.5, 640)] {
+            let anchor = try XCTUnwrap(ReaderPlace.anchor(down: .init(0.6 * height, edges: [], height: height), frame: CGRect(x: 0, y: 5000, width: 300, height: height), seen: seen))
+            XCTAssertEqual(anchor * (seen - RowTop.height) + 0.6 * height, seen / 3, accuracy: 0.01)
+        }
+        XCTAssertNil(ReaderPlace.anchor(down: .init(100, edges: [], height: 200), frame: CGRect(x: 0, y: 100, width: 300, height: 200), seen: 600), "there already")
+    }
+
+    /// A picture keeps its height where the paragraph under it takes twice its own: what is a quarter of
+    /// the way down the paragraph still is, and what is on the picture, between the two or off the row.
+    func testAPlaceInARowIsInTheBlockItIsIn() {
+        let was: [CGFloat] = [10, 310, 320, 420], now: [CGFloat] = [10, 310, 320, 520]
+        for (y, then) in [(345.0, 370.0), (160, 160), (315, 315), (425, 525), (-7, -7), (436, 536), (430, 530), (0, 0), (320, 320)] as [(CGFloat, CGFloat)] {
+            let down = ReaderPlace.Down(y, edges: was, height: 430)
+            XCTAssertEqual(down.y(edges: was, height: 430), y, accuracy: 0.01, "\(y), laid out the same")
+            XCTAssertEqual(down.y(edges: now, height: 530), then, accuracy: 0.01, "\(y)")
+            // A picture that had not come, or a row whose blocks are not marked.
+            for other in [[], [10, 420], [10, 310, 320, 420, 430, 520]] as [[CGFloat]] {
+                XCTAssertEqual(down.y(edges: other, height: 530), y / 430 * 530, accuracy: 0.01, "\(y), cut into \(other.count)")
+            }
+        }
     }
 }

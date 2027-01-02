@@ -1,6 +1,5 @@
+import TopoCore
 import XCTest
-
-@testable import Topo
 
 /// Asking iCloud Drive for what it has taken off the device. A simulator has no iCloud Drive, so
 /// the downloading status and the ask are injected and the folder is a real temporary one: what is
@@ -106,6 +105,28 @@ final class VaultDownloadsTests: XCTestCase {
         XCTAssertEqual(report.asked, ["notes/today.md"])
         XCTAssertEqual(report.arrived, ["notes/today.md"])
         XCTAssertEqual(report.waiting, [])
+    }
+
+    /// What another device wrote over a file that is here comes only when it is asked for. No pass waits
+    /// for it, and a move does, the mirror's own folder with it: what it carries stands everywhere.
+    func testAStaleCopyIsAskedForAndOnlyAMoveWaits() async {
+        let folder = makeFolder()
+        write("# Today", to: "notes/today.md", in: folder)
+        write("{}", to: ".topo/mirror.json", in: folder)
+        for (baseline, expected) in [(false, ["today.md"]), (true, ["mirror.json", "today.md"])] {
+            let asked = Names()
+            let report = await VaultDownloads.warm(folder, timeout: .milliseconds(50), baseline: baseline, status: { _ in .downloaded },
+                                                   startDownload: { asked.add($0.lastPathComponent) }, now: { .now }, sleep: { try? await Task.sleep(for: $0 / 50) })
+            XCTAssertEqual(asked.all.sorted(), expected)
+            XCTAssertEqual(report.waiting, baseline ? [".topo/mirror.json", "notes/today.md"] : [])
+        }
+    }
+
+    private final class Names: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: [String] = []
+        func add(_ name: String) { lock.withLock { held.append(name) } }
+        var all: [String] { lock.withLock { held } }
     }
 
     /// The wait has an end. A file iCloud Drive never delivers is left for the next pass, not a

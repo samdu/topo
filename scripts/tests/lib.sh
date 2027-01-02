@@ -4,6 +4,10 @@
 # `fail` counts into `failures`, which the test reads at its end, and prints to stdout as `ok`
 # does; a test whose failures go to stderr keeps its own.
 
+# bash reads the file BASH_ENV names before every script it starts. One that puts a folder first on
+# PATH, as buddybox's does over ssh, would put the real op and gh ahead of a test's fakes.
+unset BASH_ENV
+
 failures=0
 fail() { echo "FAIL $*"; failures=$((failures + 1)); }
 ok() { echo "ok   $*"; }

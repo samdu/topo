@@ -43,6 +43,9 @@ public enum ConflictCopy {
         return candidate.name.hasPrefix("\(stem) (Conflicted copy ") && candidate.name.hasSuffix(")\(ext)")
     }
 
+    /// Whether a file's name is one this made, of whatever file.
+    public static func isCopy(_ name: String) -> Bool { name.contains(" (Conflicted copy ") }
+
     static func stamp(_ date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
@@ -67,9 +70,15 @@ public enum ConflictCopy {
 ///
 /// A file already in the destination is the person's and is kept: an identical one is nothing to
 /// do, and a different one keeps its name while the file being carried lands beside it under a
-/// conflict copy's name. Nothing in the destination is overwritten, except the baseline, which
-/// describes the files being carried and not the ones that were there, and an older transcript of a
-/// Thing's agent, which the newer one takes the place of.
+/// conflict copy's name.
+///
+/// A destination with a baseline of its own is a memory already, which another device works in, and
+/// its baseline is the last this memory's store and that folder had in common. So a file carried
+/// that is as that baseline has it is one the folder had and has since changed or deleted, and it
+/// is left behind (`known`). Where the source is `level` with the store, a file the folder still
+/// has as its baseline does is one only the source has changed, and the source's replaces it, and
+/// so does the baseline; otherwise the folder's own baseline stands. A newer transcript of a Thing's
+/// agent takes the place of an older one. Nothing else in the destination is overwritten, and a file that is there and has not arrived on this device stops the transfer.
 ///
 /// Running again after one that stopped partway writes over what it wrote, file by file, and that
 /// holds for a conflict copy too: a copy of this very file already standing there with these very
@@ -84,6 +93,9 @@ public enum VaultTransfer {
         /// Files that landed under a conflict copy's name, because the destination already held
         /// a different file at theirs: the source's path and the name it took.
         public var conflicted: [String: String] = [:]
+        /// Files left behind because the destination, a memory already, had them as they are and has
+        /// something newer, or has deleted them.
+        public var known: [String] = []
         /// Files the destination already held, byte for byte, or for an agent's transcript as new or
         /// newer. Nothing was written for these.
         public var identical: [String] = []
@@ -92,6 +104,10 @@ public enum VaultTransfer {
         public var skipped: [String] = []
         /// Whether `.topo/mirror.json` was carried. False when the source had none.
         public var baseline = false
+        /// Files the source has deleted since the two were level, taken out of the destination.
+        public var removed: [String] = []
+        /// What every file of the source said, by digest.
+        public var digests: [String: String] = [:]
     }
 
     /// Why a transfer stopped. Each one leaves the destination holding whatever had already been
@@ -99,6 +115,9 @@ public enum VaultTransfer {
     public enum Failure: Error, Equatable {
         /// A file in the source could not be read.
         case unreadable(String)
+        /// A file is in the destination and iCloud has not brought it to this device, so what it
+        /// says cannot be weighed against the one being carried.
+        case notArrived(String)
         /// A file could not be written into the destination.
         case unwritable(String)
         /// A file was written and read back as something else. The one failure that is not about
@@ -123,11 +142,44 @@ public enum VaultTransfer {
 
     /// The baseline, which is carried and is not a vault path.
     public static let baselineName = ".topo/mirror.json"
+    /// What was carried into a shared folder as it was made, and what one held as this device left it:
+    /// the first in the folder, the second in the app's own. Neither is a sync's.
+    public static let carriedName = ".topo/carried.json"
+    public static let leftName = ".topo/left.json"
+
+    private struct Kept: Codable {
+        var place: String
+        var files: [String: String]
+        init(place: String, files: [String: String]) { (self.place, self.files) = (place, files) }
+        init?(json: Data) {
+            guard let kept = try? JSONDecoder().decode(Kept.self, from: json) else { return nil }
+            self = kept
+        }
+    }
+
+    /// Keeps what a copy carried in the folder it went into, once, and what was left in the app's own.
+    public static func keep(_ outcome: Outcome, of place: VaultPlace, leaving: Bool, under root: URL) throws {
+        let name = leaving ? leftName : carriedName
+        if !leaving, try standing(name, under: root) != nil { return }
+        try self.place(JSONEncoder().encode(Kept(place: place.url, files: outcome.digests)), at: name, under: root)
+    }
+
+    /// What `place` held as this device last left it, kept in the app's own folder; nil for another.
+    public static func left(_ place: VaultPlace, keptIn root: URL) -> [String: String]? {
+        FileManager.default.contents(atPath: url(of: leftName, under: root).path(percentEncoded: false))
+            .flatMap(Kept.init(json:)).flatMap { $0.place == place.url ? $0.files : nil }
+    }
 
     /// Copies every file of the vault from `source` into `destination` and reads each one back.
     /// Throws at the first file that cannot be read, written or verified.
+    ///
+    /// What each file is weighed by is what the two last had in common: `left`, what the destination
+    /// held as this device last left it, or else the destination's own baseline. `level` is the source
+    /// being the newer of the two wherever the destination still says that: just synced with the store
+    /// in full, or the folder being left. The baseline is written last, so a copy cut short leaves no
+    /// word that the files it had not come to were ever there.
     public static func copy(from source: URL, to destination: URL, device: DeviceID,
-                            at now: Date) throws -> Outcome {
+                            at now: Date, level: Bool = false, left: [String: String]? = nil) throws -> Outcome {
         var outcome = Outcome()
         let disk = FileManager.default
         try disk.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -136,9 +188,34 @@ public enum VaultTransfer {
         // written and a second conflict copy does not take the first one's name.
         var taken = Set(vaultPaths(in: destination))
 
+        // What the destination and the store last had in common, by path, where it is a memory already.
+        let its = try standing(baselineName, under: destination).map(VaultMirror.digests(inBaseline:))
+        let joined = left ?? its
+        // What was carried in as the folder was made is known to it too, whatever it says now.
+        let carried = try left == nil ? standing(carriedName, under: destination).flatMap(Kept.init(json:))?.files : nil
+        var baseline: Data?
+
         let found = entries(in: source)
         outcome.skipped = found.skipped
+        // A Thing the destination has deleted, and whose page is the one it deleted, brings nothing: its
+        // pictures, transcripts and saves would be there with no Thing to show them.
+        var said: [VaultPath: String] = [:]
+        for path in taken where ThingDeletion.slug(saidBy: path) != nil {
+            said[path] = try standing(path.string, under: destination).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        let gone = try ThingDeletion.read(said).filter { slug in
+            try ![Thing.page, Thing.about].contains { name in
+                let relative = "\(Thing.folder)/\(slug)/\(name)"
+                guard found.files.contains(relative), let data = disk.contents(atPath: url(of: relative, under: source).path(percentEncoded: false)) else { return false }
+                let own = digest(data)
+                return try standing(relative, under: destination) == data || (joined?[relative] != own && carried?[relative] != own)
+            }
+        }
         for relative in found.files {
+            if gone.contains(where: { relative.hasPrefix("\(Thing.folder)/\($0)/") }) {
+                outcome.known.append(relative)
+                continue
+            }
             let from = url(of: relative, under: source)
             guard let data = disk.contents(atPath: from.path(percentEncoded: false)) else {
                 // A transcript iCloud Drive has not brought here is not worth the move, and the
@@ -150,9 +227,12 @@ public enum VaultTransfer {
                 throw Failure.unreadable(relative)
             }
             if let collision = obstruction(to: relative, under: destination) { throw collision }
+            if relative == baselineName, its != nil, !level {
+                outcome.known.append(relative)
+                continue
+            }
             if relative == baselineName {
-                try place(data, at: baselineName, under: destination)
-                outcome.baseline = true
+                baseline = data
                 continue
             }
             if ThingAgent.isKept(relative) {
@@ -171,8 +251,14 @@ public enum VaultTransfer {
                 continue
             }
             var landing = path
-            let standing = url(of: relative, under: destination)
-            if let there = disk.contents(atPath: standing.path(percentEncoded: false)) {
+            let there = try standing(relative, under: destination)
+            let own = digest(data)
+            outcome.digests[relative] = own
+            if there != data, joined?[relative] == own || carried?[relative] == own {
+                outcome.known.append(relative)
+                continue
+            }
+            if let there, there == data || !(level && joined?[relative] == digest(there)) {
                 if there == data {
                     outcome.identical.append(relative)
                     continue
@@ -190,10 +276,34 @@ public enum VaultTransfer {
             try place(data, at: landing.string, under: destination)
             if landing == path { outcome.copied.append(relative) }
         }
+        if level {
+            let kept = Set(found.files + found.skipped)
+            for (relative, shown) in (joined ?? [:]).sorted(by: { $0.key < $1.key }) where !kept.contains(relative) && VaultPath(relative) != nil {
+                guard let there = try standing(relative, under: destination), digest(there) == shown else { continue }
+                do { try disk.removeItem(at: url(of: relative, under: destination)) } catch { throw Failure.unwritable(relative) }
+                outcome.removed.append(relative)
+            }
+        }
+        if let baseline {
+            try place(baseline, at: baselineName, under: destination)
+            outcome.baseline = true
+        }
         outcome.skipped.sort()
+        outcome.known.sort()
         outcome.copied.sort()
         outcome.identical.sort()
         return outcome
+    }
+
+    /// What the destination holds at a name; nil where nothing is there. One that is there, or whose
+    /// placeholder is, and cannot be read has not arrived, and is never taken for nothing.
+    private static func standing(_ relative: String, under root: URL) throws -> Data? {
+        let file = url(of: relative, under: root), path = file.path(percentEncoded: false)
+        if let data = FileManager.default.contents(atPath: path) { return data }
+        let placeholder = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).icloud")
+        guard FileManager.default.fileExists(atPath: path)
+                || FileManager.default.fileExists(atPath: placeholder.path(percentEncoded: false)) else { return nil }
+        throw Failure.notArrived(relative)
     }
 
     /// What stands in the destination in the way of a name: a folder where the memory has a

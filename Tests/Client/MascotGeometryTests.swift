@@ -814,8 +814,16 @@ final class MascotGeometryTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         window.layoutIfNeeded()
         if atEnd, let scroll = find(UIScrollView.self, in: window) {
-            let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
-            scroll.setContentOffset(CGPoint(x: 0, y: max(end, -scroll.adjustedContentInset.top)), animated: false)
+            // As a finger does it, which SwiftUI hears of from the scroll view's delegate, and up and back:
+            // it undoes a jump of a few points from where the transcript last scrolled itself.
+            let end = max(scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height, -scroll.adjustedContentInset.top)
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+            for up in [60, 120, 60, 0] as [CGFloat] {
+                scroll.setContentOffset(CGPoint(x: 0, y: end - up), animated: false)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+            }
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            XCTAssertEqual(scroll.contentOffset.y, end, accuracy: 1, "the transcript is not at its end")
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             window.layoutIfNeeded()
         }

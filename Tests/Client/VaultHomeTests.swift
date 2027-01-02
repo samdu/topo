@@ -31,6 +31,12 @@ final class VaultHomeTests: XCTestCase {
         XCTAssertEqual(try? judge("\(mobileDocuments)/com~apple~CloudDocs").get(), .iCloudDriveRoot)
     }
 
+    /// Where a pick of the root made it on one device, picked by itself on another.
+    func testAVaultFolderUnderObsidianInICloudDriveIsAccepted() {
+        XCTAssertEqual(try? judge("\(mobileDocuments)/com~apple~CloudDocs/Obsidian/Topo").get(), .obsidianVault("Topo"))
+        XCTAssertEqual(judge("\(mobileDocuments)/com~apple~CloudDocs/Obsidian").failure, .notAVaultFolder)
+    }
+
     func testAFolderOnThisPhoneIsRefused() {
         // On My iPhone › Topo, which is where the vault is until the person moves it: a real
         // folder, and one nothing off this device would ever see.
@@ -98,6 +104,17 @@ final class VaultHomeTests: XCTestCase {
         let test = TopoIdentity(info: ["TopoID": "zone.hexagon.topo.test", "TopoName": "Topo Test"])
         XCTAssertEqual(VaultHome.folder(for: .iCloudDriveRoot, picked: picked, identity: test).path,
                        "\(mobileDocuments)/com~apple~CloudDocs/Obsidian/Topo Test")
+    }
+
+    /// The picker says `/private/var` and the app's own home `/var`, and Foundation makes them one only
+    /// for a folder that is there.
+    func testAVaultNotMadeYetHasItsPlaceHoweverTheRootIsNamed() {
+        let picked = folder("\(mobileDocuments)/com~apple~CloudDocs")
+        let vault = VaultHome.folder(for: .iCloudDriveRoot, picked: picked)
+        let root = VaultHome.ubiquityRoot(home: "/var/mobile/Containers/Data/Application/6C0F1F0A-0000-4000-8000-000000000000")
+        XCTAssertEqual(root?.path, "/var/mobile/Library/Mobile Documents")
+        XCTAssertEqual(VaultHome.place(of: vault, ubiquityRoot: root),
+                       .iCloudDrive(["com~apple~CloudDocs", "Obsidian", "Topo"]))
     }
 
     // MARK: The root, and the picker's hint

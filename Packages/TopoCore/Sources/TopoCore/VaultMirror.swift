@@ -138,11 +138,12 @@ public actor VaultMirror {
         // And then what a killed pass left behind, which is this mirror's own mess and nobody
         // else's, taken away before a look at the folder that would not see it.
         try await sweepScratch()
+        try await finishDeletions()
         var report = Report()
         let scan = try await scan()
         report.skipped = scan.skipped
         report.reasons = scan.reasons
-        let previous: State
+        var previous: State
         if let synced { previous = synced } else { previous = try await loadState() }
         var onDisk = scan.files
         // The heads this folder has been shown, which is what a local change continues
@@ -151,6 +152,9 @@ public actor VaultMirror {
         var seen = previous.heads
 
         var vault = try await read()
+        // First, so that what is left under a deleted Thing's name is not taken for the person's edits.
+        try await settleDeletions(onDisk: &onDisk, previous: &previous, vault: &vault, unreadable: scan.unreadable, report: &report, at: now)
+        seen = previous.heads
         var wanted = resolutions(onDisk: onDisk, previous: previous, vault: vault,
                                  unreadable: scan.unreadable)
         if !wanted.isEmpty {
@@ -169,7 +173,7 @@ public actor VaultMirror {
         // one writes the store back around it.
         var state = State()
         for round in 0...4 {
-            let applied = try await applyToDisk(vault: vault, onDisk: onDisk)
+            let applied = try await applyToDisk(vault: vault, onDisk: onDisk, previous: previous)
             onDisk = applied.onDisk
             state = applied.state
             report.written += applied.written
@@ -224,6 +228,13 @@ public actor VaultMirror {
         }
     }
 
+    /// Takes away what a write or a deletion cut off left in a folder that is not synced here, where no
+    /// pass does.
+    public func sweep() async throws {
+        try await sweepScratch()
+        try await finishDeletions()
+    }
+
     /// Takes away the scratch names a killed pass left behind. Its own coordinated write, not
     /// something done inside the scan's read: taking a name out of the folder is a change to it
     /// whoever else has it open is owed, and every one of them is a mutation with the
@@ -271,12 +282,20 @@ public actor VaultMirror {
         var lateRemovals: [VaultPath] = []
     }
 
-    private func applyToDisk(vault: Vault, onDisk startingDisk: [VaultPath: String]) async throws -> Applied {
+    private func applyToDisk(vault: Vault, onDisk startingDisk: [VaultPath: String], previous: State) async throws -> Applied {
         var out = Applied(onDisk: startingDisk)
+        // Nothing goes into or out of a deleted Thing's folder here. One whose deletion came since this pass
+        // settled them is left as it was, with the word of it, until the next pass has.
+        let deleted = ThingDeletion.read(vault.files.mapValues(\.text)).union(ThingDeletion.read(startingDisk))
+        let unsettled = deleted.subtracting(ThingDeletion.read(startingDisk))
+        func isHeld(_ path: VaultPath) -> Bool { unsettled.contains { ThingDeletion.isOf($0, path) || ThingDeletion.path(of: $0) == path } }
+        func isLeft(_ path: VaultPath) -> Bool { isHeld(path) || deleted.contains { ThingDeletion.isOf($0, path) } }
+        for (path, digest) in previous.files where isHeld(path) { out.state.files[path] = digest }
+        for (path, heads) in previous.heads where isHeld(path) { out.state.heads[path] = heads }
 
         // Taking away what has gone comes first: a file the store no longer
         // holds may be standing exactly where a folder is now needed.
-        for (path, _) in startingDisk.sorted(by: { $0.key < $1.key }) where vault.files[path] == nil {
+        for (path, _) in startingDisk.sorted(by: { $0.key < $1.key }) where vault.files[path] == nil && !isLeft(path) {
             let url = url(of: path)
             switch try await coordinatedRemove(url, expecting: out.onDisk[path]) {
             case .done:
@@ -294,7 +313,7 @@ public actor VaultMirror {
             }
         }
 
-        for file in vault.ordered {
+        for file in vault.ordered where !isLeft(file.path) {
             if out.onDisk[file.path] == file.text {
                 out.state.files[file.path] = digest(file.text)
                 out.state.heads[file.path] = vault.heads(of: file.path)
@@ -771,10 +790,18 @@ public actor VaultMirror {
     /// something this could not read, which are not absences, among them those that are files but
     /// not text (`others`), each with a stamp that changes as it does. Hidden names are left out,
     /// and a folder that is not there holds nothing. `changed` is when each file was last written on
-    /// this device, which for one that was synced is when it came.
+    /// this device, which for one that was synced is when it came. A file iCloud Drive has taken off
+    /// this device is one it cannot read: coordinating the folder brings none of them
+    /// (`VaultDownloads` does).
     public func texts(under folder: VaultPath) async throws
         -> (files: [VaultPath: String], unreadable: Set<VaultPath>, others: [VaultPath: String], changed: [VaultPath: Date]) {
         try await coordinatedRead(url(of: folder)) { _ in
+            #if os(macOS)
+            // In a process that brings what it opens, each such file would be waited for in turn,
+            // for as long as the network takes.
+            setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+            defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_DEFAULT) }
+            #endif
             let scan = try self.walkTree(under: folder)
             var changed: [VaultPath: Date] = [:]
             for path in [scan.files.keys.map { $0 }, scan.others.keys.map { $0 }].joined() {
@@ -783,6 +810,146 @@ public actor VaultMirror {
                 }
             }
             return (scan.files, scan.unreadable, scan.others, changed)
+        }
+    }
+
+    // MARK: A Thing deleted for good
+
+    private static let gonePrefix = ".topo-gone-"
+    /// Then the Thing's name and a UUID.
+    private static let keptPrefix = ".topo-kept-"
+
+    /// Deletes a Thing: says so beside its folder and renames the folder out of the way. False when it
+    /// could not be, and then it is as it was. Cut off between the two, it stands on the shelf of every device
+    /// with this folder as one that cannot be shown, until it is deleted again. One deleted already is
+    /// too, with whatever has come back under its name.
+    public func deleteThing(_ slug: String) async throws -> Bool {
+        guard let path = ThingDeletion.path(of: slug) else { return false }
+        return try await inThings { things, cancellation in
+            try cancellation.check()
+            var status = stat()
+            let wasSaid = fstatat(things, path.name, &status, AT_SYMLINK_NOFOLLOW) == 0
+            guard try Self.place(Data(ThingDeletion.text.utf8), as: path.name, in: things, check: cancellation.check) else { return false }
+            guard fstatat(things, slug, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return true }
+            let gone = Self.gonePrefix + UUID().uuidString
+            guard renameat(things, slug, things, gone) == 0 else {
+                if !wasSaid { _ = unlinkat(things, path.name, 0) }
+                return false
+            }
+            Self.empty(gone, in: things)
+            return true
+        } ?? false
+    }
+
+    /// Takes a Thing's folder out of the way for a deletion made elsewhere, and keeps it, hidden, for good:
+    /// what is on no other device can be in it, and can reach it while this pass runs. True with none there.
+    private func setAside(_ slug: String) async throws -> Bool {
+        try await inThings { things, cancellation in
+            var status = stat()
+            guard fstatat(things, slug, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return true }
+            try cancellation.check()
+            return renameat(things, slug, things, "\(Self.keptPrefix)\(slug)-\(UUID().uuidString)") == 0
+        } ?? true
+    }
+
+    /// Takes away what a deletion made here left. What will not go is hidden and no part of the vault, and
+    /// is tried again each time.
+    private func finishDeletions() async throws {
+        _ = try await inThings { things, cancellation in
+            for name in Self.names(in: things) where name.hasPrefix(Self.gonePrefix) {
+                try cancellation.check()
+                Self.empty(name, in: things)
+            }
+        }
+    }
+
+    /// Nil with no `things/`, or a link where it goes.
+    private func inThings<T: Sendable>(_ body: @escaping @Sendable (Int32, Cancellation) throws -> T) async throws -> T? {
+        guard let folder = VaultPath(Thing.folder) else { return nil }
+        return try await Self.coordinated(url(of: folder), reading: false,
+                                          options: NSFileCoordinator.WritingOptions.forMerging.rawValue, asking: asking) { url, cancellation in
+            guard let things = try self.openFolder(of: url.appendingPathComponent("any"), check: cancellation.check) else { return nil }
+            defer { close(things) }
+            return try body(things, cancellation)
+        }
+    }
+
+    private static func names(in folder: Int32) -> [String] {
+        let other = openat(folder, ".", O_RDONLY | O_DIRECTORY)
+        guard other >= 0 else { return [] }
+        guard let list = fdopendir(other) else { close(other); return [] }
+        defer { closedir(list) }
+        var names: [String] = []
+        while let entry = readdir(list) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) { String(cString: $0) } }
+            if name != ".", name != ".." { names.append(name) }
+        }
+        return names
+    }
+
+    /// Takes a folder away with all in it, following no link. As much as will go.
+    private static func empty(_ name: String, in folder: Int32) {
+        if unlinkat(folder, name, 0) == 0 { return }
+        var inside = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        if inside < 0 {
+            // One nobody may read, which the guest can make.
+            guard fchmodat(folder, name, 0o700, AT_SYMLINK_NOFOLLOW) == 0 else { return }
+            inside = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        }
+        guard inside >= 0 else { return }
+        _ = fchmod(inside, 0o700)
+        for one in names(in: inside) { empty(one, in: inside) }
+        close(inside)
+        _ = unlinkat(folder, name, AT_REMOVEDIR)
+    }
+
+    /// A deleted Thing's name is never another's, so nothing under it is the vault's: what the store has
+    /// there is ended, whoever wrote it and whenever, and what the folder has there is never sent. Where
+    /// the word of it is new to this folder, whatever is there by that name is set aside: a pass cut off
+    /// before it saved what it did leaves no way to tell the deleted one from another. One made since
+    /// stays where it is, and `Thing.read` says it needs another name. The word itself is put back
+    /// wherever it is missing or is other words.
+    private func settleDeletions(onDisk: inout [VaultPath: String], previous: inout State, vault: inout Vault,
+                                 unreadable: Set<VaultPath>, report: inout Report, at now: Date) async throws {
+        let here = ThingDeletion.read(onDisk)
+        for slug in here.union(ThingDeletion.read(vault.files.mapValues(\.text))).sorted() {
+            guard let said = ThingDeletion.path(of: slug) else { continue }
+            if !here.contains(slug) {
+                let isKnown = previous.files[said] == digest(ThingDeletion.text)
+                var isSettled = isKnown
+                if !isSettled, try await setAside(slug) {
+                    report.removed += onDisk.keys.filter { ThingDeletion.isOf(slug, $0) }
+                    isSettled = true
+                }
+                if isSettled, !unreadable.contains(said),
+                   case .done = try await coordinatedReplace(url(of: said), expecting: onDisk[said], with: ThingDeletion.text) {
+                    onDisk[said] = ThingDeletion.text
+                } else if isKnown {
+                    // Not the person's removal of it, and put back by the next pass.
+                    onDisk[said] = ThingDeletion.text
+                } else {
+                    report.skipped.append("\(Thing.folder)/\(slug)")
+                    report.reasons["\(Thing.folder)/\(slug)"] = "was deleted on another device and could not be taken away here"
+                }
+            }
+            for path in onDisk.keys where ThingDeletion.isOf(slug, path) { onDisk[path] = nil }
+            // Before the ends, or a device that read between the two would find the name free.
+            if vault.files[said]?.text != ThingDeletion.text {
+                try Task.checkCancellation()
+                _ = try await noteWriter().write(ThingDeletion.text, to: said, after: vault.heads(of: said), continuing: vault, at: now)
+                vault = try await read()
+                report.pushed.append(said)
+            }
+            for path in vault.knownPaths where ThingDeletion.isOf(slug, path) {
+                let heads = vault.heads(of: path)
+                guard heads.contains(where: { vault.notes[$0]?.isDeleted == false }) else { continue }
+                try Task.checkCancellation()
+                _ = try await noteWriter().delete(path, after: heads, continuing: vault, at: now)
+                vault = try await read()
+                report.deleted.append(path)
+            }
+            // Until the folder is out of the way, what was put in it is known to have been.
+            if onDisk[said] != nil { for path in previous.files.keys where ThingDeletion.isOf(slug, path) { previous.files[path] = nil } }
         }
     }
 
@@ -806,6 +973,97 @@ public actor VaultMirror {
         case .gone: return .changed(nil)
         case .different(let current): return .changed(current)
         case .blocked(let why): return .blocked(why)
+        }
+    }
+
+    /// Settles what two devices wrote of one file at once in a folder iCloud Drive carries. iCloud
+    /// shows one on every device and keeps the other as a version nobody sees; each of those is
+    /// written beside the file under a conflict copy's name, and only then taken from the versions.
+    /// One that cannot be read, or whose copy cannot be written, stays a version for the next look,
+    /// holds back none of the others, and is answered with why.
+    /// The name is made of what the version itself says, so two devices settling one make one copy.
+    /// Hidden files are left alone, as everywhere.
+    public func settleConflicts(_ versions: @escaping @Sendable (URL) -> [ConflictVersion] = ConflictVersion.unresolved) async throws -> Settled {
+        var settled = Settled()
+        for path in conflicted(versions) {
+            for version in versions(url(of: path)) {
+                try Task.checkCancellation()
+                do {
+                    if let copy = try await settle(version, of: path) { settled.kept.append(copy) }
+                } catch let error as CancellationError {
+                    throw error
+                } catch {
+                    settled.left[path] = "\(error)"
+                }
+            }
+        }
+        return settled
+    }
+
+    /// What a look at the versions did: the copies written, and the files with one that is a version still.
+    public struct Settled: Sendable, Equatable {
+        public var kept: [VaultPath] = []
+        public var left: [VaultPath: String] = [:]
+
+        /// What there is to say of those left, or nil.
+        public var complaint: String? {
+            guard let (path, why) = left.min(by: { $0.key < $1.key }) else { return nil }
+            let more = left.count > 1 ? ", and of \(left.count - 1) more" : ""
+            return "what another device wrote of \(path.string)\(more) is not kept beside it yet, and iCloud holds it still: \(why)"
+        }
+    }
+
+    private struct CopyRefused: Error, CustomStringConvertible {
+        var copy: VaultPath
+        var description: String { "\(copy.string) could not be written" }
+    }
+
+    /// The copy written, or nil where the folder held the text already.
+    private func settle(_ version: ConflictVersion, of path: VaultPath) async throws -> VaultPath? {
+        let data = try await Self.coordinated(version.url, reading: true, options: 0) { url, _ in try version.read(url) }
+        let beside = try await siblings(of: path)
+        var held = try await self.data(at: path, most: .max) == data
+        for copy in beside where !held && ConflictCopy.isCopy(copy, of: path) {
+            held = try await self.data(at: copy, most: .max) == data
+        }
+        var kept: VaultPath?
+        if !held {
+            let copy = ConflictCopy.path(of: path, device: DeviceID(version.device), at: version.date, avoiding: beside)
+            guard try await create(copy, holding: data) else { throw CopyRefused(copy: copy) }
+            kept = copy
+        }
+        try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { _, cancellation in
+            try cancellation.check()
+            try version.settle()
+        }
+        return kept
+    }
+
+    private func conflicted(_ versions: (URL) -> [ConflictVersion]) -> [VaultPath] {
+        let root = plainPath(directory)
+        guard let walk = disk.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
+        return walk.compactMap { found -> VaultPath? in
+            guard let url = found as? URL, (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  plainPath(url).hasPrefix(root + "/"), !versions(url).isEmpty else { return nil }
+            return VaultPath(String(plainPath(url).dropFirst(root.count + 1)))
+        }.sorted()
+    }
+
+    /// The files in the folder `path` is in.
+    private func siblings(of path: VaultPath) async throws -> [VaultPath] {
+        let folder = url(of: path).deletingLastPathComponent()
+        return try await coordinatedRead(folder) { url in
+            try FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false)).map { path.sibling(named: $0) }
+        }
+    }
+
+    /// Writes a file that is not there; false where something is, or it could not be written.
+    private func create(_ path: VaultPath, holding data: Data) async throws -> Bool {
+        try await Self.coordinated(url(of: path), reading: false, options: 0, asking: asking) { url, cancellation in
+            guard let folder = try self.openFolder(of: url) else { return false }
+            defer { close(folder) }
+            guard case .missing = self.reading(url.lastPathComponent, in: folder) else { return false }
+            return try Self.place(data, as: url.lastPathComponent, in: folder, check: cancellation.check)
         }
     }
 
@@ -1080,6 +1338,11 @@ public actor VaultMirror {
 
     /// The shape on disk. A state this cannot read is an empty one, which
     /// costs a conflict copy for anything edited since rather than an edit.
+    /// The digest each file had in a baseline, by path, or none where it is not one.
+    static func digests(inBaseline data: Data) -> [String: String] {
+        (try? JSONDecoder().decode(StoredState.self, from: data)).flatMap { $0.version == 1 ? $0.files : nil } ?? [:]
+    }
+
     private struct StoredState: Codable {
         var version: Int
         var files: [String: String]

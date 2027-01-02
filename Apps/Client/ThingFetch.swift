@@ -1,4 +1,5 @@
 #if os(iOS)
+import TopoCore
 import Foundation
 import Security
 import TopoAuth
@@ -13,6 +14,8 @@ struct ThingKeys: Sendable {
     var read: @Sendable (_ account: String) throws -> Data?
     var write: @Sendable (_ account: String, Data) throws -> Void
     var delete: @Sendable (_ account: String) throws -> Void
+    /// The name of each.
+    var accounts: @Sendable () throws -> [String] = { [] }
 
     static let keychain: ThingKeys = {
         let identity = TopoIdentity.current
@@ -25,7 +28,15 @@ struct ThingKeys: Sendable {
             // One given to a build with no sync group goes on to the other devices.
             try item.promote()
             return try item.read()
-        }, write: { try item($0).write($1) }, delete: { try item($0).delete() })
+        }, write: { try item($0).write($1) }, delete: { try item($0).delete() }, accounts: {
+            guard ConnectionsLeftBehind().controlSecrets == nil else { throw CocoaError(.fileReadNoPermission) }
+            var found: CFTypeRef?
+            let status = SecItemCopyMatching([kSecClass: kSecClassGenericPassword, kSecAttrService: service(identity), kSecAttrSynchronizable: kSecAttrSynchronizableAny,
+                                              kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true] as CFDictionary, &found)
+            if status == errSecItemNotFound { return [] }
+            guard status == errSecSuccess, let items = found as? [[String: Any]] else { throw ControlSecrets.Failure(status: status) }
+            return items.compactMap { $0[kSecAttrAccount as String] as? String }
+        })
     }()
 
     private static func service(_ identity: TopoIdentity) -> String { "\(identity.connections).things" }
@@ -64,6 +75,11 @@ struct ThingKeys: Sendable {
         guard let kept = try key(of: slug, for: reach.address) else { return nil }
         if let item = reach.key?.item { return kept == item ? kept : nil }
         return ThingReach.Key.isItem(kept) ? nil : kept
+    }
+
+    /// Takes every key a deleted Thing was given, those for addresses it no longer names too.
+    func take(of slug: String) throws {
+        for name in try accounts() where name.hasPrefix(slug + " ") { try delete(name) }
     }
 
     func set(_ key: String?, of slug: String, for address: ThingAddress) throws {

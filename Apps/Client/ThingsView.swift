@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 
 /// The shelf of Things, and the one open over it.
 struct ThingsView: View {
@@ -12,6 +13,10 @@ struct ThingsView: View {
 
     @State private var showsArchived = false
     @State private var refused = false
+    /// The one the person is asked about before it is deleted.
+    @State private var deleting: Thing?
+    /// Why it was not.
+    @State private var undeleted: String?
     @Environment(\.thingRecords) private var records
     @Environment(ThingWork.self) private var work: ThingWork?
 
@@ -65,6 +70,18 @@ struct ThingsView: View {
             }
             .accessibilityIdentifier(Self.shelf)
             .followsWork(work)
+            .confirmationDialog("Delete \(deleting?.title ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+                                titleVisibility: .visible, presenting: deleting) { thing in
+                Button("Delete", role: .destructive) { Task { undeleted = await records.delete(thing.slug) } }
+                if !thing.archived { Button("Archive instead") { change { await records.place(thing.slug, nil, true) } } }
+            } message: { _ in
+                Text(records.hidesElsewhere
+                     ? "This takes it and its keys off all your devices, and Topo can't bring it back. Its page, its pictures and the record of the work on it are erased here. Your other devices keep a hidden copy of them."
+                     : "This erases it from all your devices: its page, its pictures, its keys and the record of the work on it. Topo can't bring it back.")
+            }
+            .alert("It wasn't deleted", isPresented: Binding { undeleted != nil } set: { if !$0 { undeleted = nil } }, presenting: undeleted) { _ in } message: { why in
+                Text(why.prefix(1).uppercased() + why.dropFirst() + ".")
+            }
             .alert("That didn't work", isPresented: $refused) {} message: { Text("It couldn't be kept in the memory. If trying again doesn't help, ask Topo to do it, who is told why.") }
         }
     }
@@ -97,10 +114,15 @@ struct ThingsView: View {
             }
         }
         .swipeActions(edge: .leading) { pin(thing).tint(Theme.primary) }
-        .swipeActions(edge: .trailing) { archive(thing) }
+        // No full swipe: what is nearest the edge is the one that cannot be undone.
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            delete(thing).tint(.red)
+            archive(thing)
+        }
         .contextMenu {
             pin(thing)
             archive(thing)
+            delete(thing)
         }
         .accessibilityIdentifier("thing-\(thing.slug)")
     }
@@ -115,6 +137,11 @@ struct ThingsView: View {
         Button(thing.archived ? "Put back" : "Archive", systemImage: thing.archived ? "tray.and.arrow.up" : "archivebox") {
             change { await records.place(thing.slug, nil, !thing.archived) }
         }
+    }
+
+    /// Not the destructive role, which takes the row off the list before the person has answered.
+    private func delete(_ thing: Thing) -> some View {
+        Button("Delete", systemImage: "trash") { deleting = thing }
     }
 
     private func change(_ work: @escaping @MainActor () async -> Bool) {
