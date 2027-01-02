@@ -285,6 +285,11 @@ final class HubModel {
         Task { await hubMind.tryAgain() }
     }
 
+    /// Where the mind finds the person's memory: `HubMemory`'s link, in its working directory.
+    private var memoryFolder: URL {
+        mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
+    }
+
     /// The link to the memory made, or moved to where the phone keeps it now, with nobody waiting.
     private func linkMemory() {
         guard mindOn, let memory else { return }
@@ -501,7 +506,7 @@ final class HubModel {
             let phoneCalls = DeviceTool(hub: device, database: database, devices: everyDevice, alertAfter: {
                 UserDefaults.standard.object(forKey: "call.alertAfter") as? Double ?? 6
             }, previews: previews)
-            let folder = mindConfiguration.workingDirectory.appending(path: HubMemory.folder(production: HubIdentity.isProduction), directoryHint: .notDirectory)
+            let folder = memoryFolder
             // Bounded, since each ask waits for the one before.
             let memory = HubMemory(folder: folder, config: mindConfiguration.configDirectory ?? mindConfiguration.stateDirectory,
                                    store: MemoryStore(database: database.answering(within: 20)), device: device)
@@ -643,7 +648,7 @@ final class HubModel {
             database: database, device: device, endpoint: endpoint, probe: SocketLeaseProbe(),
             brain: NativeBrain(configuration),
             login: { await MindLogin.check(configuration) },
-            prepare: { try MindHome.prepare(work: work, config: config) },
+            prepare: { [memory = memoryFolder] in try MindHome.prepare(work: work, config: config, memory: memory) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
             model: { UserDefaults.standard.string(forKey: HubModel.modelKey).flatMap(ClaudeModel.init(setting:)) ?? .default },
             // The person may have moved the memory since the last turn.
