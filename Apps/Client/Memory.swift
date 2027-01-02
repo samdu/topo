@@ -199,6 +199,10 @@ final class Memory {
     /// it writing to the screen, and stops one login's cleanup taking away the next one's
     /// folder.
     private var generation = 0
+    /// The place this launch has said the folder is in (`sayPlace`).
+    private var placeSaid: VaultPlace?
+    /// Why it could not be said, for the diagnostics row: a Mac then goes on working in the old folder.
+    private var placeError: String?
     /// Where the guest's agents are, on a device that has a guest, and when what they wrote was
     /// last kept.
     @ObservationIgnored var agents: ThingAgents? { didSet { work.agents = agents } }
@@ -346,6 +350,9 @@ final class Memory {
                 try await ensureZone()
                 zoneReady = true
             }
+            // Before the sync, which can fail for as long as a record is damaged: a Mac told
+            // nothing would go on writing into the folder a move has left.
+            await sayPlace(generation: mine)
             if home.scope != nil {
                 // What iCloud Drive has taken off this device is asked for before the scan reads
                 // it; what has not arrived by the bound is left for the next pass, which is a file
@@ -386,6 +393,22 @@ final class Memory {
             guard mine == generation else { return }
             lastError = Failure(at: now(), message: Self.describe(error))
         }
+    }
+
+    /// Says where the folder is for the person's Mac to find it, once a launch and at each move. One
+    /// that cannot be said is said by a later pass, and costs this one nothing.
+    private func sayPlace(generation mine: Int) async {
+        let place: VaultPlace? = switch home {
+        case .local: .phone
+        case .iCloudDrive(_, let folder): VaultHome.place(of: folder, ubiquityRoot: ubiquityRoot)
+        case .lost: nil
+        }
+        guard let place, place != placeSaid else { return }
+        var failed: String?
+        do { try await store.setPlace(place) } catch { failed = Self.describe(error) }
+        guard mine == generation else { return }
+        placeError = failed
+        if failed == nil { placeSaid = place }
     }
 
     /// The look the vault holds, read where every other file of it is read: inside the mirror's
@@ -695,6 +718,8 @@ final class Memory {
         mirror = nil
         mirrorFolder = nil
         zoneReady = false
+        placeSaid = nil
+        placeError = nil
         lastReport = nil
         lastSync = nil
         lastError = nil
@@ -963,6 +988,8 @@ final class Memory {
             moveError = Self.describeMove(error)
             return moveError
         }
+        // At once and not at the next pass: until it is said, a Mac's mind writes into the old folder.
+        await sayPlace(generation: generation)
         // Against the new folder, from the baseline that came with it.
         await sync()
         return nil
@@ -1052,6 +1079,9 @@ final class Memory {
         }
         if let moveError {
             parts.append("move: \(moveError)")
+        }
+        if let placeError {
+            parts.append("a Mac is not told where this is: \(placeError)")
         }
         if let lastError {
             parts.append("failed \(Self.clock(lastError.at)): \(lastError.message)")
