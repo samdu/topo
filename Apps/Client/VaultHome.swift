@@ -20,7 +20,7 @@ enum VaultHome {
     /// A picked folder the app accepts.
     enum Pick: Equatable {
         /// A vault folder inside Obsidian's own container, which is what Obsidian opens on the
-        /// phone.
+        /// phone, or one under `Obsidian` in iCloud Drive, where a pick of the root makes it.
         case obsidianVault(String)
         /// iCloud Drive itself. Access to all of it is a thing a person may give their own mind;
         /// the vault is made at `Obsidian/<the mind's name>` under it, since Obsidian does not
@@ -109,13 +109,15 @@ enum VaultHome {
         if container == obsidianContainer, inside.count == 2, inside[0] == "Documents" {
             return .success(.obsidianVault(inside[1]))
         }
+        if container == cloudDocsContainer, inside.count == 2, inside[0] == obsidianFolderName {
+            return .success(.obsidianVault(inside[1]))
+        }
         return .failure(.notAVaultFolder)
     }
 
     /// The path components of `url` below `root`, or nil when it is not under it at all. Both are
-    /// compared with their links resolved as well as as written, because the picker and this
-    /// app's own home can name the same folder two ways — `/private/var` for `/var` — and that is
-    /// not a folder anybody moved.
+    /// compared with their links resolved as well as as written, because one folder can be named
+    /// two ways and that is not a folder anybody moved.
     private static func components(of url: URL, under root: URL) -> [String]? {
         func below(_ inside: URL, _ outside: URL) -> [String]? {
             let a = plainPath(inside), b = plainPath(outside)
@@ -129,7 +131,10 @@ enum VaultHome {
     private static func plainPath(_ url: URL) -> String {
         var path = url.standardizedFileURL.path(percentEncoded: false)
         while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        return path
+        // Foundation writes `/private/var` as `/var` only where something is there. The picker names
+        // iCloud Drive by the first and this app's home is the second, and the vault's folder may not
+        // be made yet or not have arrived.
+        return path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
     }
 
     /// The folder the vault lives in, for a pick. A vault folder is itself; iCloud Drive's root
@@ -148,6 +153,12 @@ enum VaultHome {
     /// The place a folder in iCloud Drive is said to be, for the person's Mac (`VaultPlace`).
     static func place(of folder: URL, ubiquityRoot root: URL? = VaultHome.ubiquityRoot()) -> VaultPlace? {
         root.flatMap { components(of: folder, under: $0) }.flatMap(VaultPlace.iCloudDrive(at:))
+    }
+
+    /// The folder a place names on this device, for the picker to open at.
+    static func folder(at place: VaultPlace, home: String = NSHomeDirectory()) -> URL? {
+        guard case .iCloudDrive(let path) = place else { return nil }
+        return ubiquityRoot(home: home)?.appending(path: path.joined(separator: "/"), directoryHint: .isDirectory)
     }
 
     /// How the settings row and the diagnostics row name a home.

@@ -3,8 +3,8 @@ import Foundation
 import TopoCore
 
 /// The person's memory on the hub: a link in the mind's working directory to the vault's one folder,
-/// in iCloud Drive, where the phone keeps it. The hub keeps no copy and syncs nothing: the mind reads
-/// and writes the files where they are, and iCloud Drive carries them.
+/// in iCloud Drive, where every device keeps it. The hub keeps no copy and syncs nothing: the mind
+/// reads and writes the files where they are, and iCloud Drive carries them.
 public actor HubMemory {
     /// The link's name in the mind's working directory. A released hub and a development-signed one
     /// share that directory and not their records, so each follows its own phone's folder.
@@ -56,10 +56,20 @@ public actor HubMemory {
     private let device: DeviceID
     /// This Mac's iCloud Drive and the other apps' folders in it, `~/Library/Mobile Documents`.
     private let drive: URL
+    /// Has iCloud Drive bring the files under a folder that it has taken off this Mac.
+    private let warm: @Sendable (URL) async -> VaultDownloads.Report
+
+    /// Has every file this process and the ones it starts open be brought by iCloud Drive where it
+    /// has been taken off this Mac: a process nobody opened from a login shell is otherwise refused it
+    /// (`EDEADLK`), and so would the mind be, in its own reads of the vault. Before the mind starts.
+    public static func bringsWhatIsOpened() {
+        setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_ON)
+    }
 
     public init(folder: URL, config: URL, store: MemoryStore, device: DeviceID,
-                drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory)) {
-        (link, self.config, self.store, self.device, self.drive) = (Self.plain(folder), config, store, device, drive)
+                drive: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Mobile Documents", directoryHint: .isDirectory),
+                warm: @escaping @Sendable (URL) async -> VaultDownloads.Report = { await VaultDownloads.warm($0) }) {
+        (link, self.config, self.store, self.device, self.drive, self.warm) = (Self.plain(folder), config, store, device, drive, warm)
     }
 
     /// The ask that ends last of those begun: the next waits for it, so what the phone said is
@@ -85,7 +95,22 @@ public actor HubMemory {
             }
         }
         last = ask
-        return try await ask.value
+        let vault = try await ask.value
+        // Nothing waits for it: a version still on its way would hold up every look at the memory.
+        Task { await settle(vault) }
+        return vault
+    }
+
+    private var settled = ContinuousClock.now - .seconds(60)
+
+    /// Keeps what another device wrote of a file while this Mac did (`settleConflicts`), at most once
+    /// a minute. What is not kept now stays iCloud's to hold, for the next look here or on a phone.
+    private func settle(_ vault: URL) async {
+        guard settled.duration(to: .now) >= .seconds(60) else { return }
+        settled = .now
+        do {
+            if let left = try await mirror(vault).settleConflicts().complaint { TopoLog(.cloud).notice("memory: \(left)") }
+        } catch { TopoLog(.cloud).notice("memory: what two devices wrote at once was not looked at (\(error))") }
     }
 
     /// Nothing here waits, so no two callers have the link half made between them.
@@ -226,14 +251,14 @@ public actor HubMemory {
     /// The Things the memory holds, read as they are on this Mac now.
     public func things() async throws -> [Thing] { try await things(in: vault()) }
 
-    /// It is never synced: the vault is the phone's to mirror.
+    /// It is never synced: a folder in iCloud Drive is nobody's to mirror.
     private func mirror(_ vault: URL) -> VaultMirror { VaultMirror(directory: vault, store: store, device: device) }
 
     private func things(in vault: URL) async throws -> [Thing] {
         guard let things = VaultPath(Thing.folder) else { return [] }
         do { try Self.readable(Self.plain(vault) + "/" + Thing.folder) } catch Missing.notArrived { return [] }
-        // The mirror's coordinated read, which has iCloud Drive bring a file it has taken off this
-        // Mac.
+        // All at once, and for so long: a Thing whose files are still away then says so.
+        _ = await warm(vault.appending(path: Thing.folder, directoryHint: .isDirectory))
         let read = try await mirror(vault).texts(under: things)
         return Thing.read(read.files, unreadable: read.unreadable, others: read.others, changed: read.changed)
     }
