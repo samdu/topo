@@ -18,15 +18,19 @@ public struct BrainRequest: Sendable, Equatable {
     /// timing. Nil for a request no pass made, or one asked after the person's turn was saved
     /// under the lease in the same batch (`run`).
     public var leaseAge: TimeInterval?
+    /// When `context` is the log's end alone, how many of each device's turns lie before it
+    /// (`Transcript.before`): history the request leaves out. Empty when it leaves out none.
+    public var before: [DeviceID: Int64]
 
     public init(context: [Turn], answering: [Turn], parents: [TurnRef], nonce: String, model: ClaudeModel,
-                leaseAge: TimeInterval? = nil) {
+                leaseAge: TimeInterval? = nil, before: [DeviceID: Int64] = [:]) {
         self.context = context
         self.answering = answering
         self.parents = parents
         self.nonce = nonce
         self.model = model
         self.leaseAge = leaseAge
+        self.before = before
     }
 }
 
