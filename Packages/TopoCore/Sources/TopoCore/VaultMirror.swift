@@ -961,7 +961,7 @@ public actor VaultMirror {
     }
 
     /// Keeps an agent's transcript in its Thing's folder, dated as the agent's own is, in place of
-    /// an earlier copy; one as new or newer stands. False when the Thing has no folder, which is not made for it, or the file
+    /// an earlier copy; a newer one stands, and one as new with what is said of it. False when the Thing has no folder, which is not made for it, or the file
     /// could not be written.
     public func keep(_ agent: ThingAgent, transcript: Data) async throws -> Bool {
         try await keep(agent, transcript: transcript) { _ in }
@@ -980,10 +980,12 @@ public actor VaultMirror {
             defer { close(descriptor) }
             // A pass sweeps no hidden folder, so what a write cut off left here goes with the next one.
             for left in (try? FileManager.default.contentsOfDirectory(atPath: url.path(percentEncoded: false))) ?? [] where left.hasPrefix(Self.scratchPrefix) {
-                // What is said of a transcript that did get there is put in its place.
+                // What is said of a transcript that did get there is put in its place, and waits on if it cannot be.
                 if let id = ThingAgent.id(ofWaiting: left), let transcript = Self.file(ThingAgent.transcript(id), in: descriptor),
-                   Self.file(left, in: descriptor)?.st_mtimespec.tv_sec == transcript.st_mtimespec.tv_sec,
-                   renameat(descriptor, left, descriptor, ThingAgent.about(id)) == 0 { continue }
+                   Self.file(left, in: descriptor)?.st_mtimespec.tv_sec == transcript.st_mtimespec.tv_sec {
+                    _ = renameat(descriptor, left, descriptor, ThingAgent.about(id))
+                    continue
+                }
                 _ = unlinkat(descriptor, left, 0)
             }
             let name = ThingAgent.transcript(agent.id), about = ThingAgent.about(agent.id), waiting = ThingAgent.waiting(agent.id)

@@ -364,6 +364,22 @@ import TopoCoreTesting
         }
     }
 
+    /// What is said of an agent that cannot be put in its place waits on, and is read there. Mutant: cleared
+    /// by the next keep.
+    @Test func whatCannotBePutInPlaceWaitsOn() async throws {
+        try await inVault { url, mirror, _ in
+            try makeThing(in: url)
+            let folder = url.appendingPathComponent("things/packing/.agents")
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent("agent-a1.meta.json/full"), withIntermediateDirectories: true)
+            let agent = try #require(ThingAgent(id: "a1", about: about, changed: then, bytes: 2))
+            let other = try #require(ThingAgent(id: "b2", about: about, changed: then.addingTimeInterval(60), bytes: 2))
+            #expect(try await mirror.keep(agent, transcript: Data("{}".utf8)))
+            #expect(try await mirror.agents(of: "packing") == [agent])
+            #expect(try await mirror.keep(other, transcript: Data("{}".utf8)))
+            #expect(try await mirror.agents(of: "packing") == [other, agent])
+        }
+    }
+
     /// What a keep leaves, the first and one in place of another: the two files by Claude Code's names, as
     /// they were given and dated as the agent is, and nothing else.
     @Test func aKeepLeavesTheTwoFilesAsGivenAndDated() async throws {
