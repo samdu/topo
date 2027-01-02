@@ -363,6 +363,26 @@ final class SessionCarryTests: XCTestCase {
         XCTAssertEqual(transcripts, ["\(own).jsonl"])
     }
 
+    /// A sign-out the app died in, finished at the next launch by a bridge that has read nothing yet,
+    /// with one taken up and not answered. Mutant: the placed file looked for in the ledger as the
+    /// bridge holds it, which at a launch names none.
+    func testASignOutFinishedAtTheNextLaunchTakesTheOneThatCame() async throws {
+        let db = InMemoryRecordDatabase(), wire = Wire()
+        let (runner, bridge, _) = try await launch(db, wire, .reply("one"))
+        try await waiting(db, runner, bridge, wire)
+        await bridge.prepare([], context: try await TurnLog(database: db).read().ordered)
+        let taken = await bridge.current.session
+        let placed = try XCTUnwrap(taken)
+        XCTAssertEqual(Set(transcripts), ["\(own).jsonl", "\(placed).jsonl"])
+        let (_, next, guest) = try await launch(db, wire, on: placed)
+        await next.forget()
+        XCTAssertEqual(transcripts, ["\(own).jsonl"])
+        let session = await guest.sessionID(), ledger = await next.current
+        XCTAssertNil(session)
+        XCTAssertEqual(ledger, GuestLedger())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ledgerFile.path))
+    }
+
     /// After each reply that lands, with the key out; and with the keys unread, nothing.
     func testTheGuestsOwnIsSentAheadWithNoKeyInIt() async throws {
         let db = InMemoryRecordDatabase(), wire = Wire()
