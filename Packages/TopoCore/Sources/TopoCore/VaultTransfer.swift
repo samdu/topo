@@ -68,7 +68,8 @@ public enum ConflictCopy {
 /// A file already in the destination is the person's and is kept: an identical one is nothing to
 /// do, and a different one keeps its name while the file being carried lands beside it under a
 /// conflict copy's name. Nothing in the destination is overwritten, except the baseline, which
-/// describes the files being carried and not the ones that were there.
+/// describes the files being carried and not the ones that were there, and an older transcript of a
+/// Thing's agent, which the newer one takes the place of.
 ///
 /// Running again after one that stopped partway writes over what it wrote, file by file, and that
 /// holds for a conflict copy too: a copy of this very file already standing there with these very
@@ -83,7 +84,8 @@ public enum VaultTransfer {
         /// Files that landed under a conflict copy's name, because the destination already held
         /// a different file at theirs: the source's path and the name it took.
         public var conflicted: [String: String] = [:]
-        /// Files the destination already held, byte for byte. Nothing was written for these.
+        /// Files the destination already held, byte for byte, or for an agent's transcript as new or
+        /// newer. Nothing was written for these.
         public var identical: [String] = []
         /// Names in the source this did not carry: a link, a folder that is not on the way to a
         /// file, anything hidden that is not the baseline, a path a vault cannot hold.
@@ -139,12 +141,29 @@ public enum VaultTransfer {
         for relative in found.files {
             let from = url(of: relative, under: source)
             guard let data = disk.contents(atPath: from.path(percentEncoded: false)) else {
+                // A transcript iCloud Drive has not brought here is not worth the move, and the
+                // person cannot see the file it would be refused over.
+                if ThingAgent.isKept(relative) {
+                    outcome.skipped.append(relative)
+                    continue
+                }
                 throw Failure.unreadable(relative)
             }
             if let collision = obstruction(to: relative, under: destination) { throw collision }
             if relative == baselineName {
                 try place(data, at: baselineName, under: destination)
                 outcome.baseline = true
+                continue
+            }
+            if ThingAgent.isKept(relative) {
+                // With its date, which is what says how new it is. The newer of two stands.
+                let date = Self.date(of: from), there = Self.date(of: url(of: relative, under: destination))
+                if let there, there >= date ?? .distantPast {
+                    outcome.identical.append(relative)
+                } else {
+                    try place(data, at: relative, under: destination, dated: date)
+                    outcome.copied.append(relative)
+                }
                 continue
             }
             guard let path = VaultPath(relative) else {
@@ -218,12 +237,13 @@ public enum VaultTransfer {
     /// Writes one file and reads it back, so the bytes that are there are the bytes that were
     /// meant. `Data.write` reports what the file system accepted, which is not the same as what a
     /// later read of an iCloud Drive folder returns.
-    private static func place(_ data: Data, at relative: String, under root: URL) throws {
+    private static func place(_ data: Data, at relative: String, under root: URL, dated date: Date? = nil) throws {
         let file = url(of: relative, under: root)
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
+            if let date { try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path(percentEncoded: false)) }
         } catch {
             throw Failure.unwritable(relative)
         }
@@ -233,13 +253,18 @@ public enum VaultTransfer {
         }
     }
 
+    private static func date(of file: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: file.path(percentEncoded: false)))?[.modificationDate] as? Date
+    }
+
     /// What one folder holds: the files to carry, and the names left alone.
     ///
     /// Only a regular file is carried. A symbolic link is refused rather than followed — one
     /// inside a vault can point anywhere the app can read, and copying through it would carry a
     /// file the person never put in their memory into the folder their memory now lives in — and
     /// so is anything else that is not a plain file. A hidden name is somebody else's business,
-    /// Obsidian's `.obsidian` most of all, and the one exception is this mirror's own baseline.
+    /// Obsidian's `.obsidian` most of all, and the exceptions are this mirror's own baseline and the
+    /// transcripts of a Thing's agents.
     static func entries(in root: URL) -> (files: [String], skipped: [String]) {
         var files: [String] = []
         var skipped: [String] = []
@@ -255,7 +280,7 @@ public enum VaultTransfer {
                                                              .isSymbolicLinkKey])
             let name = found.lastPathComponent
             if name.hasPrefix(".") {
-                if values?.isDirectory == true, name != ".topo" { walk.skipDescendants() }
+                if values?.isDirectory == true, name != ".topo", !ThingAgent.isFolder(relative) { walk.skipDescendants() }
                 if relative != baselineName, values?.isDirectory != true { skipped.append(relative) }
                 continue
             }
