@@ -94,11 +94,7 @@ struct TranscriptView: View {
         var stackBottom: CGFloat = 0
         var last: AnyHashable?
         var seen = ReaderPlace.Seen(size: .zero, content: 0, below: 0)
-        var phase = ScrollPhase.idle {
-            didSet { if phase == .tracking, oldValue != .tracking { restsAtEnd = place == .end && seen.below < ReaderPlace.near } }
-        }
-        /// Whether the finger on the transcript came down with its end on the screen.
-        private var restsAtEnd = false
+        var phase = ScrollPhase.idle
         /// The row the scroll view keeps at the top (`TopRowStays`): none after a scroll that is not a
         /// finger's, which it would undo at the next layout.
         let top = TopRow()
@@ -106,9 +102,12 @@ struct TranscriptView: View {
         var settle: (() -> Void)?
         var settling: Task<Void, Never>?
         private var asked = false
-        /// When the transcript last asked for an animated scroll to its end, which one that stops within a
-        /// second of it is taken for.
+        /// When the transcript asked for an animated scroll to its end, until one stops, which is taken for
+        /// it however late that is, or a finger or the voice takes the reader elsewhere.
         var askedToEnd = Date.distantPast
+        /// When the voice last reached a block, which it takes the reader to: where that is, is known once
+        /// the scroll to it stops.
+        var cued = Date.distantPast
         /// How many times it has been drawn again, ever and since the reader was last where they are
         /// (`drawAgain`), and whether the scroll view appearing is one that was.
         var redraws = 0
@@ -125,7 +124,7 @@ struct TranscriptView: View {
         /// Whether the lazy stack is on the screen, or the screen is past the end, with no row made: at
         /// times it stops making them as its width changes. The scroll view then says it is at its end,
         /// and no scroll brings them back.
-        var isBlank: Bool { drawn.isEmpty && (stackBottom > 0 || seen.below < -ReaderPlace.near) }
+        var isBlank: Bool { !drawn.values.contains(where: \.isInStack) && (stackBottom > 0 || seen.below < -ReaderPlace.near) }
 
         /// Whether the lazy stack's last row is where the stack ends, for a stack whose end is seen. The
         /// scroll view can be at its end with that row elsewhere, or with room under it.
@@ -148,20 +147,31 @@ struct TranscriptView: View {
 
         func look() { place = .of(frames, edges: edges, seen: seen) ?? place }
 
-        /// The rows have moved under a finger: by it, or with it at rest and its reader still at the end.
-        func moved() { if phase != .tracking || !restsAtEnd { look() } }
+        /// What is seen has changed under a finger, or as its scroll runs on. Only the scroll moves the
+        /// reader, and not the end going further down as words come there.
+        func moved(from was: ReaderPlace.Seen) { if abs(seen.top - was.top) > 0.5 { look() } }
 
-        /// After a finger's scroll has stopped: whether the reader is to be put back. One that rested on
-        /// the end and scrolled nothing leaves them there, and words that came under it are caught up
-        /// with. One that came down with the end already gone from under the screen, as a reply grows,
-        /// takes them nowhere.
-        func stopped(_ was: ScrollPhase) -> Bool {
-            guard was == .tracking, restsAtEnd else { look(); return false }
+        /// Whether the system has taken a reader at the end to the top, at a tap on the status bar, which it
+        /// says nothing of but where the scroll view is. Nothing of the app's goes there.
+        func wentToTop(from was: ReaderPlace.Seen) -> Bool {
+            place == .end && phase == .idle && settle == nil && seen.content > seen.size.height && seen.top < 1 && was.top >= 1
+        }
+
+        /// After a finger's scroll has stopped: whether the reader is to be put back. One it left at the
+        /// end is there still, and words that came under it are caught up with.
+        func stopped() -> Bool {
+            guard place == .end else { look(); return false }
             return seen.below >= ReaderPlace.near
         }
 
         /// Whether a finger is on the transcript, or its scroll still running.
         var isInHand: Bool { [.tracking, .interacting, .decelerating].contains(phase) }
+
+        /// Whether the end takes the reader with it as it goes further down: one who is there, with no
+        /// finger on the transcript, and not on the way to a block the voice has reached.
+        var followsEnd: Bool {
+            place == .end && !isInHand && Date.now.timeIntervalSince(cued) > 1
+        }
         #endif
     }
 
@@ -181,14 +191,16 @@ struct TranscriptView: View {
                     }
                 } else if made.isInHand {
                     (made.settle, made.askedToEnd, made.redrawsInVain) = (nil, .distantPast, 0)
-                    made.moved()
+                    made.moved(from: was)
+                } else if made.wentToTop(from: was) {
+                    made.look()
                 }
                 made.measured()
             }
             .onScrollPhaseChange { was, now in
                 made.phase = now
                 guard now == .idle else { return }
-                let toEnd = was == .animating && Date.now.timeIntervalSince(made.askedToEnd) < 1
+                let toEnd = was == .animating && made.askedToEnd != .distantPast
                 made.askedToEnd = .distantPast
                 if toEnd {
                     // It can stop short, by the heights guessed for rows not made.
@@ -197,7 +209,7 @@ struct TranscriptView: View {
                     // The system animates its own layouts, a turn of the device with the keyboard up,
                     // and those take nobody anywhere: after the pass, which says whether it was one.
                     DispatchQueue.main.async { if made.settle == nil { made.look() } }
-                } else if made.stopped(was) {
+                } else if made.stopped() {
                     DispatchQueue.main.async { put(proxy) }
                 }
             }
@@ -207,6 +219,7 @@ struct TranscriptView: View {
                 guard stands, made.place == .end else { return }
                 DispatchQueue.main.async { scroll(proxy, animated: false) }
             }
+            .onChange(of: unsaved) { was, now in landed(was, now, proxy) }
             #endif
             .onAppear {
                 #if os(iOS)
@@ -226,7 +239,7 @@ struct TranscriptView: View {
                 #endif
                 scroll(proxy, animated: false)
             }
-            .onChange(of: newest?.ref) { _, _ in scroll(proxy, animated: true) }
+            .onChange(of: newest?.ref) { _, _ in if isAtEnd { scroll(proxy, animated: true) } }
             // The row appearing, and each line it grows by, keep it where the newest turn was.
             .onChange(of: draft?.drawer) { _, _ in if followsDraft { scroll(proxy, animated: true) } }
             // Only while the row draws them: words typed in the pane's field move nothing here,
@@ -234,16 +247,13 @@ struct TranscriptView: View {
             .onChange(of: draft?.followed) { _, _ in if followsDraft { scroll(proxy, animated: true) } }
             // Words said are in the row already, and sending them changes nothing else of it.
             .onChange(of: draft?.state == .inFlight) { _, sent in if sent { scroll(proxy, animated: true) } }
-            .onChange(of: queued.before.last?.id) { _, _ in scroll(proxy, animated: true) }
-            .onChange(of: queued.after.last?.id) { _, _ in scroll(proxy, animated: true) }
-            // A reply the guest wrote ahead of iCloud arrives under words already drawn.
-            .onChange(of: end) { was, now in
-                let isDraft = [was, now].contains(AnyHashable(Self.draftID))
-                if !isDraft || followsDraft { scroll(proxy, animated: true) }
+            // Words said here while the row holds others. One that has landed only leaves the line.
+            .onChange(of: (queued.before + queued.after).map(\.id)) { was, now in
+                if isAtEnd || !Set(now).isSubset(of: was) { scroll(proxy, animated: true) }
             }
-            .onChange(of: unsavedWords) { _, _ in scroll(proxy, animated: true) }
-            // The live turn's work grows under the newest turn before any word of the reply.
-            .onChange(of: liveWork.flatMap { work[$0]?.count }) { _, _ in scroll(proxy, animated: true) }
+            // A reply the guest wrote ahead of iCloud arrives under words already drawn.
+            .onChange(of: end) { _, _ in if isAtEnd { scroll(proxy, animated: true) } }
+            .onChange(of: growing) { _, _ in follow(proxy) }
             // The way back pressed: to the end, at once where motion is reduced.
             .onChange(of: jumps) { _, _ in scroll(proxy, animated: JumpToLatest.moves(reduceMotion: reduceMotion)) }
             // A block the voice reaches is brought into view, by as little as shows it whole: one
@@ -253,7 +263,7 @@ struct TranscriptView: View {
             .onChange(of: cue?.serial) { _, _ in
                 guard let cue else { return }
                 #if os(iOS)
-                (made.top.id, made.settle) = (nil, nil)
+                (made.top.id, made.settle, made.cued, made.askedToEnd) = (nil, nil, .now, .distantPast)
                 #endif
                 guard made.turns.contains(cue.reply) else {
                     made.pending = cue.place
@@ -310,10 +320,10 @@ struct TranscriptView: View {
                 #endif
                 ForEach(queued.before) { queued($0, drawing) }
                 if let draft, draft.drawer == .row {
-                    DraftRow(draft: draft).id(Self.draftID)
+                    DraftRow(draft: draft).placed(Self.draftID, in: made, inStack: false).id(Self.draftID)
                 }
-                if let rowWork { drawing.workRow(rowWork) }
-                if let answer { TurnRow(turn: answer, replay: replay, actions: actions, between: drawing.between(answer)).id(answer.ref) }
+                if let rowWork { drawing.workRow(rowWork).placed(Self.workID(rowWork), in: made, inStack: false) }
+                if let answer { TurnRow(turn: answer, replay: replay, actions: actions, between: drawing.between(answer)).placed(answer.ref, in: made, inStack: false).id(answer.ref) }
                 ForEach(queued.after) { queued($0, drawing) }
             }
             .padding(.horizontal, look.transcript.horizontalPadding)
@@ -325,7 +335,7 @@ struct TranscriptView: View {
             #endif
         }
         #if os(iOS)
-        .modifier(TopRowStays(top: made.top))
+        .modifier(TopRowStays(top: made.top, made: made))
         // A drag down the transcript takes the keyboard down with the finger.
         .scrollDismissesKeyboard(.interactively)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -416,10 +426,20 @@ struct TranscriptView: View {
     static let writingNonce = "writing"
 
     /// The words of every reply drawn below the log's turns, top to bottom: each grows as the
-    /// guest writes it and moves whatever is drawn under it, so the transcript follows its end
-    /// down on a change to any of them.
+    /// guest writes it and moves whatever is drawn under it.
     var unsavedWords: [String] {
         queued.before.compactMap { $0.reply?.text } + (answer.map { [$0.text] } ?? []) + queued.after.compactMap { $0.reply?.text }
+    }
+
+    /// What grows at the end as a reply is written, top to bottom but for the work: the live turn's, which
+    /// grows under the newest turn before any word of the reply.
+    private var growing: [String?] {
+        let steps = liveWork.flatMap { work[$0]?.count }.map { String($0) }
+        #if os(iOS)
+        return [steps, writing?.text] + unsavedWords
+        #else
+        return [steps] + unsavedWords
+        #endif
     }
 
     private func end(of turn: QueuedTurn) -> AnyHashable {
@@ -459,6 +479,54 @@ struct TranscriptView: View {
             }
             made.settle = nil
         }
+    }
+
+    /// The rows that become others as their words reach the log, and the newest turns it has.
+    private struct Unsaved: Equatable {
+        struct Row: Equatable {
+            let id: AnyHashable
+            /// The person's turn it is, or answers, where that is known.
+            var nonce: String?
+            var isReply = false
+        }
+        var rows: [Row]
+        var newest: TurnRef?
+        var asked: TurnRef?
+    }
+
+    private var unsaved: Unsaved {
+        let queued = (queued.before + queued.after).flatMap { turn in
+            [Unsaved.Row(id: turn.id, nonce: turn.nonce)] + (turn.reply.map { [.init(id: $0.ref, nonce: turn.nonce, isReply: true)] } ?? [])
+        }
+        let draft = draft.flatMap { $0.drawer == .row ? Unsaved.Row(id: Self.draftID) : nil }
+        let replies = [answer, writing].compactMap { $0 }.map { Unsaved.Row(id: $0.ref, isReply: true) }
+        return Unsaved(rows: queued + (draft.map { [$0] } ?? []) + replies,
+                       newest: turns.last?.ref, asked: turns.last { $0.role == .person }?.ref)
+    }
+
+    /// Keeps a reader of words that have reached the log at them: the row they were reading is gone, and
+    /// another has the same words. One at the end is kept there as at another width: the lazy stack guesses
+    /// the heights again with the row in it, and an animated scroll over that stops anywhere.
+    private func landed(_ was: Unsaved, _ now: Unsaved, _ proxy: ScrollViewProxy) {
+        if made.place == .end {
+            let isGone = was.rows.contains { row in !now.rows.contains { $0.id == row.id } }
+            if isGone, was.newest != now.newest, !made.isInHand { keep(proxy) }
+            return
+        }
+        guard case .row(let id, let down) = made.place, let row = was.rows.first(where: { $0.id == id }),
+              !now.rows.contains(where: { $0.id == id }) else { return }
+        let asked = row.nonce.flatMap { nonce in turns.lastIndex { $0.nonce == nonce && $0.role == .person } }
+        let turn: Turn? = if !row.isReply {
+            asked.map { turns[$0] } ?? turns.last { $0.role == .person }
+        } else if let asked {
+            turns[asked...].first { $0.role == .assistant } ?? writing
+        } else {
+            writing ?? turns.last { $0.role == .assistant }
+        }
+        // Words taken back or moved to the pane, or a reply that stopped, have no other row here.
+        guard let turn, turn.ref != was.newest, turn.ref != was.asked else { return looked() }
+        made.place = .row(turn.ref, down: down)
+        if !made.isInHand { keep(proxy) }
     }
 
     /// A new scroll view for one that draws nothing or is stuck short of its end, which puts the
@@ -508,9 +576,33 @@ struct TranscriptView: View {
     /// the way, is left to read.
     private var followsDraft: Bool {
         #if os(iOS)
-        draft?.state == .inFlight || made.place == .end && !made.isInHand
+        draft?.state == .inFlight || isAtEnd
         #else
         true
+        #endif
+    }
+
+    /// Whether what comes at the end of the transcript, or leaves it, takes the reader to where it then
+    /// is: one who is there, with no finger on it. Any other is left to read, unless it is words of
+    /// their own they have just sent.
+    private var isAtEnd: Bool {
+        #if os(iOS)
+        made.place == .end && !made.isInHand
+        #else
+        true
+        #endif
+    }
+
+    /// Takes the reader along as what is at the end grows (`MadeRows.followsEnd`), after the pass that lays it out
+    /// and only where that put some of it below the screen: an animated scroll that moves nothing never
+    /// ends.
+    private func follow(_ proxy: ScrollViewProxy) {
+        #if os(iOS)
+        DispatchQueue.main.async {
+            if made.followsEnd, made.seen.below > look.transcript.spacing + 1 { scroll(proxy, animated: true) }
+        }
+        #else
+        scroll(proxy, animated: true)
         #endif
     }
 
@@ -540,11 +632,16 @@ struct TranscriptView: View {
 /// Keeps the row at the top of the screen there through a layout. Alone, the scroll view keeps its
 /// offset, which is another place once the heights guessed for the rows above, not made, are guessed
 /// again. It keeps the row's edge, not the words in it, and nothing of a reader at the end
-/// (`ReaderPlace`). The rows are known by `AnyHashable`, and an ID of any other type finds none.
+/// (`ReaderPlace`). The rows are known by `AnyHashable`, and an ID of any other type finds none. With
+/// the whole lazy stack over the screen, at a long reply the log does not have yet, none of its rows is at
+/// the top, and the one the scroll view names would be brought back there.
 private struct TopRowStays: ViewModifier {
-    @Bindable var top: TopRow
+    let top: TopRow
+    let made: TranscriptView.MadeRows
 
-    func body(content: Content) -> some View { content.scrollPosition(id: $top.id, anchor: .top) }
+    func body(content: Content) -> some View {
+        content.scrollPosition(id: Binding(get: { top.id }, set: { top.id = made.stackBottom > 0 ? $0 : nil }), anchor: .top)
+    }
 }
 
 /// Observed by `TopRowStays` alone, so a row passing the top runs nothing of the transcript.
@@ -571,6 +668,8 @@ enum ReaderPlace: Equatable {
         var content: CGFloat
         /// How much of the content is below what is seen.
         var below: CGFloat
+        /// Where in the content what is seen begins.
+        var top: CGFloat { content - below - size.height }
     }
 
     static func of(_ frames: [AnyHashable: CGRect], edges: (AnyHashable) -> [CGFloat] = { _ in [] }, seen: Seen) -> ReaderPlace? {
@@ -912,11 +1011,12 @@ private struct LogRows: View {
 }
 
 private extension View {
-    /// Keeps where this row is on the screen while it is made.
-    func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows) -> some View {
+    /// Keeps where this row is on the screen while it is made: one of the lazy stack's, or one under it,
+    /// which always is.
+    func placed(_ id: AnyHashable, in made: TranscriptView.MadeRows, inStack: Bool = true) -> some View {
         #if os(iOS)
         onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { made.frames[id] = $0; made.measured() }
-            .modifier(MarksRow(id: id, made: made))
+            .modifier(MarksRow(id: id, made: made, mark: RowMark(isInStack: inStack)))
         #else
         self
         #endif
@@ -926,9 +1026,12 @@ private extension View {
 #if os(iOS)
 /// One making of a row: a new scroll view's row is made before the old one's goes (`drawAgain`).
 @MainActor final class RowMark {
+    let isInStack: Bool
     /// Where each block drawn in the row is, down the row.
     var blocks: [ObjectIdentifier: ClosedRange<CGFloat>] = [:]
     var edges: [CGFloat] { blocks.values.flatMap { [$0.lowerBound, $0.upperBound] }.sorted() }
+
+    init(isInStack: Bool) { self.isInStack = isInStack }
 }
 
 private struct RowMarkKey: EnvironmentKey {
@@ -947,7 +1050,7 @@ private struct MarksRow: ViewModifier {
     static let space = "transcript row"
     let id: AnyHashable
     let made: TranscriptView.MadeRows
-    @State private var mark = RowMark()
+    @State var mark: RowMark
 
     func body(content: Content) -> some View {
         content
@@ -1137,9 +1240,9 @@ final class KeptLayouts {
 extension TranscriptView {
     /// A turn on its way, and under it the guest's reply when it has one the log does not.
     @ViewBuilder fileprivate func queued(_ turn: QueuedTurn, _ drawing: RowDrawing) -> some View {
-        QueuedTurnRow(turn: turn, line: line).id(turn.id)
-        drawing.workRow(turn.nonce)
-        if let reply = turn.reply { TurnRow(turn: reply, replay: replay, actions: actions, between: drawing.between(reply)).id(reply.ref) }
+        QueuedTurnRow(turn: turn, line: line).placed(turn.id, in: made, inStack: false).id(turn.id)
+        drawing.workRow(turn.nonce).placed(Self.workID(turn.nonce), in: made, inStack: false)
+        if let reply = turn.reply { TurnRow(turn: reply, replay: replay, actions: actions, between: drawing.between(reply)).placed(reply.ref, in: made, inStack: false).id(reply.ref) }
     }
 
     /// Each drawn reply's steps laid out with its words (`ReplyLayout`), by the nonce of the
