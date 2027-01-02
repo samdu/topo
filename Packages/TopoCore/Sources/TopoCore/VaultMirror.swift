@@ -813,7 +813,7 @@ public actor VaultMirror {
             try cancellation.check()
             var status = stat()
             let wasSaid = fstatat(things, path.name, &status, AT_SYMLINK_NOFOLLOW) == 0
-            guard Self.place(Data(ThingDeletion.text.utf8), as: path.name, in: things) else { return false }
+            guard try Self.place(Data(ThingDeletion.text.utf8), as: path.name, in: things, check: cancellation.check) else { return false }
             guard fstatat(things, slug, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return true }
             let gone = Self.gonePrefix + UUID().uuidString
             guard renameat(things, slug, things, gone) == 0 else {
