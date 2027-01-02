@@ -372,13 +372,19 @@ public actor HubMind {
     }
 
     /// Whether nothing of a turn is in hand: no pass running, asked for or waited for, and the
-    /// mind not fetching Claude Code, starting or holding off. What an update waits for before it
+    /// mind not fetching Claude Code, starting or holding off, and no agent it left in the background
+    /// at work or about to be reported on, which would end with the hub. What an update waits for before it
     /// replaces the hub (`HubUpdates`); a pass that begins after the answer ends as a quit ends it.
     public var rests: Bool {
-        guard !passing, requested == nil, coming == nil else { return false }
-        switch phase {
-        case .fetching, .starting, .deferring: return false
-        case .off, .answering, .asleep, .stopped: return true
+        get async {
+            let working = await brain.isAtWork()
+            guard !passing, requested == nil, coming == nil else { return false }
+            switch phase {
+            case .fetching, .starting, .deferring: return false
+            // The process, and an agent in it, outlive a sleep.
+            case .answering, .asleep: return !working
+            case .off, .stopped: return true
+            }
         }
     }
 
