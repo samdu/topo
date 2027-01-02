@@ -77,14 +77,14 @@ import TopoTurn
 
     /// Mutants: the ledger left on the one sent; what was seen not put back.
     @Test(arguments: [true, false]) func oneThatCannotBeGoneOnWithIsGoneBackFrom(refusedAtStart: Bool) async throws {
-        let rig = try Rig(refusedAtStart ? ["FAKE_REFUSE": sent] : [:])
+        let rig = try Rig([refusedAtStart ? "FAKE_REFUSE" : "FAKE_FAIL": sent])
         let (brain, shelf) = brain(rig)
         let first = turn("phone", 1, .person, "first"), two = turn("phone", 2, .assistant, "second")
         _ = try await brain.answer(request(first))
         await brain.landed(turn("mac", 1, .assistant, "echo: first"), nonce: TurnRunner.replyNonce(for: [first.ref]))
         let own = try #require(try MindLedger.load(rig.config.appending(path: "mind.json")).session)
         try shelf.keep(move(seen: 1...2))
-        let asked = turn("phone", 3, .person, refusedAtStart ? "now" : "FAIL now")
+        let asked = turn("phone", 3, .person, "now")
         await brain.prepare([asked], context: [first, two])
         if refusedAtStart {
             _ = try await brain.answer(request(asked, context: [first, two]))
@@ -94,7 +94,7 @@ import TopoTurn
             let next = turn("phone", 4, .person, "again")
             _ = try await brain.answer(request(next, context: [first, two, asked]))
             #expect(resumed(rig) == [nil, sent, own])
-            #expect(rig.inputs.last?.contains("FAIL now") == true)
+            #expect(rig.inputs.last?.contains("now") == true)
         }
         #expect(rig.inputs.last?.contains("second") == true)
         #expect(placed(rig) == nil)

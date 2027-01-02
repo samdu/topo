@@ -63,7 +63,10 @@ import TopoCore
                 let wrong = HubSession.Hub(key: NudgeKey.mint(hub: self.hub).on(port: hub.key.port), endpoint: hub.endpoint)
                 #expect(await HubSession.fetch(from: wrong, lan: true) == nil)
                 #expect(await !HubSession.give(move(2), to: wrong, lan: true))
-                for line in ["fetch\n", "give 10\n0123456789"] { #expect(try await RawLine.exchange(port, line) == "no") }
+                for line in ["fetch\n", "give 10\n0123456789"] {
+                    let answer = try await RawLine.exchange(port, line)
+                    #expect(answer == "no")
+                }
                 #expect(shelf.head() == nil)
             }
         }

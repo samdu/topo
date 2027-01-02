@@ -29,8 +29,10 @@ import Testing
     }
 
     private func pack(_ packer: SessionPacker, _ from: SessionFolder, secrets: [String] = ["hunter2-hunter2"]) async throws -> SessionMove {
-        try #require(await packer.pack(session: session, at: from.at(session), seen: ["phone": [1...4]], transcript: try #require(from.transcript(of: session)),
-                                       results: from.results(of: session), secrets: secrets))
+        let transcript = try #require(from.transcript(of: session))
+        let move = await packer.pack(session: session, at: from.at(session), seen: ["phone": [1...4]], transcript: transcript,
+                                     results: from.results(of: session), secrets: secrets)
+        return try #require(move)
     }
 
     /// Every line is there with its ids, no key is, and the file it names is named as it is where it came to.

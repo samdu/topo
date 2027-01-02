@@ -11,6 +11,7 @@
 # FAKE_DIE=1         exits at launch, saying FAKE_DIE_SAYS (or "it died") on stderr
 # FAKE_DEAF=1        answers `initialize`, then reads nothing more from its stdin, ever
 # FAKE_HELD_START=1  answers `initialize` once a file named `release-start` is under FAKE_LOG, and not before
+# FAKE_FAIL=<session>  ends every turn of that session with an error result
 # An input containing FAIL ends with an error result; one containing SLOW waits 1.5 s to answer;
 # one containing HELD answers once a file named `release` is under FAKE_LOG, and not before;
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
@@ -134,7 +135,7 @@ def turn(line):
                   "parent_tool_use_id": tool, "elapsed_time_seconds": 30 * (beat + 1), "heartbeat": True,
                   "session_id": session})
             beat += 1
-    if "FAIL" in content:
+    if "FAIL" in content or session == os.environ.get("FAKE_FAIL"):
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session,
               "user_message_uuid": input_id, "errors": ["boom"]})
         return
