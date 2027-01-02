@@ -58,6 +58,7 @@ final class ReaderPlaceTests: XCTestCase {
     /// Runs `each` for all of these at once, `limit` at a time, in windows of their own: what they take is
     /// nearly all waiting for a layout to settle, which one does no slower beside others. Each has a `Pane` of
     /// its own and finds its window there, `window` being the last one opened.
+    /// Not for a turn of the device: several animated at once leave rows unmade that one alone does not.
     private func atOnce<Case: Sendable>(_ cases: [Case], limit: Int = 5, _ each: @escaping @MainActor (Case) async throws -> Void) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for (i, one) in cases.enumerated() {
@@ -130,7 +131,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// The stack can stop making rows in one of these by itself, and is then drawn again.
     func testATurnOfTheDeviceKeepsTheReadersPlace() async throws {
-        try await atOnce(places) { [self] up in
+        for up in places {
             try await check(up: up, "turned", redraws: 0...2) { pane in
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
             }
@@ -426,7 +427,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// Turned and back at the end, where one time in fifty nothing was drawn.
     func testAChatTurnedAndBackIsDrawn() async throws {
-        try await atOnce(Array(1...3)) { [self] _ in
+        for _ in 1...3 {
             let pane = Pane()
             try await check(up: 0, "turned and back", on: pane, redraws: 0...2) { pane in
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 500) }
