@@ -852,6 +852,24 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// A tap on the status bar takes a reader at the end to the top, and the reply still being written
+    /// does not take them back.
+    func testAReaderTheStatusBarTookToTheTopIsLeftThere() async throws {
+        let pane = Pane(), (name, start, grow, _) = growing[0]
+        start(pane)
+        try await check(up: 0, name, on: pane, endsAtTheEnd: true) { pane in
+            let scroll = try self.scrollView(in: try XCTUnwrap(self.window)), tap = NSSelectorFromString("_scrollToTopIfPossible:")
+            try XCTSkipUnless(scroll.responds(to: tap), "no way to tap the status bar from here")
+            scroll.perform(tap, with: true as NSNumber)
+            try await self.pause(2500)
+            XCTAssertNotEqual(pane.made.place, .end)
+            for count in 1...30 { grow(pane, count); try await self.pause(30) }
+            try await self.pause(600)
+            XCTAssertGreaterThan(pane.made.seen.below, 400, "taken back to the end")
+            pane.jumps += 1
+        }
+    }
+
     /// Words said while others are on their way take their sender to them, and ones that have landed
     /// take nobody anywhere.
     func testWordsSentBehindOthersAreGoneToAndLandedOnesAreNot() async throws {

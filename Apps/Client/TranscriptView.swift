@@ -151,6 +151,12 @@ struct TranscriptView: View {
         /// reader, and not the end going further down as words come there.
         func moved(from was: ReaderPlace.Seen) { if abs(seen.top - was.top) > 0.5 { look() } }
 
+        /// Whether the system has taken a reader at the end to the top, at a tap on the status bar, which it
+        /// says nothing of but where the scroll view is. Nothing of the app's goes there.
+        func wentToTop(from was: ReaderPlace.Seen) -> Bool {
+            place == .end && phase == .idle && settle == nil && seen.content > seen.size.height && seen.top < 1 && was.top >= 1
+        }
+
         /// After a finger's scroll has stopped: whether the reader is to be put back. One it left at the
         /// end is there still, and words that came under it are caught up with.
         func stopped() -> Bool {
@@ -186,6 +192,8 @@ struct TranscriptView: View {
                 } else if made.isInHand {
                     (made.settle, made.askedToEnd, made.redrawsInVain) = (nil, .distantPast, 0)
                     made.moved(from: was)
+                } else if made.wentToTop(from: was) {
+                    made.look()
                 }
                 made.measured()
             }
