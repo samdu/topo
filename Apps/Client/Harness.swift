@@ -1963,9 +1963,12 @@ final class Harness {
         }
     }
 
-    /// iCloud being behind, in words that fit the notice's two lines.
+    /// Why what was said is not saved yet, in words that fit the notice's two lines: iCloud being
+    /// behind, or the log's own refusal (`TurnLogError`), which is not iCloud's.
     static func behind(_ error: any Error) -> String {
-        "iCloud is behind; what was said here is saved when it is back."
+        error is TurnLogError
+            ? "Part of this chat is missing; what was said here is kept."
+            : "iCloud is behind; what was said here is saved when it is back."
     }
 
     /// Whether the reply to the turn said under `nonce` is one the guest finished and holds for

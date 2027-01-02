@@ -70,6 +70,8 @@ final class ChatNoticesRenderTests: XCTestCase {
             Harness.describe(RecordDatabaseError.rejected(underlying: CocoaError(.fileReadNoPermission))),
             Harness.describe(RecordDatabaseError.unavailable(underlying: CocoaError(.fileReadNoPermission))),
             Harness.describe(TurnLogError.sequenceContended(DeviceID("phone-1A2B3C4D"))),
+            Harness.behind(RecordDatabaseError.unavailable(underlying: CocoaError(.fileReadNoPermission))),
+            Harness.behind(TurnLogError.incompleteTranscript(missing: [], unreadable: [])),
             Harness.describe(TurnRunnerError.displaced),
             Harness.describe(GuestBridgeError.notReady("signed out")),
             Harness.describe(GuestBridgeError.unresolved),
