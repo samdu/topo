@@ -169,11 +169,14 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
-    /// Back at the end by the way back, the row they were reading has no hold on the next layout.
+    /// Back at the end by the way back, the row they were reading has no hold on the next layout. Once in
+    /// a while the animated layout leaves room under the last row that no scroll takes back, and the chat is
+    /// drawn again for it; more than one of these in a run is something else.
     func testTheWayBackThenALayoutIsStillTheEnd() async throws {
+        var redraws = 0
         for up in places.dropFirst() {
             let pane = Pane()
-            try await check(up: up, "then the way back", on: pane, endsAtTheEnd: true) { pane in
+            try await check(up: up, "then the way back", on: pane, endsAtTheEnd: true, redraws: 0...1) { pane in
                 pane.jumps += 1
                 try await self.pause(1200)
                 pane.inset = 400
@@ -182,7 +185,11 @@ final class ReaderPlaceTests: XCTestCase {
                 try await self.pause(700)
                 withAnimation(.easeInOut(duration: 0.4)) { pane.size = CGSize(width: 800, height: 600) }
             }
+            let last = try XCTUnwrap(pane.made.frames[AnyHashable(turns[199].ref)], "up \(Int(up)): the last turn is not made")
+            XCTAssertEqual(last.maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near, "up \(Int(up)): the last turn is not at the foot of the screen")
+            redraws += pane.made.redraws
         }
+        XCTAssertLessThan(redraws, 2, "drawn again more than once")
     }
 
     /// The keyboard has the words from the row and gives them back: a reader further up is left there,
