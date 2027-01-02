@@ -138,7 +138,7 @@ public actor VaultMirror {
         // And then what a killed pass left behind, which is this mirror's own mess and nobody
         // else's, taken away before a look at the folder that would not see it.
         try await sweepScratch()
-        try await finishDeletions(at: now)
+        try await finishDeletions()
         var report = Report()
         let scan = try await scan()
         report.skipped = scan.skipped
@@ -801,12 +801,8 @@ public actor VaultMirror {
     // MARK: A Thing deleted for good
 
     private static let gonePrefix = ".topo-gone-"
-    /// Then the Thing's name, when it was put there in seconds, and a UUID.
+    /// Then the Thing's name and a UUID.
     private static let keptPrefix = ".topo-kept-"
-    /// Then the Thing's name and a UUID. Never taken away.
-    private static let foundPrefix = ".topo-found-"
-    /// How long a folder taken for another device's deletion is kept, hidden, by this device's clock.
-    static let keptFor: TimeInterval = 30 * 24 * 60 * 60
 
     /// Deletes a Thing: says so beside its folder and renames the folder out of the way. False when it
     /// could not be, and then it is as it was. Cut off between the two, it is deleted everywhere else,
@@ -829,28 +825,22 @@ public actor VaultMirror {
         } ?? false
     }
 
-    /// Takes a Thing's folder out of the way for a deletion made elsewhere, and keeps it, hidden, for a
-    /// while, or for good where something in it is on no other device. True with none there.
-    private func setAside(_ slug: String, forGood: Bool, at now: Date) async throws -> Bool {
+    /// Takes a Thing's folder out of the way for a deletion made elsewhere, and keeps it, hidden, for good:
+    /// what is on no other device can be in it, and can reach it while this pass runs. True with none there.
+    private func setAside(_ slug: String) async throws -> Bool {
         try await inThings { things, cancellation in
             var status = stat()
             guard fstatat(things, slug, &status, AT_SYMLINK_NOFOLLOW) == 0 else { return true }
             try cancellation.check()
-            let name = forGood ? "\(Self.foundPrefix)\(slug)" : "\(Self.keptPrefix)\(slug)-\(Int(now.timeIntervalSince1970))"
-            return renameat(things, slug, things, "\(name)-\(UUID().uuidString)") == 0
+            return renameat(things, slug, things, "\(Self.keptPrefix)\(slug)-\(UUID().uuidString)") == 0
         } ?? true
     }
 
-    /// Takes away what a deletion left, and what was kept long enough. What will not go is hidden and no
-    /// part of the vault, and is tried again each time.
-    private func finishDeletions(at now: Date) async throws {
+    /// Takes away what a deletion made here left. What will not go is hidden and no part of the vault, and
+    /// is tried again each time.
+    private func finishDeletions() async throws {
         _ = try await inThings { things, cancellation in
-            for name in Self.names(in: things) {
-                var isOver = name.hasPrefix(Self.gonePrefix)
-                if name.hasPrefix(Self.keptPrefix), let put = name.dropLast(37).split(separator: "-").last.flatMap({ TimeInterval($0) }) {
-                    isOver = now.timeIntervalSince1970 - put > Self.keptFor
-                }
-                guard isOver else { continue }
+            for name in Self.names(in: things) where name.hasPrefix(Self.gonePrefix) {
                 try cancellation.check()
                 Self.empty(name, in: things)
             }
@@ -900,10 +890,9 @@ public actor VaultMirror {
     /// A deleted Thing's name is never another's, so nothing under it is the vault's: what the store has
     /// there is ended, whoever wrote it and whenever, and what the folder has there is never sent. Where
     /// the word of it is new to this folder, whatever is there by that name is set aside: a pass cut off
-    /// before it saved what it did leaves no way to tell the deleted one from another. Only one whose
-    /// every text is as this mirror last synced it is ever taken away. One made since stays where it is,
-    /// and `Thing.read` says it needs another name. The word itself is put back wherever it is missing or
-    /// is other words.
+    /// before it saved what it did leaves no way to tell the deleted one from another. One made since
+    /// stays where it is, and `Thing.read` says it needs another name. The word itself is put back
+    /// wherever it is missing or is other words.
     private func settleDeletions(onDisk: inout [VaultPath: String], previous: inout State, vault: inout Vault,
                                  unreadable: Set<VaultPath>, report: inout Report, at now: Date) async throws {
         let here = ThingDeletion.read(onDisk)
@@ -911,17 +900,10 @@ public actor VaultMirror {
             guard let said = ThingDeletion.path(of: slug) else { continue }
             if !here.contains(slug) {
                 let isKnown = previous.files[said] == digest(ThingDeletion.text)
-                let there = onDisk.filter { ThingDeletion.isOf(slug, $0.key) }
-                let isSynced = !there.isEmpty && !unreadable.contains { ThingDeletion.isOf(slug, $0) }
-                    && there.allSatisfy { previous.files[$0.key] == digest($0.value) }
                 var isSettled = isKnown
-                if !isSettled, try await setAside(slug, forGood: !isSynced, at: now) {
-                    report.removed += there.keys
+                if !isSettled, try await setAside(slug) {
+                    report.removed += onDisk.keys.filter { ThingDeletion.isOf(slug, $0) }
                     isSettled = true
-                    if !isSynced, !there.isEmpty {
-                        report.skipped.append("\(Thing.folder)/\(slug)")
-                        report.reasons["\(Thing.folder)/\(slug)"] = "was deleted on another device; what was here had not all been synced, and is kept, hidden"
-                    }
                 }
                 if isSettled, !unreadable.contains(said),
                    case .done = try await coordinatedReplace(url(of: said), expecting: onDisk[said], with: ThingDeletion.text) {

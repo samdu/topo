@@ -195,9 +195,8 @@ import TopoCoreTesting
         try await phone.mirror.sync()
         #expect(try await phone.mirror.deleteThing("packing"))
         for _ in 0..<2 { try await phone.mirror.sync(); try await pad.mirror.sync() }
-        try await pad.mirror.sync(at: .now + 10 * VaultMirror.keptFor)
         #expect(try await pad.things() == [])
-        let name = try #require(try hidden(".topo-found-packing-", on: pad).first)
+        let name = try #require(try hidden(".topo-kept-packing-", on: pad).first)
         #expect(pad.read("things/\(name)/index.html") == "<p>mine")
         #expect(pad.has("things/\(name)/one.jpg"))
         #expect(try await live() == [Self.said])
@@ -216,10 +215,8 @@ import TopoCoreTesting
         try pad.write("<p>offline", "things/packing/index.html")
         #expect(try await phone.mirror.deleteThing("packing"))
         try await phone.mirror.sync()
-        let report = try await pad.mirror.sync()
-        #expect(report.skipped == ["things/packing"])
-        try await pad.mirror.sync(at: .now + 10 * VaultMirror.keptFor)
-        let name = try #require(try hidden(".topo-found-packing-", on: pad).first)
+        try await pad.mirror.sync()
+        let name = try #require(try hidden(".topo-kept-packing-", on: pad).first)
         #expect(pad.read("things/\(name)/index.html") == "<p>offline")
         #expect(!pad.has("things/packing"))
         #expect(try await live() == [Self.said])
@@ -303,8 +300,9 @@ import TopoCoreTesting
         #expect(try await live() == [Self.said])
     }
 
-    /// Another device's deletion hides the folder here for thirty days, in case it was somebody's own.
-    @Test func whatAnotherDevicesDeletionTakesIsKeptAWhile() async throws {
+    /// Another device's deletion hides the folder here with its pictures, and it stays. Where it was
+    /// deleted nothing is left.
+    @Test func whatAnotherDevicesDeletionTakesIsKept() async throws {
         let phone = try Device(phone, store), pad = try Device(pad, store)
         try make(on: phone)
         try await phone.mirror.sync()
@@ -312,14 +310,12 @@ import TopoCoreTesting
         try pad.write(Self.picture, "things/packing/one.jpg")
         #expect(try await phone.mirror.deleteThing("packing"))
         try await phone.mirror.sync()
-        try await pad.mirror.sync()
-        func kept() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: pad.folder.appendingPathComponent("things").path).filter { $0.hasPrefix(".topo-kept-packing-") } }
-        let name = try #require(try kept().first)
+        for _ in 0..<3 { pad.again(); try await pad.mirror.sync() }
+        let kept = try hidden(".topo-kept-packing-", on: pad), name = try #require(kept.first)
+        #expect(kept.count == 1)
         #expect(pad.has("things/\(name)/one.jpg"))
-        try await pad.mirror.sync(at: .now + VaultMirror.keptFor - 60)
-        #expect(try kept() == [name])
-        try await pad.mirror.sync(at: .now + VaultMirror.keptFor + 60)
-        #expect(try kept().isEmpty)
+        #expect(try await pad.things() == [])
+        #expect(try await live() == [Self.said])
         #expect(try FileManager.default.contentsOfDirectory(atPath: phone.folder.appendingPathComponent("things").path) == ["packing.deleted.json"])
     }
 
