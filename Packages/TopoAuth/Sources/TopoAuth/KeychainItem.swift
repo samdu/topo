@@ -63,6 +63,8 @@ public struct KeychainItem: Sendable {
 
     public struct Error: Swift.Error, Equatable {
         public var status: OSStatus
+
+        public init(status: OSStatus) { self.status = status }
     }
 
     private func query() throws -> [String: Any] {

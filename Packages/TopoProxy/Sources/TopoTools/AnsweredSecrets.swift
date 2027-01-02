@@ -13,7 +13,7 @@ public final class AnsweredSecrets: @unchecked Sendable {
     public static let shared = AnsweredSecrets()
     /// The most kept, in bytes of all of them, the oldest let go first. One larger by itself, a file and
     /// no key, is not remembered, and lets none of the others go.
-    static let most = 512 * 1024
+    public static let most = 512 * 1024
 
     private let item: KeychainItem
     private let lock = NSLock()
