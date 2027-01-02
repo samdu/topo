@@ -45,6 +45,22 @@ import TopoCoreTesting
         }
         #expect(askedAt - last <= TurnRunner.askWithin(lease.timing))
     }
+
+    /// Words said on this device are made ready for as a turn in the log is, unless the brain was
+    /// given them ahead. Mutant: `run` asking with no prepare, so a conversation that came with the
+    /// mind is never gone on with by the first words typed here.
+    @Test func wordsSaidHereArePreparedForUnlessHeardAhead() async throws {
+        let brain = ScriptedBrain(.success("one"), .success("two"))
+        let (runner, _) = try await makeRunner(database: InMemoryRecordDatabase(), brain: brain)
+        brain.duringPrepare = { #expect(brain.requests.isEmpty, "asked before it was ready") }
+        let first = try await runner.run("first", model: .sonnet)
+        #expect(brain.prepared == [[first.person.ref]])
+        brain.duringPrepare = nil
+        brain.hears = true
+        _ = try await runner.run("second", model: .sonnet, known: [first.person, first.assistant])
+        #expect(brain.heard.count == 1)
+        #expect(brain.prepared == [[first.person.ref]])
+    }
 }
 
 /// Records each write of the lease's record, with the test's clock, as it answers.
