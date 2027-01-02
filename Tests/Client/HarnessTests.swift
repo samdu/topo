@@ -2845,6 +2845,15 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("the first pass") { await beats.passes == 1 }
         let held = LockedBox<Bool?>(nil)
         transport.duringRequest = {
+            // The guest hears the words beside the send, which takes a lapsed lease back before its
+            // turn: the lease lapses under the turn only once the person's words are saved.
+            var saved = false
+            for _ in 0..<500 {
+                saved = (try? await TurnLog(database: db).read())?.ordered.contains { $0.role == .person && $0.ref.device == me } ?? false
+                if saved { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard saved else { return }
             clock.advance(60)
             await beats.tick()
             for _ in 0..<500 {
@@ -2855,7 +2864,7 @@ final class HarnessIntegrationTests: XCTestCase {
             held.with { $0 = holds }
         }
         await phone.send("one")
-        XCTAssertEqual(held.with { $0 }, false, "nil is a loop that never passed during the turn")
+        XCTAssertEqual(held.with { $0 }, false, "nil is a turn never saved, or a loop that never passed during it")
         XCTAssertEqual(phone.turns.last?.text, "back")
         let holds = await lease.isPrimary()
         XCTAssertTrue(holds, "the reply's own save takes the lease back")
