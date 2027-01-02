@@ -21,6 +21,8 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 # A service account in the caller's environment is no part of any case: each that wants one sets it.
 unset OP_SERVICE_ACCOUNT_TOKEN
+# Nor is its BASH_ENV, whose PATH would put the real op ahead of the fake (lib.sh says how).
+unset BASH_ENV
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 
 tree="$work/tree"
