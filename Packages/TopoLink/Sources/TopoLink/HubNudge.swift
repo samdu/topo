@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import os
 import TopoCore
 
 /// The phone's word to the hub that holds the lease: the log moved. One `moved` line over the
@@ -286,7 +285,6 @@ public enum HubNudge {
             if Task.isCancelled { return .failure(ConnectFailure(kind: "cancelled")) }
             let kind = Self.kind(error, connection, stage)
             Perf.mark("nudge.candidate \(name) \(kind)")
-            tell(kind)
             // A connect that failed or ran out, off that candidate's network: not tried again for
             // a while. A refused handshake is the key's.
             if kind == "connect" || kind == "connectTimeout" { Unreached.shared.failed(endpoint) }
@@ -548,16 +546,6 @@ public enum HubNudge {
 
         /// Every failure forgotten: the next nudge to each endpoint is tried.
         public func forget() { lock.withLock { failures = [:] } }
-    }
-
-    private static let refusal = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
-
-    /// `heard` is called each time the system refuses a connection to a hub for local network access: the
-    /// app keeps what it knows of that access, and one it has as allowed may have been turned off since.
-    public static func onLocalNetworkDenied(_ heard: (@Sendable () -> Void)?) { refusal.withLock { $0 = heard } }
-
-    static func tell(_ kind: String) {
-        if kind == "localNetworkDenied" { refusal.withLock { $0 }?() }
     }
 
     /// Why a connection was not made, by kind: denied local network access says so, since it is

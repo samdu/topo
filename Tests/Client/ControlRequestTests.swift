@@ -239,11 +239,13 @@ final class ControlRequestTests: XCTestCase {
     }
 
     /// A check says the access is allowed only from a local address over Wi-Fi or Ethernet, and not through a
-    /// VPN, which reaches one with the access refused. Mutants: never; the VPN let by.
-    func testACheckLandsOverWiFiOrEthernetAlone() {
+    /// VPN, which reaches one with the access refused. Mutants: never; the VPN let by; any
+    /// local address, as an ask takes it.
+    func testACheckLandsOverWiFiOrEthernetAlone() throws {
+        let check = try refusedAccess().checkLanded
         let hub = NWEndpoint.hostPort(host: .ipv4(IPv4Address("192.168.1.214")!), port: 8123)
         let away = NWEndpoint.hostPort(host: .ipv4(IPv4Address("93.184.216.34")!), port: 443)
-        func landed(_ endpoint: NWEndpoint?, _ over: NWInterface.InterfaceType...) -> Bool { LocalNetworkAccess.landedOnLAN(endpoint, over: over.contains) }
+        func landed(_ endpoint: NWEndpoint?, _ over: NWInterface.InterfaceType...) -> Bool { check(endpoint) { over.contains($0) } }
         XCTAssertTrue(landed(hub, .wifi))
         XCTAssertTrue(landed(hub, .wiredEthernet))
         XCTAssertFalse(landed(hub, .other))
@@ -253,17 +255,17 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertFalse(landed(nil, .wifi))
     }
 
-    /// A `LocalNetworkAccess` over defaults of its own, with a refusal kept or `kept`, the app in front or
+    /// A `LocalNetworkAccess` over defaults of its own, with a refusal kept, the app in front or
     /// not. The simulator has no local network privacy (TN3179), so a refusal is only ever the
     /// kept one here, and a listener on loopback stands for the hub.
-    private func refusedAccess(inFront: Bool = true, login: LoginLife = LoginLife(), kept: LocalNetworkAccess.State = .denied) throws -> LocalNetworkAccess {
+    private func refusedAccess(inFront: Bool = true, login: LoginLife = LoginLife()) throws -> LocalNetworkAccess {
         let suite = "local-network-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        defaults.set(kept.rawValue, forKey: "topo.control.localNetwork")
+        defaults.set("denied", forKey: "topo.control.localNetwork")
         let access = LocalNetworkAccess(defaults: defaults, login: login)
         access.isActive = { inFront }
-        XCTAssertEqual(access.state, kept)
+        XCTAssertEqual(access.state, .denied)
         return access
     }
 
@@ -278,7 +280,7 @@ final class ControlRequestTests: XCTestCase {
     func testAKeptRefusalIsCheckedAgainBehindANudge() async throws {
         let server = try await server(.stall)
         let access = try refusedAccess()
-        access.checkLanded = { $0 != nil }
+        access.checkLanded = { endpoint, _ in endpoint != nil }
         let first = await access.askForHub(host: "127.0.0.1", port: server.port)
         XCTAssertEqual(first, .denied)
         let allowed = try await wait { access.state == .allowed }
@@ -288,27 +290,11 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertEqual(server.requests, [], "a check sent something")
     }
 
-    /// An access kept as allowed and turned off in Settings is found out by the nudge the system refuses,
-    /// with the app in front, and one turned on again by the next. Mutant: the refusal only marked.
-    func testANudgeTheSystemRefusesIsKept() async throws {
-        let server = try await server(.stall)
-        let access = try refusedAccess(inFront: false, kept: .allowed)
-        access.checkLanded = { $0 != nil }
-        access.refused()
-        XCTAssertEqual(access.state, .allowed, "one refused with the app away was kept")
-        access.isActive = { true }
-        access.refused()
-        XCTAssertEqual(access.state, .denied)
-        _ = await access.askForHub(host: "127.0.0.1", port: server.port)
-        let again = try await wait { access.state == .allowed }
-        XCTAssertTrue(again, "a refusal a nudge found was not checked again")
-    }
-
     /// The app coming forward checks a kept refusal at the hub it knows, before any turn.
     func testAKeptRefusalIsCheckedAgainAtTheForeground() async throws {
         let server = try await server(.stall)
         let access = try refusedAccess()
-        access.checkLanded = { $0 != nil }
+        access.checkLanded = { endpoint, _ in endpoint != nil }
         access.becameActive(hub: ("127.0.0.1", server.port))
         let allowed = try await wait { access.state == .allowed }
         XCTAssertTrue(allowed, "coming forward left the refusal kept")
@@ -351,7 +337,7 @@ final class ControlRequestTests: XCTestCase {
         let server = try await server(.stall)
         let access = try refusedAccess()
         let held = OSAllocatedUnfairLock(initialState: false), gate = DispatchSemaphore(value: 0)
-        access.checkLanded = { _ in
+        access.checkLanded = { _, _ in
             held.withLock { $0 = true }
             _ = gate.wait(timeout: .now() + 20)
             return true
@@ -371,7 +357,7 @@ final class ControlRequestTests: XCTestCase {
     func testACheckNothingAnswersEndsAtTheBound() async throws {
         let server = try await server(.stall)
         let access = try refusedAccess()
-        access.checkLanded = { $0 != nil }
+        access.checkLanded = { endpoint, _ in endpoint != nil }
         access.askBound = .milliseconds(300)
         _ = await access.askForHub(host: "192.0.2.1", port: 9)
         access.askBound = .seconds(30)
@@ -394,7 +380,7 @@ final class ControlRequestTests: XCTestCase {
     func testOneCheckAtATimeReplacedAtTheForeground() async throws {
         let server = try await server(.stall)
         let access = try refusedAccess()
-        access.checkLanded = { $0 != nil }
+        access.checkLanded = { endpoint, _ in endpoint != nil }
         _ = await access.askForHub(host: "192.0.2.1", port: 9)
         _ = await access.askForHub(host: "127.0.0.1", port: server.port)
         try await Task.sleep(for: .milliseconds(500))
@@ -412,7 +398,7 @@ final class ControlRequestTests: XCTestCase {
         let access = try refusedAccess(login: login)
         let held = OSAllocatedUnfairLock(initialState: false)
         let gate = DispatchSemaphore(value: 0)
-        access.checkLanded = { _ in
+        access.checkLanded = { _, _ in
             held.withLock { $0 = true }
             _ = gate.wait(timeout: .now() + 20)
             return true
@@ -421,7 +407,7 @@ final class ControlRequestTests: XCTestCase {
         let reached = try await wait { held.withLock { $0 } }
         XCTAssertTrue(reached)
         await SigningOut.midFlight(login, reached: { held.withLock { $0 } }) { gate.signal() }
-        access.checkLanded = { $0 != nil }
+        access.checkLanded = { endpoint, _ in endpoint != nil }
         _ = await access.askForHub(host: "127.0.0.1", port: server.port)
         access.becameActive(hub: ("127.0.0.1", server.port))
         try await Task.sleep(for: .milliseconds(500))

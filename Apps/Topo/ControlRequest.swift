@@ -179,9 +179,7 @@ struct ControlSecrets: Sendable {
 /// unsatisfied reason `localNetworkDenied` is denied only once the app is in front again at the
 /// ask's bound, since while the prompt is up the app is not active and the same reason is what a
 /// pending prompt shows. A host asked for while the app is away waits for the next foreground.
-/// A nudge's or a step's connection that the system refuses for it, with the app in front, is a
-/// refusal too (`refused`): an access kept as allowed is asked for no more, so nothing else would
-/// find it turned off. What was last found is kept, and a kept refusal is checked again (`recheck`), since the
+/// What the last ask found is kept, and a kept refusal is checked again (`recheck`), since the
 /// person can allow it in Settings and nothing tells the app: at each foreground once a hub is
 /// known, and behind each nudge or step once the hub's key is in hand. The system answers an
 /// operation from the choice it recorded and raises no prompt for it, so the check is silent; it
@@ -206,7 +204,7 @@ final class LocalNetworkAccess {
     var isActive: () -> Bool = { false }
     /// Whether a check's ready connection says the access is allowed; a suite, whose listener is
     /// on loopback, hands its own.
-    var checkLanded: @Sendable (NWPath?) -> Bool = { LocalNetworkAccess.landedOnLAN($0) }
+    var checkLanded: @Sendable (NWEndpoint?, _ uses: (NWInterface.InterfaceType) -> Bool) -> Bool = { LocalNetworkAccess.landedOnLAN($0, over: $1) }
 
     private let login: LoginLife
 
@@ -255,11 +253,6 @@ final class LocalNetworkAccess {
 
     /// Whether a check's connection landed on a local address over Wi-Fi or Ethernet. A VPN home
     /// reaches the same address with the access refused, being no local network (TN3179).
-    nonisolated static func landedOnLAN(_ path: NWPath?) -> Bool {
-        guard let path else { return false }
-        return landedOnLAN(path.remoteEndpoint, over: path.usesInterfaceType)
-    }
-
     nonisolated static func landedOnLAN(_ endpoint: NWEndpoint?, over uses: (NWInterface.InterfaceType) -> Bool) -> Bool {
         landedLocal(endpoint) && (uses(.wifi) || uses(.wiredEthernet)) && !uses(.other)
     }
@@ -311,14 +304,6 @@ final class LocalNetworkAccess {
 
     /// How long an ask watches its connection for the person's answer; a suite hands its own.
     var askBound: Duration = .seconds(30)
-
-    /// The system refused a connection to a hub for local network access: an access kept as allowed was
-    /// turned off. Only with the app in front, and the next nudge checks it again.
-    func refused() {
-        guard state == .allowed, isActive(), login.epoch.isCurrent else { return }
-        Perf.mark("localNetwork.refused")
-        defaults.set(State.denied.rawValue, forKey: Self.key)
-    }
 
     /// Asks for access to a hub's `host`:`port`, the endpoint its lease names, when it has never
     /// been asked and the app is in front, and returns what the ask found once it is known or the
@@ -372,7 +357,7 @@ final class LocalNetworkAccess {
             default: return
             }
             let path = connection.currentPath
-            let local = ready && (checkLanded?(path) ?? Self.landedLocal(path?.remoteEndpoint))
+            let local = ready && (checkLanded?(path?.remoteEndpoint) { path?.usesInterfaceType($0) == true } ?? Self.landedLocal(path?.remoteEndpoint))
             Task { @MainActor in
                 if recheck, ready, !ask.done { Perf.mark("localNetwork.check \(local ? "landed" : "elsewhere")") }
                 if ready { finish(local ? .allowed : nil) } else { ask.refused = denied }
