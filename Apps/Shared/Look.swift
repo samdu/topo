@@ -678,7 +678,7 @@ struct Look: Equatable, Sendable, CustomReflectable {
             /// The way to share the screen, in the same menu.
             var screen = "rectangle.dashed.badge.record"
             var keyboard = "keyboard"
-            /// The way back to the newest turn, beside the way to the keyboard at rest.
+            /// The way back to the newest turn, over the bottom of the transcript.
             var jump = "chevron.down"
             var speaking = "speaker.wave.2.fill"
             var muted = "speaker.slash.fill"
