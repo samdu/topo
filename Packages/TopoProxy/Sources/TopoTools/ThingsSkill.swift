@@ -24,7 +24,7 @@ public enum ThingsSkill {
 
     # things
 
-    A Thing is the folder `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens, and never one a deleted Thing had: `NAME.deleted.json` beside the folders says so, and another made under it reaches no other device. Its title can be the same. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.\(first)
+    A Thing is the folder `\(memory)/things/NAME/`, where NAME is lowercase letters, digits and hyphens, and never one a deleted Thing had: `NAME.deleted.json` beside the folders says so, and another made under it is taken for the deleted one. Its title can be the same. Write that path in full: it is in the memory the person sees, which syncs, and not in Claude Code's own memory directory under `.claude`, where no Thing is ever seen. Beside the chat on an open iPhone Duo or an iPad, and behind the grid button on any other iPhone, the person sees it at any width from 300 points up, in light and dark.\(first)
 
     \(work)
 
@@ -65,6 +65,6 @@ public enum ThingsSkill {
 
     The shelf has the Things in the order they were last changed, the pinned ones first. When the person asks, `topo thing pin NAME` and `unpin NAME` do that, and `topo thing archive NAME` puts one out of the way with its folder kept (`unarchive NAME` brings it back). These are kept in `shelf.json` in its folder, which is not yours to write, nor a name for a file of the page's.
 
-    To take one away for good, when the person has asked for that, run `topo thing delete NAME`, which takes it off every device's shelf (the others keep a hidden copy of its files, which Topo does not show); a folder you delete yourself can come back. Stop an agent at work on it first. If they only want it out of sight, archive it.
+    To take one away for good, when the person has asked for that, run `topo thing delete NAME`, which takes it off every device's shelf, and its keys with it; a folder you delete yourself can come back. Stop an agent at work on it first. If they only want it out of sight, archive it.
     """ }
 }
