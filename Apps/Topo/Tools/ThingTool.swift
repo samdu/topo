@@ -18,7 +18,6 @@ struct ThingTool: Tool {
     /// One of a Thing's files that is not text.
     var file: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
     var place: @MainActor @Sendable (_ slug: String, _ pinned: Bool?, _ archived: Bool?) async -> Bool = { _, _, _ in false }
-    var delete: @MainActor @Sendable (_ slug: String) async -> Bool = { _ in false }
     var home: @Sendable () -> URL = { GuestResident.homeDirectory }
 
     let name = "thing"
@@ -27,15 +26,16 @@ struct ThingTool: Tool {
     topo thing list                     every Thing: its folder's name, title and what it shows, or what is wrong with it
     topo thing show NAME                open that Thing in front of the person, once its files are written
     topo thing draw NAME [WIDTH...] [--appearance light|dark]
-                                        draw that Thing without the person seeing it, the whole page with nothing left to
-                                        scroll, at each width in points, 240 to 1000, at most 4 (320, the width it has on
+                                        draw that Thing without the person seeing it, the whole page to its end,
+                                        at each width in points, 240 to 950, at most 4 (320, the width it has on
                                         this screen and 700 when none is named), in this phone's appearance
-                                        when none is named: a PNG for each piece, to Read, and what does not fit
-    topo thing look NAME                the page as the person has it open now, the whole of it, in the same way
+                                        when none is named: a PNG for each piece, to Read, and in words
+                                        what does not fit and what scrolls inside a box of its own; not for a live page
+    topo thing look NAME                the part of it the person has scrolled to, as it stands, as PNGs, and in words what is
+                                        scrolled out of sight
     topo thing shelf                    show the shelf of all of them
     topo thing pin NAME                 keep it above the rest of the shelf, which has the last changed first; unpin NAME takes that back
     topo thing archive NAME             put it out of the way with its folder kept; unarchive NAME brings it back
-    topo thing delete NAME              delete its folder and all it has kept, on every device, for good
     topo thing agents NAME              the agents that worked on it: each one's id, when, and what for
     topo thing resume NAME ID           make that agent one you can go on with, by SendMessage to its ID
 
@@ -61,37 +61,41 @@ struct ThingTool: Tool {
             await desk.show(thing.slug)
             return .ok((await onScreen() ? "open: \(thing.title)\n" : "\(thing.title) \(Self.later)\n") + (thing.isBriefed ? "" : "It has no \(Thing.brief) yet, which every Thing has: write it.\n"))
         case ("look", 2):
-            return await picture(arguments[1], as: "open") { [try await ThingCamera.live($0.slug)] }
+            return await picture(arguments[1], as: "open") { thing in
+                var seen = try await ThingCamera.live(thing.slug)
+                if ThingsPlan.plan(for: Self.screen.size, inFront: desk.inFront, putAway: desk.putAway) == .chat {
+                    seen.notes.insert("the chat is in front of it now; this is the page behind, where they left it", at: 0)
+                }
+                return [seen]
+            }
         case ("draw", 2...):
-            guard let asked = Self.asked(Array(arguments.dropFirst(2))) else { return .usage("topo: thing draw takes NAME, at most 4 widths from 240 to 1000 and --appearance light or dark\n") }
+            guard let asked = Self.asked(Array(arguments.dropFirst(2))) else { return .usage("topo: thing draw takes NAME, at most 4 widths from 240 to 950 and --appearance light or dark\n") }
             let file = file
             return await picture(arguments[1], as: "drawn") { thing in
-                let widths = asked.widths.isEmpty ? Self.usualWidths : asked.widths
-                let dark = asked.dark ?? (UITraitCollection.current.userInterfaceStyle == .dark)
+                let widths = asked.widths.isEmpty ? usualWidths(for: thing.slug) : asked.widths
+                let dark = asked.dark ?? (PreviewSheet.Appearance.current == .dark)
                 let drawing = widths.map { width in Task { try await ThingCamera.draw(thing, width: width, dark: dark, other: file) } }
+                // One that fails ends the others.
+                defer { drawing.forEach { $0.cancel() } }
                 return try await withTaskCancellationHandler {
                     var seen: [ThingCamera.Seen] = []
                     for one in drawing { seen.append(try await one.value) }
                     return seen
                 } onCancel: { drawing.forEach { $0.cancel() } }
             }
-        case ("pin", 2), ("unpin", 2), ("archive", 2), ("unarchive", 2), ("delete", 2):
+        case ("pin", 2), ("unpin", 2), ("archive", 2), ("unarchive", 2):
             let (what, slug) = (arguments[0], arguments[1])
             guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
             guard !Task.isCancelled else { return PhoneTool.late }
-            let done = switch what {
-            case "pin", "unpin": await place(slug, what == "pin", nil)
-            case "archive", "unarchive": await place(slug, nil, what == "archive")
-            default: await delete(slug)
-            }
-            guard done else { return .failed("topo: the memory's folder could not be written to; it was not done\n") }
+            let done = what.hasSuffix("pin") ? await place(slug, what == "pin", nil) : await place(slug, nil, what == "archive")
+            guard done else { return .failed("topo: it was not done: the memory's folder cannot be written to now, or the page has a \(Thing.shelf) of its own\n") }
             return .ok("done: \(what) \(slug)\n")
         case ("agents", 2), ("resume", 3):
             let slug = arguments[1]
             guard await things().contains(where: { $0.slug == slug }) else { return .failed("topo: there is no Thing named \(slug)\n") }
             guard let all = await agents(slug) else { return .failed("topo: the memory's folder cannot be read now\n") }
             guard arguments[0] == "resume" else {
-                return .ok(all.isEmpty ? "no agent's transcript is kept yet\n" : all.map(Self.line).joined(separator: "\n") + "\n")
+                return .ok(all.isEmpty ? "no agent's transcript is kept here; one is a few minutes after its agent ends, once the memory syncs, and a sign-out may have taken older ones\n" : all.map(Self.line).joined(separator: "\n") + "\n")
             }
             guard let agent = all.first(where: { $0.id == arguments[2] }) else {
                 return .failed("topo: \(slug) has no agent \(arguments[2]); `topo thing agents \(slug)` lists them\n")
@@ -100,7 +104,7 @@ struct ThingTool: Tool {
             if let why = await putBack(agent) { return .failed("topo: \(why)\n") }
             return .ok("ready: go on with it by SendMessage to \(agent.id)\n")
         default:
-            return .usage("topo: thing takes list, show NAME, draw NAME, look NAME, shelf, pin, unpin, archive, unarchive or delete NAME, agents NAME or resume NAME ID\n\n\(usage)\n")
+            return .usage("topo: thing takes list, show NAME, draw NAME, look NAME, shelf, pin, unpin, archive or unarchive NAME, agents NAME or resume NAME ID\n\n\(usage)\n")
         }
     }
 
@@ -125,10 +129,17 @@ struct ThingTool: Tool {
         return (widths, dark)
     }
 
+    @MainActor private static var screen: CGRect {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }.first ?? CGRect(x: 0, y: 0, width: 402, height: 874)
+    }
+
     /// The narrowest phone, the width a Thing has here, and half a large iPad.
-    @MainActor static var usualWidths: [Int] {
-        let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }.first ?? CGRect(x: 0, y: 0, width: 402, height: 874)
-        let here = Int(ThingsPlan.plan(for: screen.size, inFront: true, putAway: false).frames(in: screen).things.width)
+    @MainActor func usualWidths(for slug: String) -> [Int] {
+        let screen = Self.screen
+        // Open, it has what the divider and the fold leave it; closed, what the divider will.
+        let open = ThingHost.opened[slug]?.host?.web.flatMap { $0.window == nil ? nil : Int($0.bounds.width) }
+        let plan = ThingsPlan.plan(for: screen.size, inFront: true, putAway: false)
+        let here = open ?? Int(plan.frames(in: screen, chatFirst: desk.chatFirst, share: desk.share(for: plan, folded: false)).things.width)
         return [320, min(max(here, ThingCamera.widths.lowerBound), ThingCamera.widths.upperBound), 700].reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 

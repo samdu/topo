@@ -158,6 +158,9 @@ struct ControlSecrets: Sendable {
         return items.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
     }
 
+    /// The values held, for an agent's transcript to be kept without them.
+    func held() throws -> [String] { try names().compactMap { try read($0) } }
+
     /// Every one, at a sign-out.
     func clearAll() throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]

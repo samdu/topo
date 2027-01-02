@@ -8,26 +8,26 @@ struct ThingsView: View {
     @Bindable var desk: ThingsDesk
     var keep: (_ text: String, _ read: String?, _ slug: String, _ answer: @escaping (Memory.Kept) -> Void) -> Void
     var toChat: () -> Void
+    /// The chat's buttons, where this bar holds them (`ChatControls`).
+    var chat: ChatControls?
 
     @State private var showsArchived = false
-    /// The one the person is asked about before it is deleted.
-    @State private var deleting: Thing?
     @State private var refused = false
     @Environment(\.thingRecords) private var records
 
     static let shelf = "things-shelf"
-    static let chat = "things-chat"
+    static let toChat = "things-chat"
 
     var body: some View {
         NavigationStack(path: path) {
             shelf
                 .navigationTitle("Things")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { toChatItem }
+                .toolbar { bar }
                 .navigationDestination(for: String.self) { slug in
                     page(slug)
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { toChatItem }
+                        .toolbar { bar }
                 }
         }
         .tint(Theme.primary)
@@ -37,9 +37,14 @@ struct ThingsView: View {
         Binding { desk.open.map { [$0] } ?? [] } set: { desk.open = $0.last }
     }
 
+    @ToolbarContentBuilder private var bar: some ToolbarContent {
+        toChatItem
+        if let chat { chat.items }
+    }
+
     private var toChatItem: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Button("Show chat", systemImage: "bubble.left", action: toChat).accessibilityIdentifier(Self.chat)
+            Button("Show chat", systemImage: "bubble.left", action: toChat).accessibilityIdentifier(Self.toChat)
         }
     }
 
@@ -59,14 +64,7 @@ struct ThingsView: View {
                 }
             }
             .accessibilityIdentifier(Self.shelf)
-            .confirmationDialog("Delete \(deleting?.title ?? "")?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
-                                titleVisibility: .visible, presenting: deleting) { thing in
-                Button("Delete", role: .destructive) { change { await records.delete(thing.slug) } }
-                if !thing.archived { Button("Archive instead") { change { await records.place(thing.slug, nil, true) } } }
-            } message: { _ in
-                Text("This deletes what it has saved and the record of the work on it, on all your devices. It can't be undone.")
-            }
-            .alert("That didn't work", isPresented: $refused) {} message: { Text("The memory can't be written to right now. Try again in a moment.") }
+            .alert("That didn't work", isPresented: $refused) {} message: { Text("It couldn't be kept in the memory. If trying again doesn't help, ask Topo to do it, who is told why.") }
         }
     }
 
@@ -91,15 +89,10 @@ struct ThingsView: View {
             }
         }
         .swipeActions(edge: .leading) { pin(thing).tint(Theme.primary) }
-        // No full swipe: what is nearest the edge is the one that cannot be undone.
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            delete(thing).tint(.red)
-            archive(thing)
-        }
+        .swipeActions(edge: .trailing) { archive(thing) }
         .contextMenu {
             pin(thing)
             archive(thing)
-            delete(thing)
         }
         .accessibilityIdentifier("thing-\(thing.slug)")
     }
@@ -114,11 +107,6 @@ struct ThingsView: View {
         Button(thing.archived ? "Put back" : "Archive", systemImage: thing.archived ? "tray.and.arrow.up" : "archivebox") {
             change { await records.place(thing.slug, nil, !thing.archived) }
         }
-    }
-
-    /// Not the destructive role, which takes the row off the list before the person has answered.
-    private func delete(_ thing: Thing) -> some View {
-        Button("Delete", systemImage: "trash") { deleting = thing }
     }
 
     private func change(_ work: @escaping @MainActor () async -> Bool) {

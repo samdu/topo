@@ -210,6 +210,9 @@ public actor HubMemory {
         // Another device's, come in meanwhile, is read again and written over once.
         for _ in 0..<2 {
             guard let thing = try await things(in: vault).first(where: { $0.slug == slug }) else { throw Missing.noThing(slug) }
+            guard thing.files[Thing.shelf] == nil || Thing.place(from: thing.files[Thing.shelf]) != nil else {
+                throw Missing.unwritten(slug, why: "its page has a \(Thing.shelf) of its own")
+            }
             let text = Thing.placed(pinned: pinned ?? thing.pinned, archived: archived ?? thing.archived)
             switch try await mirror(vault).replace(path, expecting: thing.files[Thing.shelf], with: text) {
             case .written: return
@@ -218,14 +221,6 @@ public actor HubMemory {
             }
         }
         throw Missing.unwritten(slug, why: "it is being changed elsewhere; try again")
-    }
-
-    /// Takes a Thing's folder away with all it holds. iCloud Drive takes it from the phone, whose
-    /// sync takes it from the store.
-    public func delete(_ slug: String) async throws {
-        let vault = try await vault()
-        guard try await things(in: vault).contains(where: { $0.slug == slug }), let folder = VaultPath("\(Thing.folder)/\(slug)") else { throw Missing.noThing(slug) }
-        guard try await mirror(vault).remove(folder: folder) else { throw Missing.unwritten(slug, why: "its folder is not one that can be taken away") }
     }
 
     /// The Things the memory holds, read as they are on this Mac now.

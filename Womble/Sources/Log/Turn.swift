@@ -73,9 +73,9 @@ struct Turn: Hashable {
         return Turn.withoutThing(text)
     }
 
-    /// The line naming the open Thing: TopoCore's `OpenThing`. It is a pattern in a string because
-    /// Swift's own regular expressions need iOS 16, and Womble runs on 15.
-    private static let openThing = #"\[Open: things/[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?, [^\r\n]*?\]\n\n"#
+    /// The line naming the open Thing: TopoCore's `OpenThing`, whose title has none of
+    /// what is left out here. It is a pattern in a string because Swift's own regular expressions need iOS 16, and Womble runs on 15.
+    private static let openThing = #"\[Open: things/[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?, [^\[\]"\x00-\x1F\x7F-\x9F\u2028\u2029]*\]\n\n"#
 
     private static func withoutThing(_ text: String) -> String {
         let rest = endOfThing(in: text).map { String(text[$0...]) } ?? text

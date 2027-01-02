@@ -71,8 +71,9 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(try text(".topo/mirror.json", in: vault), "{}")
     }
 
-    /// The mind pins, archives and deletes in the phone's own folder, one leaving the other be.
-    func testAThingIsPinnedPutAwayAndDeleted() async throws {
+    /// The mind pins and archives in the phone's own folder, one leaving the other be, and a page's own
+    /// `shelf.json` is left alone. Mutant: it is written over.
+    func testAThingIsPinnedAndPutAway() async throws {
         let (mac, drive) = (folder(), folder())
         let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
         let vault = vault(in: drive)
@@ -86,11 +87,10 @@ final class HubMemoryTests: XCTestCase {
         XCTAssertEqual(seen.map(\.pinned), [true, false])
         XCTAssertEqual(seen.map(\.archived), [false, false])
         XCTAssertEqual(try text("things/b/shelf.json", in: vault), Thing.placed(pinned: true, archived: false))
-        try await hub.delete("a")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
-        XCTAssertEqual(try text("things/b/index.html", in: vault), "<p>")
-        for slug in ["a", "../b", ""] {
-            do { try await hub.delete(slug); XCTFail("deleted \(slug)") } catch { XCTAssertEqual(error as? HubMemory.Missing, .noThing(slug)) }
+        try write(#"{"rows":3}"#, "things/a/shelf.json", in: vault)
+        do { try await hub.place("a", pinned: true); XCTFail("pinned over the page's own file") } catch { XCTAssertEqual(error as? HubMemory.Missing, .unwritten("a", why: "its page has a shelf.json of its own")) }
+        XCTAssertEqual(try text("things/a/shelf.json", in: vault), #"{"rows":3}"#)
+        for slug in ["c", "../b", ""] {
             do { try await hub.place(slug, pinned: true); XCTFail("pinned \(slug)") } catch { XCTAssertEqual(error as? HubMemory.Missing, .noThing(slug)) }
         }
     }

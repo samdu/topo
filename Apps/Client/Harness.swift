@@ -2026,7 +2026,7 @@ final class Harness {
             let read = await refresh()
             // The log as this pass read it, which is what the runner is asked by; a stopped line
             // sent below moves the log past it, so a pass with one waiting goes by nothing, and
-            // a pass with a turn in flight goes by nothing either, so the brain is left alone.
+            // a pass with a turn in flight goes by nothing either.
             let justRead = read && !busy && !hasWaiting ? lastRead : nil
             // A line that stopped on a failure goes again from here, on the loop's own time, once
             // the log can be read at all.
@@ -2035,12 +2035,14 @@ final class Harness {
             // The guest is warmed as the chat runs, so it is up by the time the words are; this
             // waits for nothing.
             if let guest { Task { await guest.warm() } }
-            if await passHasWork(by: justRead) {
+            let hasWork = await passHasWork(by: justRead)
+            // Asked again after that wait: a pass begun now would be the next login's.
+            guard self.login == login else { return }
+            if hasWork {
                 await answerPending()
             } else {
                 // The log read whole with nothing to answer, which is all a pass that ran would
                 // have found: a pass's failure is no longer true.
-                guard self.login == login else { return }
                 clearPassFailure()
                 // A hub's claim a heartbeat found while nothing was said is kept for the next
                 // launch, which would otherwise give the guest its first words ahead of the hub.
@@ -2058,16 +2060,21 @@ final class Harness {
     }
 
     /// Whether the runner has anything to do, by the log as this pass read it: a head the
-    /// person's that the brain does not hold as cut off, or a reply the brain owes. The runner's
+    /// person's that the brain does not hold as cut off, a reply the brain owes, or words it said
+    /// unasked that this device may write now (`TurnRunner.maySayUnasked`). The runner's
     /// first act is to read the log again, a round trip and a fetch by ID, so a pass whose own
-    /// read was whole and showed neither does not ask it, and a turn landing between that read
+    /// read was whole and showed none of them does not ask it, and a turn landing between that read
     /// and the next pass is answered then, or on a push's wake, as one landing just after the
     /// runner's read would be. With no read to go by, or before a runner is made, which is the
     /// first thing a launch asks of iCloud, the runner is asked.
     private func passHasWork(by read: Transcript?) async -> Bool {
-        guard runner != nil, let read, read.isComplete else { return true }
+        // Asked first, whatever the log shows: asking is what has the brain keep them on disk.
+        let unasked = await brain.unasked() != nil
+        guard let runner, let read, read.isComplete else { return true }
         if TurnRunner.awaitsReply(read, skipping: await brain.unresolved()) { return true }
-        return await brain.owed() != nil
+        if await brain.owed() != nil { return true }
+        guard unasked, TurnRunner.hasRoomForUnasked(read) else { return false }
+        return await runner.maySayUnasked()
     }
 
     /// Asks the answering loop for a pass now, and returns once that pass has run: a silent push
