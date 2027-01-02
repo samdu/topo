@@ -462,7 +462,8 @@ final class HubModel {
         let endpoints = HubIdentity.addresses().map { "\($0):\(port ?? 0)" }
         let record = try await directory.register(Device(
             id: device, name: name, kind: .mac, publicKey: publicKey,
-            endpoints: endpoints, registeredAt: Date(), seenAt: Date(), signedIn: couldAnswer))
+            endpoints: endpoints, registeredAt: Date(), seenAt: Date(), signedIn: couldAnswer,
+            build: BuildFacts.current[BuildFacts.buildVariable], commit: BuildFacts.current[BuildFacts.commitVariable]))
         pairingCode = PairingCode(record)
         if tools == nil, store == .cloudKit {
             let directory = directory
@@ -493,7 +494,7 @@ final class HubModel {
                 // The person's Live Activities: started and previewed by a call to the phone, moved by posts.
                 activity: HubActivityTool(hub: device, database: database, phone: { await phoneCalls.run(["iphone"] + $0) }),
                 notify: AlertTool(hub: device, database: database),
-                devices: DevicesTool(devices: everyDevice),
+                devices: DevicesTool(this: device, devices: { try await directory.all() }),
                 inbox: InboxTool(hear: { [weak self] text in await self?.hubMind?.hear(text) ?? false }),
                 widget: widgets,
                 // The person's notes, read by a script the Notes app answers. Making the tool asks

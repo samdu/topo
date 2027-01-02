@@ -129,6 +129,7 @@ struct TopoApp: App {
                          judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
                          canvas: { .phone(look: .worn(memory)) }),
             TimerTool(scheduler: TimerRecords.scheduler, records: .shared, broker: broker),
+            DevicesTool(this: DeviceIdentity.current, devices: { try await DeviceDirectory(database: AppRecords.database()).all() }),
             LogTool(reader: UnifiedLogReader()),
             PerfTool(reader: UnifiedLogReader()),
             VoiceTool(),

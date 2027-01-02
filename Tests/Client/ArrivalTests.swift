@@ -102,6 +102,10 @@ final class ArrivalTests: XCTestCase {
         login = false
         let ended = await keep()
         XCTAssertEqual(ended, false)
+        // And says the build that wrote it. Mutant: left out.
+        let build = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+        let said = try await DeviceDirectory(database: db).device(me)?.build
+        XCTAssertEqual(said, build)
     }
 
     /// The teardown runs while the cache still says signed in. Mutant: the record written from the

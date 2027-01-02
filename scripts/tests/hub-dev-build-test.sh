@@ -4,7 +4,7 @@
 # provisioning updates, into derived data and packages under build/hub, with entitlements made from
 # the committed file without the sandbox and with development push and container environment; no
 # exported secret reaches xcodebuild; the app's path is printed when the product is signed by the
-# team, entitled so, provisioned for this Mac and carrying the launch agent under its label, and
+# team, numbered and naming its commit, entitled so, provisioned for this Mac and carrying the launch agent under its label, and
 # each of those missing fails naming it; and
 # nothing opens or launches the app.
 #
@@ -42,21 +42,28 @@ pins="$tree/Topo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.reso
 mkdir -p "$(dirname "$pins")"
 echo '{"originHash":"a","pins":[],"version":3}' > "$pins"
 
+echo /build/ > "$tree/.gitignore"
+git -C "$tree" init -q
+git -C "$tree" add -A && git -C "$tree" -c user.name=t -c user.email=t@t commit -qm tree
+head="$(git -C "$tree" rev-parse HEAD)"
+
 # xcodebuild: its arguments, a secret seen in its environment, and an app signed as SIGN says,
 # entitled with the file it was pointed at less what DROP names.
 cat > "$work/bin/xcodebuild" <<'FAKE'
 #!/usr/bin/env bash
 echo "xcodebuild $*" >> "$CALLS"
 if [ -n "${MARKER-}" ] && env | grep -v '^MARKER=' | grep -qF "$MARKER"; then echo "secret in xcodebuild's environment" >> "$CALLS"; fi
-derived="" entitlements="" previous=""
+derived="" entitlements="" previous="" version="" commit=""
 for argument in "$@"; do
   [ "$previous" = -derivedDataPath ] && derived="$argument"
-  case "$argument" in CODE_SIGN_ENTITLEMENTS=*) entitlements="${argument#CODE_SIGN_ENTITLEMENTS=}" ;; esac
+  case "$argument" in CODE_SIGN_ENTITLEMENTS=*) entitlements="${argument#CODE_SIGN_ENTITLEMENTS=}" ;;
+    CURRENT_PROJECT_VERSION=*) version="${argument#*=}" ;; TOPO_SOURCE_COMMIT=*) commit="${argument#*=}" ;; esac
   previous="$argument"
 done
 app="$derived/Build/Products/Release/TopoHub.app"
 rm -rf "$app"; mkdir -p "$app/Contents"
 cp "$entitlements" "$app/entitlements"
+/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${BUILT-$version}" -c "Add :TopoSourceCommit string ${NAMED-$commit}" "$app/Contents/Info.plist" >/dev/null
 [ -z "${DROP-}" ] || /usr/libexec/PlistBuddy -c "Delete :$DROP" "$app/entitlements" >/dev/null
 [ -z "${SANDBOXED-}" ] || /usr/libexec/PlistBuddy -c "Add :com.apple.security.app-sandbox bool true" "$app/entitlements" >/dev/null
 [ -n "${UNPROVISIONED-}" ] || touch "$app/Contents/embedded.provisionprofile"
@@ -122,6 +129,15 @@ refused() { # refused <case> <what stderr says> VAR=value...
     [ -z "$(cat "$work/out")" ] && ok "$name prints no path" || fail "$name printed $(cat "$work/out")"
   fi
 }
+said() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist"; }
+is "the product names its commit" "$(said TopoSourceCommit)" "$head"
+case "$(said CFBundleVersion)" in ''|1|*[!0-9]*) fail "the build number is '$(said CFBundleVersion)'" ;; *) ok "the product has a build number" ;; esac
+run numbered BUILD=524925 && is "BUILD is the build number" "$(said CFBundleVersion)" 524925 || fail "a build given its number failed: $(cat "$work/err")"
+echo change > "$tree/untracked"
+run dirty && is "a tree with changes says so" "$(said TopoSourceCommit)" "$head-dirty" || fail "a build of a changed tree failed: $(cat "$work/err")"
+rm "$tree/untracked"
+refused "another build number" "is not build" BUILT=1
+refused "no commit" "does not name commit" NAMED=
 refused "another team" "not signed by team" TEAM=XXXXXXXXXX
 refused "no push" "no development push" DROP=com.apple.developer.aps-environment
 refused "the development environment unnamed" "development container environment" DROP=com.apple.developer.icloud-container-environment

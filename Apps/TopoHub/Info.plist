@@ -51,5 +51,7 @@
 	<string>$(TOPO_UPDATE_KEY)</string>
 	<key>SUScheduledCheckInterval</key>
 	<integer>3600</integer>
+	<key>TopoSourceCommit</key>
+	<string>$(TOPO_SOURCE_COMMIT)</string>
 </dict>
 </plist>
