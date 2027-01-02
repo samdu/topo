@@ -1,4 +1,5 @@
 import Foundation
+import TopoCore
 
 /// The mind's home on a Mac: a working directory and a Claude Code config directory of its own
 /// under `~/Library/Application Support/Topo Hub`, so nothing of the Mac user's own Claude Code
@@ -48,10 +49,12 @@ public enum MindHome {
         public let description: String
     }
 
-    /// Makes both directories and puts the excludes into the config directory's `settings.json`,
-    /// keeping everything else the file holds. A file that is not a JSON object is left as it is
-    /// and is an error: it is the person's, and nothing here writes over it.
-    public static func prepare(work: URL = MindHome.work, config: URL = MindHome.config) throws {
+    /// Makes both directories, puts the excludes into the config directory's `settings.json` and turns
+    /// Claude Code's own memory off there, keeping everything else the file holds, and tells the mind
+    /// of its memory at `memory`, the link `HubMemory` keeps, in that directory's `CLAUDE.md`
+    /// (`MindMemory`). A file that is not a JSON object, or not text, is left as it is and is an error:
+    /// it is the person's, and nothing here writes over it.
+    public static func prepare(work: URL = MindHome.work, config: URL = MindHome.config, memory: URL) throws {
         let files = FileManager.default
         try files.createDirectory(at: work, withIntermediateDirectories: true)
         try files.createDirectory(at: config, withIntermediateDirectories: true)
@@ -59,7 +62,19 @@ public enum MindHome {
         try settings(in: config) { object in
             let kept = object["claudeMdExcludes"] as? [String] ?? []
             object["claudeMdExcludes"] = kept + wanted.filter { !kept.contains($0) }
+            object[MindMemory.setting] = false
         }
+        // A link there is the person's, and is written through rather than replaced.
+        let told = config.appending(path: MindMemory.file).resolvingSymlinksInPath()
+        var text = ""
+        if files.fileExists(atPath: told.path) {
+            guard let read = String(data: try Data(contentsOf: told), encoding: .utf8) else {
+                throw Unreadable(description: "\(told.path) is not text")
+            }
+            text = read
+        }
+        guard let now = MindMemory.told(in: text, vault: memory.path(percentEncoded: false)) else { return }
+        try Data(now.utf8).write(to: told, options: .atomic)
     }
 
     /// Lets the mind work in `folder` and in no other under `drive`, by its settings'

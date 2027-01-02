@@ -1,5 +1,6 @@
 import Foundation
 import TopoAuth
+import TopoCore
 import TopoTools
 import TopoUserland
 import XCTest
@@ -153,6 +154,30 @@ final class GuestLoginTests: XCTestCase {
         }
         XCTAssertFalse(asked.contains(claude.path), "the file was given the folder's protection")
         XCTAssertEqual(try Data(contentsOf: claude), Data("the guest's own".utf8))
+    }
+
+    /// The mind is told of its memory in the guest's Claude Code folder, beside what is there, and a
+    /// link the guest put at the file's name is neither followed nor replaced.
+    func testTheMindIsToldOfItsMemoryAndALinkIsLeft() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("told-\(UUID().uuidString)", isDirectory: true)
+        defer { try? files.removeItem(at: root) }
+        let home = root.appendingPathComponent("home", isDirectory: true), outside = root.appendingPathComponent("outside.md")
+        try GuestResident.makeHome(home)
+        let told = home.appendingPathComponent(".claude/CLAUDE.md")
+        try GuestResident.tellOfMemory(home: home)
+        XCTAssertEqual(try String(contentsOf: told, encoding: .utf8), MindMemory.told(in: "", vault: "/home/topo/memory"))
+        try Data("Mine.\n".utf8).write(to: told)
+        for _ in 0..<2 { try GuestResident.tellOfMemory(home: home) }
+        XCTAssertEqual(try String(contentsOf: told, encoding: .utf8), MindMemory.told(in: "Mine.\n", vault: "/home/topo/memory"))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: home.appendingPathComponent(".claude").path), ["CLAUDE.md"])
+
+        try Data("theirs".utf8).write(to: outside)
+        try files.removeItem(at: told)
+        try files.createSymbolicLink(atPath: told.path, withDestinationPath: "../../outside.md")
+        XCTAssertThrowsError(try GuestResident.tellOfMemory(home: home))
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "theirs")
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: told.path), "../../outside.md")
     }
 
     /// The guest's files are out of `Documents`, which Finder's file sharing shows: the standard

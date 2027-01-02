@@ -200,6 +200,7 @@ final class GuestResident {
             for (script, command) in GuestTools.links {
                 try await Guest.shared.linkCommand(ClaudeLauncher.home + "/" + script, at: command)
             }
+            do { try Self.tellOfMemory(home: home) } catch { log("memory: \(error)") }
             toolsInstalled = true
         }
         return ToolService.environment(port: port, token: await service.token)
@@ -244,6 +245,22 @@ final class GuestResident {
         values.isExcludedFromBackup = true
         var url = home
         try url.setResourceValues(values)
+    }
+
+    /// Tells the mind of its memory, in the `CLAUDE.md` of the guest's Claude Code folder
+    /// (`MindMemory`). Anything there that is not a file of text, a link included, is the guest's or
+    /// the person's: it is left, and is an error.
+    nonisolated static func tellOfMemory(home: URL) throws {
+        let (name, folders) = (MindMemory.file, [".claude"])
+        var text = ""
+        if HomeFile.entries(in: folders, under: home).contains(where: { $0.name == name }) {
+            guard let data = HomeFile.read(named: name, in: folders, under: home), let read = String(data: data, encoding: .utf8) else {
+                throw ToolFailure("\(name) in the guest's Claude Code folder is not a file of text, so it was left and says nothing of the memory")
+            }
+            text = read
+        }
+        guard let now = MindMemory.told(in: text, vault: ClaudeLauncher.memory) else { return }
+        try HomeFile.replace(Data(now.utf8), named: name, in: folders, under: home, dated: Date())
     }
 
     /// A listener's lines under `name`, to `log`; a loss is told at `notice` as well, since the

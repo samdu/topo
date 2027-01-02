@@ -380,7 +380,7 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         let work = root.appending(path: "a/home"), config = root.appending(path: "a/claude")
         try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
         try Data(#"{"model": "x", "claudeMdExcludes": ["/kept"]}"#.utf8).write(to: config.appending(path: "settings.json"))
-        try MindHome.prepare(work: work, config: config)
+        try MindHome.prepare(work: work, config: config, memory: work.appending(path: "memory"))
         #expect(FileManager.default.fileExists(atPath: work.path))
         let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: config.appending(path: "settings.json"))) as? [String: Any])
         #expect(object["model"] as? String == "x")
@@ -392,12 +392,41 @@ func eventually(_ seconds: Double = 15, _ condition: () async throws -> Bool) as
         #expect(excludes.contains("/CLAUDE.md"))
         #expect(!excludes.contains { $0.hasPrefix(work.standardizedFileURL.path + "/") })
         // Again: nothing added twice.
-        try MindHome.prepare(work: work, config: config)
+        try MindHome.prepare(work: work, config: config, memory: work.appending(path: "memory"))
         let again = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: config.appending(path: "settings.json"))) as? [String: Any])
         #expect((again["claudeMdExcludes"] as? [String])?.count == excludes.count)
         // A file that is not an object is the person's, and is left alone.
         try Data("not json".utf8).write(to: config.appending(path: "settings.json"))
-        #expect(throws: MindHome.Unreadable.self) { try MindHome.prepare(work: work, config: config) }
+        #expect(throws: MindHome.Unreadable.self) { try MindHome.prepare(work: work, config: config, memory: work.appending(path: "memory")) }
+    }
+
+    /// Claude Code's own memory is off whatever the file said, and the mind is told of the vault beside
+    /// what is in its `CLAUDE.md` already, through a link of the person's too. No vault file is made.
+    @Test func theMindIsToldOfItsMemory() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "topo home \(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let work = root.appending(path: "home"), config = root.appending(path: "claude"), told = config.appending(path: "CLAUDE.md")
+        let memory = work.appending(path: "memory", directoryHint: .notDirectory)
+        try files.createDirectory(at: config, withIntermediateDirectories: true)
+        try Data(#"{"autoMemoryEnabled": true}"#.utf8).write(to: config.appending(path: "settings.json"))
+        try MindHome.prepare(work: work, config: config, memory: memory)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: config.appending(path: "settings.json"))) as? [String: Any])
+        #expect(object["autoMemoryEnabled"] as? Bool == false)
+        #expect(try String(contentsOf: told, encoding: .utf8) == MindMemory.told(in: "", vault: memory.path(percentEncoded: false)))
+        #expect(try files.contentsOfDirectory(atPath: work.path).isEmpty)
+
+        let theirs = root.appending(path: "theirs.md")
+        try Data("Mine.\n".utf8).write(to: theirs)
+        try files.removeItem(at: told)
+        try files.createSymbolicLink(at: told, withDestinationURL: theirs)
+        for _ in 0..<2 { try MindHome.prepare(work: work, config: config, memory: memory) }
+        #expect(try String(contentsOf: theirs, encoding: .utf8) == MindMemory.told(in: "Mine.\n", vault: memory.path(percentEncoded: false)))
+        #expect((try? files.destinationOfSymbolicLink(atPath: told.path)) != nil)
+
+        try Data([0xFF, 0xFE, 0x00]).write(to: theirs)
+        #expect(throws: MindHome.Unreadable.self) { try MindHome.prepare(work: work, config: config, memory: memory) }
+        #expect(try Data(contentsOf: theirs) == Data([0xFF, 0xFE, 0x00]))
     }
 
     @Test func theLoginIsAskedOfTheMindsOwnConfig() async throws {

@@ -12,6 +12,15 @@ The Obsidian vault as a folder on each phone and iPad: its two homes, the iCloud
 - Only a sign-out stops the memory or takes a device's own folder away; no login is asked for.
 - Every read and write of the folder is coordinated, the app's `look.json` and `places.json` through `VaultMirror.contents(at:)`, the Things through `texts(under:)` and `replace(_:expecting:with:)`, and a sync after a partial read writes nothing.
 - In a folder the mirror syncs, a revision's parents are the heads the folder last saw, never the store's.
+- Topo makes none of the mind's notes: `MEMORY.md`, `directives.md` and `tail.md` are the mind's to make, and what Topo tells it is kept outside the vault.
+
+## What a mind is told of it
+
+Each mind, the phone's and the hub's, is launched with Claude Code's own memory off (`autoMemoryEnabled`), since that folder stays on one device, and with a block of Topo's in the `CLAUDE.md` of its own Claude Code folder (`MindMemory`, TopoCore): `~/.claude` in the guest's home (`GuestResident.tellOfMemory`) and the hub's `CLAUDE_CONFIG_DIR` (`MindHome.prepare`). It says where the vault is, that the mind makes and keeps `MEMORY.md`, `directives.md` and `tail.md` at its top on first use or when asked, building on notes already there and writing over none, and that it makes nothing while the vault cannot be reached; the rest of the layout is the mind's. It imports those three, so they are in every conversation from its start. One that is not there is read as nothing, and one the person's own text imports as well is read once. The block stands between two comments, which the mind is not shown, and is written again at a launch only where it differs; everything else in the file is left.
+
+A conversation begun with Claude Code's memory on is sent the system prompt it began with for good, which says to write in that folder, so the block says not to, and to bring what is worth keeping there into the vault. Topo deletes nothing in it.
+
+On the phone a `CLAUDE.md` that is a link, or not text, is left and logged, and the mind starts without the block. On the hub a link is written through, and a file that is not text stops the start with its path.
 
 ## The folder, the mirror and the move
 

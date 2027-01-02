@@ -387,6 +387,7 @@ final class StreamJSONTests: XCTestCase {
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(ClaudeLauncher.settings(memory: memory).utf8)) as? [String: Any])
             let hooks = try XCTUnwrap((json["hooks"] as? [String: Any])?["SessionStart"] as? [[String: Any]])
             XCTAssertEqual(hooks.count, 1)
+            XCTAssertEqual(json["autoMemoryEnabled"] as? Bool, false, "Claude Code would keep a memory of its own on this phone")
             XCTAssertEqual(hooks[0]["matcher"] as? String, "startup|resume|compact|clear")
             return try XCTUnwrap((hooks[0]["hooks"] as? [[String: Any]])?.first?["command"] as? String)
         }

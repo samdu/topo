@@ -198,10 +198,11 @@ public struct ClaudeLauncher: ResidentLauncher {
     /// The settings every launch is given on top of the home's own, whose hooks still run: one
     /// SessionStart hook (`hookCommand`), whose output Claude Code adds to the conversation. On
     /// `startup` and `resume`, and on `compact` and `clear`, since a compaction or a `/clear`
-    /// typed in the chat takes what the conversation was told away inside the process.
+    /// typed in the chat takes what the conversation was told away inside the process. And Claude
+    /// Code's own memory folder off, since it stays on this phone (`MindMemory`).
     public static func settings(memory: Bool?) -> String {
         let hook: [String: Any] = ["matcher": "startup|resume|compact|clear", "hooks": [["type": "command", "command": hookCommand(memory: memory)]]]
-        let settings = ["hooks": ["SessionStart": [hook]]]
+        let settings: [String: Any] = ["hooks": ["SessionStart": [hook]], MindMemory.setting: false]
         let data = try! JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys, .withoutEscapingSlashes])
         return String(decoding: data, as: UTF8.self)
     }

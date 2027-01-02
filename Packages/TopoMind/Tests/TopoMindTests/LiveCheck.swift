@@ -40,7 +40,7 @@ import TopoTurn
     /// a temporary one, so the hub's own is not touched.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TOPO_MIND_LIVE"] == "mind"))
     func aToolTurnThenAResumedOneInTheMindsHome() async throws {
-        try MindHome.prepare()
+        try MindHome.prepare(memory: MindHome.work.appending(path: HubMemory.folder(production: false), directoryHint: .notDirectory))
         let state = FileManager.default.temporaryDirectory.appending(path: "topo-mind-live-\(UUID().uuidString)")
         var configuration = MindHome.configuration()
         configuration.stateDirectory = state
