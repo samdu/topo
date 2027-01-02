@@ -10,7 +10,6 @@ struct ThingRecords: Sendable {
     var transcript: @MainActor @Sendable (ThingAgent) async -> Data? = { _ in nil }
     var file: @MainActor @Sendable (_ name: String, _ slug: String) async -> Data? = { _, _ in nil }
     var place: @MainActor @Sendable (_ slug: String, _ pinned: Bool?, _ archived: Bool?) async -> Bool = { _, _, _ in false }
-    var delete: @MainActor @Sendable (_ slug: String) async -> Bool = { _ in false }
 }
 
 extension EnvironmentValues {
