@@ -269,9 +269,12 @@ final class ControlRequestTests: XCTestCase {
         return access
     }
 
-    private func wait(_ seconds: TimeInterval = 10, until met: () -> Bool) async throws -> Bool {
+    private func wait(_ seconds: TimeInterval = 10, doing again: () async -> Void = {}, until met: () -> Bool) async throws -> Bool {
         let end = ContinuousClock.now + .seconds(seconds)
-        while !met(), .now < end { try await Task.sleep(for: .milliseconds(20)) }
+        while !met(), .now < end {
+            await again()
+            try await Task.sleep(for: .milliseconds(20))
+        }
         return met()
     }
 
@@ -322,12 +325,10 @@ final class ControlRequestTests: XCTestCase {
         let first = try await wait { server.connected == 1 }
         XCTAssertTrue(first, "no check began")
         // Asked again until the first check has been put away, which nothing outside can see.
-        let end = ContinuousClock.now + .seconds(10)
-        while server.connected < 2, .now < end {
+        _ = try await wait(doing: {
             let answer = await access.askForHub(host: "127.0.0.1", port: server.port)
             XCTAssertEqual(answer, .denied)
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        }) { server.connected >= 2 }
         XCTAssertGreaterThanOrEqual(server.connected, 2, "a check that did not land was the last")
         XCTAssertEqual(access.state, .denied)
     }
@@ -352,27 +353,23 @@ final class ControlRequestTests: XCTestCase {
         XCTAssertTrue(allowed)
     }
 
-    /// A check nothing answers is given up on at the ask's bound, and the next nudge makes another. Mutant:
-    /// the bound's end not taken.
+    /// A check nothing answers is given up on at the ask's bound, no sooner and not long after, and the next
+    /// nudge makes another. Only the bound ends this one: nothing is at its address, which is kept for
+    /// documentation, and a connection that gets nowhere is waited on. Mutants: the bound's end not taken;
+    /// taken at once; taken after five seconds.
     func testACheckNothingAnswersEndsAtTheBound() async throws {
         let server = try await server(.stall)
         let access = try refusedAccess()
         access.checkLanded = { endpoint, _ in endpoint != nil }
-        access.askBound = .milliseconds(300)
+        access.askBound = .seconds(1)
+        let began = ContinuousClock.now
         _ = await access.askForHub(host: "192.0.2.1", port: 9)
         access.askBound = .seconds(30)
-        let allowed = try await asked(access, at: server.port)
+        let allowed = try await wait(doing: { _ = await access.askForHub(host: "127.0.0.1", port: server.port) }) { access.state == .allowed }
+        let took = ContinuousClock.now - began
         XCTAssertTrue(allowed, "the check that hung was the last")
-    }
-
-    /// Nudges until the access is allowed, or ten seconds.
-    private func asked(_ access: LocalNetworkAccess, at port: UInt16) async throws -> Bool {
-        let end = ContinuousClock.now + .seconds(10)
-        while access.state != .allowed, .now < end {
-            _ = await access.askForHub(host: "127.0.0.1", port: port)
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        return access.state == .allowed
+        XCTAssertGreaterThanOrEqual(took, .seconds(1), "another check began before the bound")
+        XCTAssertLessThan(took, .seconds(4), "the check outlived its bound")
     }
 
     /// One check at a time: while one hangs on a hub that never answers
