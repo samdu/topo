@@ -65,6 +65,8 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
 
     /// The commands whose answer is a secret by what they are.
     private static let answersSecret = #"\btopo\s+(secret|github\s+(token|credential))\b"#
+    /// Those of them that answer with the secret itself.
+    private static let answersValue = #"\btopo\s+(secret\s+get|github\s+(token|credential))\b"#
     /// A file Claude Code puts a result in, one too long or of a command in the background: the
     /// last name on its path, without its ending.
     private static let resultFile = #"(?<=/tasks/|/tool-results/)[A-Za-z0-9_-]{6,}"#
@@ -77,18 +79,10 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// and not on its text, so what is kept is JSON still; a line that is not, the last of an
     /// agent cut off, is left out. What the app answered itself
     /// `hide` knows, wherever it went; the calls are followed as well for one it has let go.
+    /// The same lines give the same bytes, whenever they are cleaned.
     public static func withoutSecrets(_ transcript: Data, hide: @escaping (String) -> String) -> Data {
-        var cleaning = Cleaning(hide: hide)
-        var kept = Data()
-        for line in transcript.split(separator: UInt8(ascii: "\n")) {
-            autoreleasepool {
-                guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                      let data = try? JSONSerialization.data(withJSONObject: cleaning.entry(entry), options: [.withoutEscapingSlashes]) else { return }
-                kept.append(data)
-                kept.append(UInt8(ascii: "\n"))
-            }
-        }
-        return kept
+        var cleaner = TranscriptCleaner(hide: hide)
+        return cleaner.clean(transcript)
     }
 
     /// The agent with `hide` over what is said about it; nil when that no longer names its Thing.
@@ -99,12 +93,16 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
         return ThingAgent(id: id, slug: slug, about: String(decoding: data, as: UTF8.self), changed: changed, bytes: bytes)
     }
 
-    static let leftOut = "[left out: a secret]"
+    public static let leftOut = "[left out: a secret]"
 
-    private struct Cleaning {
-        let hide: (String) -> String
+    fileprivate struct Cleaning {
+        var hide: (String) -> String
+        /// Takes what an answer that is left out said; nil where nothing is learned from one.
+        var learn: ((Any) -> Void)?
         /// The calls whose answers are left out, by id, and the files those answers are in.
         var calls: Set<String> = []
+        /// Those of them whose answer is a value, and not a list of what there is.
+        var values: Set<String> = []
         var files: Set<String> = []
 
         mutating func entry(_ entry: [String: Any]) -> [String: Any] {
@@ -112,6 +110,7 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             // Claude Code keeps a result a second time beside the message.
             if let second = entry["toolUseResult"], results(in: entry).contains(where: calls.contains) {
                 note(filesIn: second)
+                if results(in: entry).contains(where: values.contains) { learn?(second) }
                 entry["toolUseResult"] = ThingAgent.leftOut
             }
             return cleaned(entry, at: .entry) as? [String: Any] ?? [:]
@@ -147,16 +146,17 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             if let list = value as? [Any] { return list.map { cleaned($0, at: place) } }
             guard var object = value as? [String: Any] else { return value }
             if object["type"] as? String == "tool_use", let id = object["id"] as? String, let input = object["input"] {
-                let said = strings(in: input)
-                if said.contains(where: { text in
-                    text.range(of: ThingAgent.answersSecret, options: .regularExpression) != nil || files.contains { names($0, in: text) }
-                }) {
+                let said = Self.strings(in: input)
+                let named = said.contains { text in files.contains { names($0, in: text) } }
+                if named || said.contains(where: { $0.range(of: ThingAgent.answersSecret, options: .regularExpression) != nil }) {
                     calls.insert(id)
+                    if named || said.contains(where: { $0.range(of: ThingAgent.answersValue, options: .regularExpression) != nil }) { values.insert(id) }
                     for text in said { note(writtenBy: text) }
                 }
             }
             if let id = object["tool_use_id"] as? String, calls.contains(id), let content = object["content"] {
                 note(filesIn: content)
+                if values.contains(id) { learn?(content) }
                 object["content"] = ThingAgent.leftOut
             }
             var clean: [String: Any] = [:]
@@ -166,7 +166,7 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
         }
 
         private mutating func note(filesIn value: Any) {
-            for text in strings(in: value) {
+            for text in Self.strings(in: value) {
                 var from = text.startIndex
                 while let found = text.range(of: ThingAgent.resultFile, options: .regularExpression, range: from..<text.endIndex) {
                     // And the folder it is in, for one read by a pattern from there.
@@ -191,7 +191,7 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
             return text.range(of: before + NSRegularExpression.escapedPattern(for: file) + "(?![A-Za-z0-9_-])", options: .regularExpression) != nil
         }
 
-        private func strings(in value: Any) -> [String] {
+        static func strings(in value: Any) -> [String] {
             if let text = value as? String { return [text] }
             if let list = value as? [Any] { return list.flatMap(strings(in:)) }
             return (value as? [String: Any])?.values.flatMap(strings(in:)) ?? []
@@ -217,5 +217,88 @@ public struct ThingAgent: Identifiable, Equatable, Sendable {
     /// Whether it is one of the files kept there.
     static func isKept(_ relative: String) -> Bool {
         relative.wholeMatch(of: /things\/[a-z0-9-]{1,40}\/\.agents\/agent-[A-Za-z0-9][A-Za-z0-9-]{0,63}\.(jsonl|meta\.json)/) != nil
+    }
+}
+
+/// `ThingAgent.withoutSecrets` over a transcript that is still being added to: what was cleaned
+/// before is remembered, so the lines added since can be cleaned alone.
+public struct TranscriptCleaner {
+    private var cleaning: ThingAgent.Cleaning
+    private let base: (String) -> String
+    private let learns: Bool
+    /// A path whose own folders are no value, whatever printed them.
+    private let sparing: String
+    /// What the answers left out said, hidden wherever else it is (`learns`): a value answered before
+    /// this device kept what it answers (`AnsweredSecrets`), or one it has let go since, is in no
+    /// list of its secrets, and a later command may have it typed out.
+    public private(set) var learned: Set<String>
+    /// The lines of an answer up to which each is a value; of a longer one, those that look like a key.
+    private static let linesMost = 200
+
+    public init(hide: @escaping (String) -> String, learns: Bool = false, sparing: String = "", learned: Set<String> = []) {
+        (base, self.learns, self.sparing, self.learned) = (hide, learns, sparing, learned)
+        cleaning = ThingAgent.Cleaning(hide: hide)
+        if !learned.isEmpty { cleaning.hide = Self.both(hide, learned) }
+    }
+
+    private static func both(_ hide: @escaping (String) -> String, _ learned: Set<String>) -> (String) -> String {
+        let also = SecretHiding.hiding(learned.sorted())
+        return { hide(also($0)) }
+    }
+
+    /// `text` as the transcript's own strings are cleaned.
+    public func hidden(_ text: String) -> String { cleaning.hide(text) }
+
+    /// Each line of an answer is a value, whole and after its first `=` and its first `:`, and so is
+    /// each text in one that is JSON: a command can print more than one, and a secret can be a document.
+    mutating func learn(_ answer: String) {
+        guard learns else { return }
+        var found = Set<String>()
+        let marks = CharacterSet(charactersIn: " \t\"',;")
+        let lines = answer.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        for line in lines where lines.count <= Self.linesMost || (!line.contains(" ") && !line.allSatisfy(\.isLetter)) {
+            found.insert(line)
+            found.insert(line.trimmingCharacters(in: marks))
+            for mark in ["=", ":"] as [Character] {
+                if let at = line.firstIndex(of: mark) { found.insert(line[line.index(after: at)...].trimmingCharacters(in: marks)) }
+            }
+        }
+        if let document = try? JSONSerialization.jsonObject(with: Data(answer.utf8)) {
+            found.formUnion(ThingAgent.Cleaning.strings(in: document).flatMap { [$0] + $0.split(whereSeparator: \.isNewline).map(String.init) })
+        }
+        // Shorter is not looked for (`SecretHiding.hiding`), and where one was put, and how the
+        // command ended, is not one.
+        found = found.filter {
+            $0.count >= 6 && !$0.contains("/tool-results/") && !$0.contains("/tasks/") && $0.wholeMatch(of: /Exit code \d+/) == nil
+                && !($0.hasPrefix("/") && sparing.hasPrefix($0))
+        }
+        guard !found.isSubset(of: learned) else { return }
+        learned.formUnion(found)
+        cleaning.hide = Self.both(base, learned)
+    }
+
+    /// The next lines of the transcript, cleaned.
+    public mutating func clean(_ lines: Data) -> Data {
+        var kept = Data()
+        for line in lines.split(separator: UInt8(ascii: "\n")) {
+            autoreleasepool {
+                guard let entry = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] else { return }
+                let answers = Answers()
+                if learns { cleaning.learn = { answers.said += ThingAgent.Cleaning.strings(in: $0) } }
+                let clean = cleaning.entry(entry)
+                answers.said.forEach { learn($0) }
+                guard let data = try? JSONSerialization.data(withJSONObject: clean, options: [.withoutEscapingSlashes, .sortedKeys]) else { return }
+                kept.append(data)
+                kept.append(UInt8(ascii: "\n"))
+            }
+        }
+        return kept
+    }
+
+    private final class Answers { var said: [String] = [] }
+
+    /// Whether `name`, a file of a result Claude Code put aside, is one a secret was answered in.
+    public func holdsSecret(_ name: String) -> Bool {
+        cleaning.files.contains(String(name.prefix { $0 != "." }))
     }
 }

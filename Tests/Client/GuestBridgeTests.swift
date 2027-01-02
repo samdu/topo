@@ -3201,7 +3201,7 @@ private let parked: @Sendable (TimeInterval) async throws -> Void = { _ in try a
 /// A lease whose clocks stand still, so it never lapses under a runner however long a step takes:
 /// these suites are about the bridge, and a lease lapsing on a slow host would fail a reply's
 /// append as displaced — nothing written — and read as the bridge's fault.
-private func steadyLease(_ database: any RecordDatabase, _ device: DeviceID) -> PrimaryLease {
+func steadyLease(_ database: any RecordDatabase, _ device: DeviceID) -> PrimaryLease {
     let epoch = Date(timeIntervalSince1970: 1_800_000_000)
     return PrimaryLease(database: database, device: device, endpoint: nil, probe: NoSocketProbe(),
                         now: { epoch }, monotonic: { 0 }, sleep: parked)
@@ -4756,6 +4756,7 @@ private final class SlowForgetGuest: GuestConversation, @unchecked Sendable {
     }
     func settle() async -> Bool { await inner.settle() }
     func takeOwnWords() async -> [GuestSession.OwnWords] { await inner.takeOwnWords() }
+    func resume(_ id: String?, sparingAgents: Bool) async -> Bool { true }
     func forget() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let open = lock.withLock { () -> Bool in
@@ -4819,6 +4820,7 @@ private final class PIDGatedGuest: GuestConversation, @unchecked Sendable {
     }
     func settle() async -> Bool { await inner.settle() }
     func takeOwnWords() async -> [GuestSession.OwnWords] { await inner.takeOwnWords() }
+    func resume(_ id: String?, sparingAgents: Bool) async -> Bool { true }
     func forget() async { await inner.forget() }
     func status() async -> String { "gated" }
 }
