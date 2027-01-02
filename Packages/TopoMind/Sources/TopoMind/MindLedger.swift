@@ -47,12 +47,24 @@ struct MindLedger: Codable, Equatable, Sendable {
     /// optional, so a ledger written before there were any still reads.
     var files: [String: File]?
     /// The conversation left for one another device sent (`NativeBrain.takeUp`), kept until that one
-    /// has answered: gone back to when it cannot be gone on with.
+    /// has answered: gone back to when its first turn here ends any other way.
     var previous: Previous?
+    /// The id another device's conversation was placed here under, while it is one of these.
+    var placed: String?
 
     struct Previous: Codable, Equatable, Sendable {
         var session: String?
         var seen: MindCoverage
+        /// It was another device's too: nothing but this names its file.
+        var placed: String?
+    }
+
+    /// The conversation another device sent has answered, so it is this mind's. Returns the id of one
+    /// no record names any more.
+    mutating func settle() -> String? {
+        guard let left = previous, pending?.state == .answered, pending?.session == session else { return nil }
+        previous = nil
+        return left.placed
     }
 
     /// One file placed in the mind's home from its record (`TurnAttachment`).

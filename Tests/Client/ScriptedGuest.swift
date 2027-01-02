@@ -103,6 +103,7 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
         self.script = script
         self.transport = transport
         self.session = session
+        own = session
     }
 
     /// The inputs sent, in order, and the uuid each carried.
@@ -153,17 +154,25 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
 
     // MARK: - GuestConversation
 
-    /// The conversations it was told to go on with, in order, and one it will not (`startFresh`).
+    /// The conversations it was told to go on with, in order, and whether Claude Code has none of them
+    /// but the first guest's: its process ends before it reads the input, and the next one is fresh.
     private(set) var resumed: [String?] = []
-    var refusing: String?
+    var refusesOthers = false
+    private var own: String?
+    private var resuming: CheckedContinuation<Void, Never>?
+    private var holdsResume = false
+    /// Holds the next `resume` until `releaseResume`.
+    func holdResume() { lock.withLock { holdsResume = true } }
+    var resumeHeld: Bool { lock.withLock { resuming != nil } }
+    func releaseResume() { lock.withLock { defer { resuming = nil; holdsResume = false }; return resuming }?.resume() }
     /// Whether an agent is at work in it, which a move does not end.
     var agentAtWork = false
-    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool {
+    func resume(_ id: String?, sparingAgents: Bool) async -> Bool {
         if sparingAgents, agentAtWork { return false }
-        guard await place() else { return false }
+        if lock.withLock({ holdsResume }) { await withCheckedContinuation { gate in lock.withLock { resuming = gate } } }
         lock.withLock {
             resumed.append(id)
-            session = id == refusing ? nil : id
+            session = id
         }
         return true
     }
@@ -226,8 +235,13 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
             _inputs.append(text)
             _ids.append(id)
         }
-        let answer = try await next(for: text)
-        let session = lock.withLock { () -> String in
+        let refused = lock.withLock { () -> Bool in
+            guard refusesOthers, let session, session != own else { return false }
+            self.session = nil
+            return true
+        }
+        let answer = refused ? .notReceived("No conversation found") : try await next(for: text)
+        let session = refused ? "" : lock.withLock { () -> String in
             if let current = self.session { return current }
             sessions += 1
             let fresh = "S-fresh-\(sessions)"

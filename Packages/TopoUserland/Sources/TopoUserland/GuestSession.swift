@@ -611,12 +611,11 @@ public actor GuestSession {
     }
 
     /// Goes on with the conversation `session` from here, nil for a fresh one, in place of the one
-    /// kept: the process there is ended, with none started until `place` has put the conversation's
-    /// file where a resume finds it, and the next process resumes it. False, with the one kept as it
-    /// was, when `place` says it could not or that it is no longer wanted, or a sign-out came meanwhile;
+    /// kept: the process there is ended, and the next one resumes it. False, with the one kept as it
+    /// was, when a sign-out came meanwhile;
     /// and, `sparingAgents`, when an agent is at work in the process or its report is awaited, since
     /// it would end with it.
-    public func resume(_ session: String?, sparingAgents: Bool = false, placing place: @Sendable () async -> Bool) async -> Bool {
+    public func resume(_ session: String?, sparingAgents: Bool = false) async -> Bool {
         if sparingAgents {
             switch phase {
             case .resident(let resident), .frozen(let resident):
@@ -633,7 +632,7 @@ public actor GuestSession {
         log("the resident is ended, for a conversation put in place of its own")
         await endResident()
         if let freezing { _ = await freezing.value }
-        guard conversation == was, await place(), conversation == was else { return false }
+        guard conversation == was else { return false }
         conversation += 1
         freshNext = false
         if let session { store.save(session) } else { store.clear() }

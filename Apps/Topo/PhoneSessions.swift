@@ -16,8 +16,10 @@ actor PhoneSessions {
 
     init(database: any RecordDatabase) { self.database = database.answering(within: 5) }
 
-    nonisolated static func carrier(database: any RecordDatabase) -> SessionCarrier {
+    @MainActor static func carrier(database: any RecordDatabase, login: LoginLife = .shared) -> SessionCarrier {
         let sessions = PhoneSessions(database: database)
+        // However the login ends, one that waits was its.
+        login.onEnd { SessionShelf(folder: GuestResident.movedSession).clear() }
         return SessionCarrier(
             folder: SessionFolder(root: GuestResident.homeDirectory, within: [".claude"], told: "\(ClaudeLauncher.home)/.claude",
                                   workingDirectory: ClaudeLauncher.home),
@@ -38,7 +40,9 @@ actor PhoneSessions {
     }
 
     private func give(_ move: SessionMove) async {
-        for hub in await known() where !Task.isCancelled {
+        let login = await LoginLife.shared.epoch
+        for hub in await known() {
+            guard await login.isCurrent, !Task.isCancelled else { return }
             // One that was not reached may have another key by the next.
             if await !HubSession.give(move, to: hub, lan: LocalNetworkAccess.shared.state == .allowed) { read = nil }
         }

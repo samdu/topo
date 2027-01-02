@@ -134,10 +134,17 @@ public actor SessionPacker {
            SessionMove.digest(raw.prefix(kept.raw)) == kept.digest {
             now = kept
         } else {
-            now = Kept(session: session, secrets: secrets, raw: 0, digest: "", cleaner: TranscriptCleaner(hide: hide), cleaned: Data())
+            now = Kept(session: session, secrets: secrets, raw: 0, digest: "", cleaner: TranscriptCleaner(hide: hide, learns: true), cleaned: Data())
         }
         kept = nil
+        let known = now.cleaner.learned
         now.cleaned.append(now.cleaner.clean(Data(raw.dropFirst(now.raw))))
+        if now.cleaner.learned != known {
+            // A value an answer in it gave can stand in what came before that answer too.
+            now.cleaner = TranscriptCleaner(hide: hide, learns: true, learned: now.cleaner.learned)
+            now.cleaned = now.cleaner.clean(Data(raw))
+            now.results = [:]
+        }
         (now.raw, now.digest) = (raw.count, SessionMove.digest(raw))
         var files: [(name: String, data: Data)] = []
         for (name, data) in results where SessionMove.isResult(name) && data.count <= SessionMove.resultMost {
@@ -148,7 +155,7 @@ public actor SessionPacker {
             let digest = SessionMove.digest(data)
             if now.results[name]?.raw != digest {
                 // One that is not text cannot be looked through, so it stays.
-                now.results[name] = (digest, String(data: data, encoding: .utf8).map { Data(hide($0).utf8) })
+                now.results[name] = (digest, String(data: data, encoding: .utf8).map { Data(now.cleaner.hidden($0).utf8) })
             }
             if let cleaned = now.results[name]?.cleaned { files.append((name, cleaned)) }
         }
@@ -193,8 +200,52 @@ public struct SessionFolder: Sendable {
 
     public func results(of session: String) -> [(name: String, data: Data)] {
         guard SessionMove.isSession(session), let folder = try? open([session, Self.results], making: false) else { return [] }
+        defer { close(folder) }
+        return names(in: folder).sorted().prefix(SessionMove.resultsMost).compactMap { name in
+            read(name, in: [session, Self.results], most: SessionMove.resultMost).map { (name, $0) }
+        }
+    }
+
+    /// Puts `move` where a resume on this device finds it, under an id of its own, which is returned:
+    /// the id it came with can be a conversation's here too, the one it grew from. Nothing already
+    /// here is written over, so until the id is recorded nothing has changed. The path and the id in
+    /// it are named as they are here.
+    public func place(_ move: SessionMove) throws -> String {
+        guard move.head.isSound else { throw Trouble.unwritable }
+        let session = UUID().uuidString.lowercased()
+        do {
+            for (file, data) in zip(move.head.results, move.results) { try write(data, named: file.name, in: [session, Self.results]) }
+            let here = Self.renamed(move.transcript, from: move.head.at, to: at(session))
+            try write(Self.replacing(Data(move.head.session.utf8), with: Data(session.utf8), in: here), named: "\(session).jsonl", in: [])
+        } catch {
+            remove(session)
+            throw error
+        }
+        return session
+    }
+
+    /// Takes away a conversation that was placed here, once no record names it.
+    public func remove(_ session: String) {
+        guard SessionMove.isSession(session), let folder = try? open([], making: false) else { return }
+        defer { close(folder) }
+        unlinkat(folder, "\(session).jsonl", 0)
+        if let results = try? open([session, Self.results], making: false) {
+            for name in names(in: results) { unlinkat(results, name, 0) }
+            close(results)
+        }
+        if let own = try? open([session], making: false) {
+            unlinkat(own, Self.results, AT_REMOVEDIR)
+            close(own)
+        }
+        // One with more in it than was placed stays.
+        unlinkat(folder, session, AT_REMOVEDIR)
+    }
+
+    /// The names of the files in an open folder, which stays open.
+    private func names(in folder: Int32) -> [String] {
         // The stream closes the descriptor it is given.
-        guard let stream = fdopendir(folder) else { close(folder); return [] }
+        let own = dup(folder)
+        guard own >= 0, let stream = fdopendir(own) else { if own >= 0 { close(own) }; return [] }
         defer { closedir(stream) }
         var names: [String] = []
         while let entry = readdir(stream) {
@@ -202,44 +253,8 @@ public struct SessionFolder: Sendable {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
             })
         }
-        return names.filter(SessionMove.isResult).sorted().prefix(SessionMove.resultsMost).compactMap { name in
-            read(name, in: [session, Self.results], most: SessionMove.resultMost).map { (name, $0) }
-        }
+        return names.filter(SessionMove.isResult)
     }
-
-    /// Puts `move` where a resume on this device finds it, the files it names named as they are here.
-    /// A transcript already here under its id is set aside until `settle` or `putBack`.
-    public func place(_ move: SessionMove) throws {
-        let session = move.head.session
-        guard move.head.isSound else { throw Trouble.unwritable }
-        for (file, data) in zip(move.head.results, move.results) { try write(data, named: file.name, in: [session, Self.results]) }
-        let folder = try open([], making: true)
-        defer { close(folder) }
-        guard renameat(folder, "\(session).jsonl", folder, Self.aside(session)) == 0 || errno == ENOENT else { throw Trouble.unwritable }
-        do {
-            try write(Self.renamed(move.transcript, from: move.head.at, to: at(session)), named: "\(session).jsonl", in: [])
-        } catch {
-            putBack(session)
-            throw error
-        }
-    }
-
-    /// The moved conversation is the one to keep: what it was put in place of goes.
-    public func settle(_ session: String) {
-        guard SessionMove.isSession(session), let folder = try? open([], making: false) else { return }
-        defer { close(folder) }
-        unlinkat(folder, Self.aside(session), 0)
-    }
-
-    /// Takes the moved conversation away again, and puts back what it was put in place of.
-    public func putBack(_ session: String) {
-        guard SessionMove.isSession(session), let folder = try? open([], making: false) else { return }
-        defer { close(folder) }
-        unlinkat(folder, "\(session).jsonl", 0)
-        renameat(folder, Self.aside(session), folder, "\(session).jsonl")
-    }
-
-    private static func aside(_ session: String) -> String { "\(session).jsonl.before-move" }
 
     /// The transcript with the path of the session's folder, where a string in it says it, changed.
     static func renamed(_ transcript: Data, from old: String, to new: String) -> Data {
@@ -247,7 +262,10 @@ public struct SessionFolder: Sendable {
             let text = (try? JSONSerialization.data(withJSONObject: [path], options: [.withoutEscapingSlashes])) ?? Data()
             return Data(text.dropFirst(2).dropLast(2))
         }
-        let (old, new) = (written(old + "/"), written(new + "/"))
+        return replacing(written(old + "/"), with: written(new + "/"), in: transcript)
+    }
+
+    private static func replacing(_ old: Data, with new: Data, in transcript: Data) -> Data {
         guard old != new, !old.isEmpty else { return transcript }
         var out = Data(), from = transcript.startIndex
         while let found = transcript.range(of: old, in: from..<transcript.endIndex) {

@@ -42,15 +42,15 @@ import Testing
             try write(line(0, "a \(key)") + line(1, "saved to \(from.at(session))/tool-results/toolu_1.txt") + line(2, "pw hunter2-hunter2"), "\(session).jsonl", in: root)
             try write("out \(key) hunter2-hunter2", "\(session)/tool-results/toolu_1.txt", in: root)
             let move = try await pack(SessionPacker(), from)
-            try to.place(move)
-            let text = String(decoding: try #require(to.transcript(of: session)), as: UTF8.self)
+            let placed = try to.place(move)
+            let text = String(decoding: try #require(to.transcript(of: placed)), as: UTF8.self)
             let entries = try text.split(separator: "\n").map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
             #expect(entries.map { $0["uuid"] as? String } == ["u0", "u1", "u2"])
             #expect(entries.map { $0["parentUuid"] as? String } == [nil, "u0", "u1"])
             #expect(!text.contains(key) && !text.contains("hunter2") && !text.contains("/home/topo/"))
-            let path = root.path(percentEncoded: false) + "/Topo Hub/claude/projects/-Users-me-Topo-Hub-home/\(session)/tool-results/toolu_1.txt"
+            let path = root.path(percentEncoded: false) + "/Topo Hub/claude/projects/-Users-me-Topo-Hub-home/\(placed)/tool-results/toolu_1.txt"
             #expect(text.contains(path.replacingOccurrences(of: "//", with: "/")))
-            #expect(to.results(of: session).map { String(decoding: $0.data, as: UTF8.self) } == ["out ghp_[redacted] [redacted]"])
+            #expect(to.results(of: placed).map { String(decoding: $0.data, as: UTF8.self) } == ["out ghp_[redacted] [redacted]"])
         }
     }
 
@@ -95,19 +95,75 @@ import Testing
         }
     }
 
-    @Test func oneHereUnderItsIdIsPutBackOrLetGo() async throws {
+    /// The one it grew from is here under the id it came with: it is left as it is, and goes on under another.
+    @Test func itIsPlacedUnderAnIdOfItsOwnAndNothingHereChanges() async throws {
         try await scratch { root in
             let to = phone(root)
             try write("own\n", "\(session).jsonl", in: root)
-            let move = SessionMove(session: session, at: "/x/\(session)", seen: [:], transcript: Data("{}\n".utf8), results: [])
-            try to.place(move)
-            #expect(to.transcript(of: session) == Data("{}\n".utf8))
-            to.putBack(session)
+            try write("own result", "\(session)/tool-results/a.txt", in: root)
+            let line = #"{"sessionId":"\#(session)","said":"/x/\#(session)/tool-results/a.txt"}"# + "\n"
+            let move = SessionMove(session: session, at: "/x/\(session)", seen: [:], transcript: Data(line.utf8), results: [("a.txt", Data("sent".utf8))])
+            let placed = try to.place(move), again = try to.place(move)
+            #expect(placed != session && again != placed && SessionMove.isSession(placed))
+            let text = String(decoding: try #require(to.transcript(of: placed)), as: UTF8.self)
+            #expect(text == #"{"sessionId":"\#(placed)","said":"\#(to.at(placed))/tool-results/a.txt"}"# + "\n")
+            #expect(to.results(of: placed).map(\.data) == [Data("sent".utf8)])
             #expect(to.transcript(of: session) == Data("own\n".utf8))
-            try to.place(move)
-            to.settle(session)
-            to.putBack(session)
-            #expect(to.transcript(of: session) == nil)
+            #expect(to.results(of: session).map(\.data) == [Data("own result".utf8)])
+            to.remove(placed)
+            let left = try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "phone/.claude/projects/-home-topo").path)
+            #expect(Set(left) == [session, "\(session).jsonl", again, "\(again).jsonl"])
+        }
+    }
+
+    /// Answered before the device kept what it answers, or let go since: no list has it, and the
+    /// transcript says it. Mutants: nothing learned; what came before the answer not cleaned again.
+    @Test(arguments: [false, true]) func aValueTheTranscriptItselfWasAnsweredIsHiddenWhereverElseItIs(grown: Bool) async throws {
+        try await scratch { root in
+            let from = phone(root), packer = SessionPacker(), secret = "correct-horse-battery"
+            func call(_ id: Int, _ tool: String, _ command: String) -> String {
+                #"{"uuid":"u\#(id)","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"\#(tool)","name":"Bash","input":{"command":"\#(command)"}}]}}"# + "\n"
+            }
+            func answer(_ id: Int, _ tool: String, _ text: String) -> String {
+                #"{"uuid":"u\#(id)","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"\#(tool)","content":"\#(text)"}]},"toolUseResult":{"stdout":"\#(text)"}}"# + "\n"
+            }
+            let before = line(0, "was it \(secret)?") + call(1, "t0", "topo secret list") + answer(2, "t0", "Dentist\\nHousehold")
+            let after = call(3, "t1", "topo secret get op://V/A/F") + answer(4, "t1", secret) + call(5, "t2", "curl -u me:\(secret) x") + answer(6, "t2", "Household ok")
+            try write("log \(secret)", "\(session)/tool-results/out.txt", in: root)
+            if grown {
+                try write(before, "\(session).jsonl", in: root)
+                _ = try await pack(packer, from, secrets: [])
+            }
+            try write(before + after, "\(session).jsonl", in: root)
+            let move = try await pack(packer, from, secrets: []), text = String(decoding: move.transcript, as: UTF8.self)
+            #expect(!text.contains(secret), "\(text)")
+            #expect(text.contains("curl -u me:[redacted] x"))
+            // What a list answered is no value.
+            #expect(text.contains("Household ok"))
+            #expect(move.results.map { String(decoding: $0, as: UTF8.self) } == ["log [redacted]"])
+        }
+    }
+
+    /// One said in fewer bytes than were cleaned before, and one as long with other words, begin again.
+    @Test func aTranscriptThatIsNotTheOneCleanedIsCleanedWhole() async throws {
+        try await scratch { root in
+            let from = phone(root), packer = SessionPacker()
+            try write(line(0, "one") + line(1, "two"), "\(session).jsonl", in: root)
+            _ = try await pack(packer, from)
+            try write(line(0, "six") + line(1, "two") + line(2, "three"), "\(session).jsonl", in: root)
+            let now = try await pack(packer, from), whole = try await pack(SessionPacker(), from)
+            #expect(now == whole && String(decoding: now.transcript, as: UTF8.self).contains("six"))
+        }
+    }
+
+    /// The transcript itself as a link, in a folder that is one.
+    @Test func aLinkForTheFileIsNotRead() async throws {
+        try await scratch { root in
+            try write("x\n", "other.jsonl", in: root)
+            let folder = root.appending(path: "phone/.claude/projects/-home-topo")
+            try Data("private\n".utf8).write(to: root.appending(path: "private"))
+            try FileManager.default.createSymbolicLink(at: folder.appending(path: "\(session).jsonl"), withDestinationURL: root.appending(path: "private"))
+            #expect(phone(root).transcript(of: session) == nil)
         }
     }
 
@@ -122,7 +178,7 @@ import Testing
             try files.createSymbolicLink(at: projects.appending(path: "-home-topo"), withDestinationURL: outside)
             #expect(to.transcript(of: session) == nil)
             let move = SessionMove(session: session, at: "/x/\(session)", seen: [:], transcript: Data("{}\n".utf8), results: [])
-            #expect(throws: (any Error).self) { try to.place(move) }
+            #expect(throws: (any Error).self) { _ = try to.place(move) }
             #expect(try Data(contentsOf: outside.appending(path: "\(session).jsonl")) == Data("private\n".utf8))
         }
     }
@@ -133,6 +189,8 @@ import Testing
         var heads: [SessionMove.Head] = []
         func bad(_ change: (inout SessionMove.Head) -> Void) { var head = good.head; change(&head); heads.append(head) }
         bad { $0.session = "../../x" }
+        bad { $0.session = "../x"; $0.at = "/x/../x" }
+        bad { $0.session = "x"; $0.at = "/x/x" }
         bad { $0.at = "x/\($0.session)" }
         bad { $0.at = "/x/other" }
         bad { $0.results[0].name = "../a" }

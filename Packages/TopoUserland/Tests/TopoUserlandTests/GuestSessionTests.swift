@@ -495,16 +495,14 @@ final class GuestSessionTests: XCTestCase {
     func testAConversationPutInPlaceIsResumedButNotOverAnAgent() async throws {
         let (session, process) = try await resident()
         try await leaveRunning("local_agent", in: session, process)
-        let over = await session.resume("S2", sparingAgents: true) { XCTFail("placed"); return true }
+        let over = await session.resume("S2", sparingAgents: true)
         XCTAssertFalse(over)
         XCTAssertEqual(launcher.processes.count, 1, "the agent was ended with its process")
         XCTAssertEqual(store.load(), "S1")
-        let refused = await session.resume("S2") { false }
-        XCTAssertFalse(refused)
-        XCTAssertEqual(store.load(), "S1")
-        let placed = await session.resume("S2") { true }
+        let placed = await session.resume("S2")
         XCTAssertTrue(placed)
         XCTAssertEqual(store.load(), "S2")
+        XCTAssertTrue(process.terminated, "the process on the one before goes on")
         try await session.ready()
         let id = await session.sessionID
         XCTAssertEqual(id, "S2")

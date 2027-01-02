@@ -8,17 +8,18 @@ import TopoTurn
 @Suite(.serialized, .timeLimit(.minutes(1))) struct SessionTakeUpTests {
     private let sent = "9ba36734-9623-4565-831e-f4248e38847e"
 
-    private func brain(_ rig: Rig, secrets: [String]? = []) -> (NativeBrain, SessionShelf) {
+    private func brain(_ rig: Rig, secrets: [String]? = [], silence: Duration = .seconds(20)) -> (NativeBrain, SessionShelf) {
         let shelf = SessionShelf(folder: rig.root.appending(path: "moved", directoryHint: .isDirectory))
         var configuration = NativeBrain.Configuration(workingDirectory: rig.work, configDirectory: rig.config, claude: rig.claude,
-                                                      environment: rig.environment, startBound: .seconds(20))
+                                                      environment: rig.environment, startBound: .seconds(20), silenceBound: silence)
         configuration.shelf = shelf
         configuration.secrets = { secrets }
         return (NativeBrain(configuration), shelf)
     }
 
-    private func move(seen: ClosedRange<Int64>) -> SessionMove {
-        SessionMove(session: sent, at: "/home/topo/.claude/projects/-home-topo/\(sent)", seen: ["phone": [seen]],
+    private func move(seen: ClosedRange<Int64>, session: String? = nil) -> SessionMove {
+        let sent = session ?? self.sent
+        return SessionMove(session: sent, at: "/home/topo/.claude/projects/-home-topo/\(sent)", seen: ["phone": [seen]],
                     transcript: Data(#"{"uuid":"u0","text":"/home/topo/.claude/projects/-home-topo/\#(sent)/tool-results/a.txt"}"#.utf8) + Data("\n".utf8),
                     results: [("a.txt", Data("a".utf8))])
     }
@@ -27,10 +28,30 @@ import TopoTurn
         rig.launches.map { args in args.firstIndex(of: "--resume").map { args[$0 + 1] } }
     }
 
-    private func placed(_ rig: Rig) -> String? {
+    private func folder(_ rig: Rig) -> SessionFolder {
+        SessionFolder(root: rig.config, workingDirectory: rig.work.resolvingSymlinksInPath().path(percentEncoded: false))
+    }
+
+    /// The transcripts where Claude Code keeps its own, which the fake writes none of.
+    private func placed(_ rig: Rig) -> [String] {
         let projects = rig.config.appending(path: "projects")
-        return (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil))?.first
-            .flatMap { try? String(contentsOf: $0.appending(path: "\(sent).jsonl"), encoding: .utf8) }
+        let each = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)) ?? []
+        return each.flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }
+            .filter { $0.hasSuffix(".jsonl") }.map { String($0.dropLast(6)) }
+    }
+
+    private func ledger(_ rig: Rig) throws -> MindLedger { try MindLedger.load(rig.config.appending(path: "mind.json")) }
+
+    /// The Mac's own conversation with one turn answered and in the log, and one sent that was told more.
+    private func standing(_ rig: Rig, silence: Duration = .seconds(20), sharing: Bool = false) async throws
+        -> (brain: NativeBrain, shelf: SessionShelf, own: String, context: [Turn]) {
+        let (brain, shelf) = brain(rig, silence: silence)
+        let first = turn("phone", 1, .person, "first")
+        _ = try await brain.answer(request(first))
+        await brain.landed(turn("mac", 1, .assistant, "echo: first"), nonce: TurnRunner.replyNonce(for: [first.ref]))
+        let own = try #require(try ledger(rig).session)
+        try shelf.keep(move(seen: 1...2, session: sharing ? own : nil))
+        return (brain, shelf, own, [first, turn("phone", 2, .assistant, "second")])
     }
 
     /// The process of the Mac's own is ended, the one sent is resumed, and it is told only what it was not.
@@ -48,16 +69,19 @@ import TopoTurn
         await brain.prepare([asked], context: [first, two, three])
         #expect(shelf.head() == nil)
         let reply = try await brain.answer(request(asked, context: [first, two, three]))
-        #expect(resumed(rig) == [nil, sent])
+        let ledger = try ledger(rig), now = try #require(ledger.session)
+        #expect(now != sent && placed(rig) == [now])
+        #expect(resumed(rig) == [nil, now])
         #expect(rig.inputs.last?.contains("third") == true && rig.inputs.last?.contains("second") == false)
-        let text = try #require(placed(rig))
-        #expect(!text.contains("/home/topo/") && text.contains("\(sent)/tool-results/a.txt"))
-        // Once it has answered there is nothing to go back to.
-        let file = rig.config.appending(path: "mind.json")
-        #expect(try MindLedger.load(file).previous != nil)
-        await brain.landed(turn("mac", 2, .assistant, reply.text), nonce: TurnRunner.replyNonce(for: [asked.ref]))
-        let ledger = try MindLedger.load(file)
-        #expect(ledger.previous == nil && ledger.session == sent)
+        let text = String(decoding: try #require(folder(rig).transcript(of: now)), as: UTF8.self)
+        #expect(!text.contains("/home/topo/") && !text.contains(sent) && text.contains("\(now)/tool-results/a.txt"))
+        // The save that says it answered leaves nothing to go back to: a hub started again owing the
+        // reply counts it to the conversation that gave it.
+        #expect(ledger.previous == nil && ledger.pending?.state == .answered)
+        let (next, _) = self.brain(rig)
+        await next.landed(turn("mac", 2, .assistant, reply.text), nonce: TurnRunner.replyNonce(for: [asked.ref]))
+        let after = try self.ledger(rig)
+        #expect(after.session == now && after.seen.contains(TurnRef(device: DeviceID("mac"), sequence: 2)))
         await brain.shutdown()
     }
 
@@ -75,29 +99,86 @@ import TopoTurn
         await brain.shutdown()
     }
 
-    /// Mutants: the ledger left on the one sent; what was seen not put back.
-    @Test(arguments: [true, false]) func oneThatCannotBeGoneOnWithIsGoneBackFrom(refusedAtStart: Bool) async throws {
-        let rig = try Rig([refusedAtStart ? "FAKE_REFUSE" : "FAKE_FAIL": sent])
-        let (brain, shelf) = brain(rig)
-        let first = turn("phone", 1, .person, "first"), two = turn("phone", 2, .assistant, "second")
-        _ = try await brain.answer(request(first))
-        await brain.landed(turn("mac", 1, .assistant, "echo: first"), nonce: TurnRunner.replyNonce(for: [first.ref]))
-        let own = try #require(try MindLedger.load(rig.config.appending(path: "mind.json")).session)
-        try shelf.keep(move(seen: 1...2))
+    /// Any end of its first turn but an answer leaves it for the Mac's own, one with its id too.
+    /// Mutants: the ledger left on the one sent; what was seen not put back; an exit or a silence not
+    /// counted; the Mac's own file touched.
+    @Test(arguments: ["refuse", "fail", "die", "hang"], [false, true])
+    func oneThatCannotBeGoneOnWithIsGoneBackFrom(how: String, sharing: Bool) async throws {
+        let rig = try Rig(["FAKE_MOVED": how])
+        let (brain, _, own, context) = try await standing(rig, silence: how == "hang" ? .seconds(2) : .seconds(20), sharing: sharing)
+        let seen = try ledger(rig).seen
         let asked = turn("phone", 3, .person, "now")
-        await brain.prepare([asked], context: [first, two])
-        if refusedAtStart {
-            _ = try await brain.answer(request(asked, context: [first, two]))
-            #expect(resumed(rig) == [nil, sent, own])
+        await brain.prepare([asked], context: context)
+        let moved = try #require(try ledger(rig).session)
+        #expect(moved != own)
+        if how == "refuse" {
+            _ = try await brain.answer(request(asked, context: context))
         } else {
-            await #expect(throws: NativeBrainError.self) { try await brain.answer(request(asked, context: [first, two])) }
-            let next = turn("phone", 4, .person, "again")
-            _ = try await brain.answer(request(next, context: [first, two, asked]))
-            #expect(resumed(rig) == [nil, sent, own])
+            await #expect(throws: NativeBrainError.self) { try await brain.answer(request(asked, context: context)) }
+            let back = try ledger(rig)
+            #expect(back.session == own && back.seen == seen && back.previous == nil && back.placed == nil)
+            _ = try await brain.answer(request(turn("phone", 4, .person, "again"), context: context + [asked]))
             #expect(rig.inputs.last?.contains("now") == true)
         }
+        #expect(resumed(rig) == [nil, moved, own])
         #expect(rig.inputs.last?.contains("second") == true)
-        #expect(placed(rig) == nil)
+        #expect(placed(rig) == [])
+        await brain.shutdown()
+    }
+
+    /// The hub killed while it was answering its first turn.
+    @Test func aHubStartedAgainInItsFirstTurnGoesBack() async throws {
+        let rig = try Rig()
+        let (brain, _, own, context) = try await standing(rig)
+        let asked = turn("phone", 3, .person, "now")
+        await brain.prepare([asked], context: context)
+        await brain.shutdown()
+        var left = try ledger(rig)
+        left.pending = .init(input: "i", nonce: "n", parents: [], answering: [asked.ref], covers: MindCoverage(context.map(\.ref) + [asked.ref]),
+                             session: left.session, sentAt: Date(), state: .received)
+        try left.save(rig.config.appending(path: "mind.json"))
+        let (next, _) = self.brain(rig)
+        _ = try await next.answer(request(turn("phone", 4, .person, "again"), context: context + [asked]))
+        #expect(resumed(rig).last == own)
+        #expect(rig.inputs.last?.contains("second") == true && rig.inputs.last?.contains("now") == true)
+        #expect(placed(rig) == [])
+        await next.shutdown()
+    }
+
+    /// The ledger that cannot be written keeps the Mac's own, and nothing is left placed.
+    @Test func aTakeUpThatCannotBeRecordedChangesNothing() async throws {
+        let rig = try Rig()
+        let (brain, _, own, context) = try await standing(rig)
+        let file = rig.config.appending(path: "mind.json"), before = try ledger(rig)
+        // A folder with something in it where the ledger is: no write replaces it.
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file.appending(path: "x"), withIntermediateDirectories: true)
+        let asked = turn("phone", 3, .person, "now")
+        await brain.prepare([asked], context: context)
+        #expect(placed(rig) == [])
+        try FileManager.default.removeItem(at: file)
+        _ = try await brain.answer(request(asked, context: context))
+        let after = try ledger(rig)
+        #expect(after.session == own && after.session == before.session && after.previous == nil)
+        #expect(Set(resumed(rig).compactMap { $0 }).isSubset(of: [own]))
+        await brain.shutdown()
+    }
+
+    /// A newer one that comes before the first has answered takes its place, and the Mac's own is
+    /// still what is gone back to.
+    @Test func aSecondTakenUpBeforeTheFirstAnsweredStillGoesBackToTheMacsOwn() async throws {
+        let rig = try Rig(["FAKE_MOVED": "refuse"])
+        let (brain, shelf, own, context) = try await standing(rig)
+        let third = turn("phone", 3, .person, "third"), asked = turn("phone", 4, .person, "now")
+        await brain.prepare([asked], context: context)
+        let first = try #require(try ledger(rig).session)
+        try shelf.keep(move(seen: 1...3))
+        await brain.prepare([asked], context: context + [third])
+        let second = try #require(try ledger(rig).session)
+        #expect(second != first && placed(rig) == [second])
+        #expect(try ledger(rig).previous?.session == own)
+        _ = try await brain.answer(request(asked, context: context + [third]))
+        #expect(resumed(rig).last == own && placed(rig) == [])
         await brain.shutdown()
     }
 
@@ -107,13 +188,20 @@ import TopoTurn
         #expect(await brain.handOver() == nil)
         let first = turn("phone", 1, .person, "first")
         _ = try await brain.answer(request(first))
+        let own = try #require(try ledger(rig).session ?? ledger(rig).pending?.session)
+        let file = URL(filePath: folder(rig).at(own) + ".jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data((#"{"said":"hunter2-hunter2"}"# + "\n").utf8).write(to: file)
+        // Its file is there, and the reply is not in the log yet.
         #expect(await brain.handOver() == nil)
         await brain.landed(turn("mac", 1, .assistant, "echo: first"), nonce: TurnRunner.replyNonce(for: [first.ref]))
-        let own = try #require(try MindLedger.load(rig.config.appending(path: "mind.json")).session)
-        let folder = SessionFolder(root: rig.config, workingDirectory: rig.work.resolvingSymlinksInPath().path(percentEncoded: false))
-        try folder.place(SessionMove(session: own, at: folder.at(own), seen: [:], transcript: Data(#"{"said":"hunter2-hunter2"}"#.utf8) + Data("\n".utf8), results: []))
+        // Nor while a later one is owed, which the ledger's session alone would not say.
+        let second = turn("phone", 2, .person, "two")
+        let reply = try await brain.answer(request(second, context: [first]))
+        #expect(await brain.handOver() == nil)
+        await brain.landed(turn("mac", 2, .assistant, reply.text), nonce: TurnRunner.replyNonce(for: [second.ref]))
         let move = try #require(await brain.handOver())
-        #expect(move.head.session == own && move.head.seen == ["phone": [1...1], "mac": [1...1]])
+        #expect(move.head.session == own && move.head.seen == ["phone": [1...2], "mac": [1...2]])
         #expect(String(decoding: move.transcript, as: UTF8.self) == #"{"said":"[redacted]"}"# + "\n")
         await brain.shutdown()
         // With the keys unread nothing is handed over.

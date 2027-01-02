@@ -11,7 +11,9 @@
 # FAKE_DIE=1         exits at launch, saying FAKE_DIE_SAYS (or "it died") on stderr
 # FAKE_DEAF=1        answers `initialize`, then reads nothing more from its stdin, ever
 # FAKE_HELD_START=1  answers `initialize` once a file named `release-start` is under FAKE_LOG, and not before
-# FAKE_FAIL=<session>  ends every turn of that session with an error result
+# FAKE_MOVED=<what>  a session found where Claude Code keeps its own, as one another device sent is:
+#                    refuse (not resumed), die (ends the process once it has the input), fail (an
+#                    error result), hang (never a result)
 # An input containing FAIL ends with an error result; one containing SLOW waits 1.5 s to answer;
 # one containing HELD answers once a file named `release` is under FAKE_LOG, and not before;
 # one containing HANG writes nothing more after its echo, ever; one containing CHATTY writes a
@@ -70,10 +72,11 @@ sessions = os.path.join(config or log, "fake-sessions")
 os.makedirs(sessions, exist_ok=True)
 resume = flag("--resume")
 model = flag("--model") or "claude-sonnet"
+placed = []
 if resume is not None:
-    # One put where Claude Code keeps its own is found as it would be; FAKE_REFUSE names one it is not.
+    # One put where Claude Code keeps its own is found as it would be; FAKE_MOVED=refuse is one it is not.
     placed = glob.glob(os.path.join(config, "projects", "*", resume + ".jsonl")) if config else []
-    if resume == os.environ.get("FAKE_REFUSE") or not (placed or os.path.exists(os.path.join(sessions, resume))):
+    if (placed and os.environ.get("FAKE_MOVED") == "refuse") or not (placed or os.path.exists(os.path.join(sessions, resume))):
         message = "No conversation found with session ID: " + resume
         sys.stderr.write(message + "\n")
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "num_turns": 0,
@@ -119,11 +122,15 @@ def turn(line):
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login",
               "session_id": session, "user_message_uuid": input_id, "terminal_reason": "api_error"})
         return
+    ill = os.environ.get("FAKE_MOVED") if placed else None
+    if ill == "die":
+        sys.stdout.flush()
+        os._exit(1)
     if "SLOW" in content:
         time.sleep(1.5)
     if "HELD" in content:
         held(os.path.join(log, "release"))
-    if "HANG" in content:
+    if "HANG" in content or ill == "hang":
         while True:
             time.sleep(60)
     if "CHATTY" in content or "BUSY" in content:
@@ -135,7 +142,7 @@ def turn(line):
                   "parent_tool_use_id": tool, "elapsed_time_seconds": 30 * (beat + 1), "heartbeat": True,
                   "session_id": session})
             beat += 1
-    if "FAIL" in content or session == os.environ.get("FAKE_FAIL"):
+    if "FAIL" in content or ill == "fail":
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session,
               "user_message_uuid": input_id, "errors": ["boom"]})
         return

@@ -646,13 +646,17 @@ struct ResidentConversation: GuestConversation {
         }
     }
 
-    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool {
-        guard let session = await GuestResident.shared.session else {
-            guard await place() else { return false }
+    func resume(_ id: String?, sparingAgents: Bool) async -> Bool {
+        let login = await LoginLife.shared.epoch
+        // None started: the next one finds it. Read and written in one step on the main actor, where
+        // a login ends and a session is made.
+        let (session, kept) = await MainActor.run { () -> (GuestSession?, Bool) in
+            if let session = GuestResident.shared.session { return (session, false) }
+            guard login.isCurrent else { return (nil, false) }
             if let id { GuestResident.sessionFile.save(id) } else { GuestResident.sessionFile.clear() }
-            return true
+            return (nil, true)
         }
-        return await session.resume(id, sparingAgents: sparingAgents, placing: place)
+        return await session?.resume(id, sparingAgents: sparingAgents) ?? kept
     }
 
     func status() async -> String {
