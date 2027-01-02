@@ -22,6 +22,8 @@ script="${SCRIPT:-$here/../simulator-run.sh}"
 
 source "$here/../secret-env.sh"
 drop_secrets
+# The caller's BASH_ENV would put the real op-item ahead of the fake (lib.sh says how).
+unset BASH_ENV
 
 work="$(mktemp -d -t simulator-run-test)"
 trap 'rm -rf "$work"' EXIT
