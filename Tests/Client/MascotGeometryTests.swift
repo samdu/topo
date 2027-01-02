@@ -631,6 +631,7 @@ final class MascotGeometryTests: XCTestCase {
         let reach = MascotSprite.reach
         let pivot = CGPoint(x: MascotSprite.pivot.x * CGFloat(Topo.width), y: MascotSprite.pivot.y * CGFloat(Topo.height))
         XCTAssertEqual(pivot, CGPoint(x: 80, y: 110))
+        XCTAssertTrue(Topo.width.isMultiple(of: 2), "the scan below reads two pixels at a time")
         let runs = Self.each(Run.all) { run -> (extent: CGRect, frames: Int) in
             var random = Mulberry32(seed: UInt32(run.m * 4 + run.b + 1))
             let engine = Topo(random: { random.next() })
@@ -650,22 +651,38 @@ final class MascotGeometryTests: XCTestCase {
                 engine.draw(&rgba)
                 frames += 1
                 let c = cos(lean.angle), s = sin(lean.angle)
-                rgba.withUnsafeBufferPointer { buffer in
-                    let alpha = buffer.baseAddress! + 3
+                // Written for `-Onone`, as `Reach.add` is: two pixels at a time by their alphas, and of
+                // each row only the four corners that can be outermost, its first pixel's near ones and
+                // its last one's far ones, on the row's top edge and its bottom.
+                rgba.withUnsafeBytes { buffer in
+                    let pairs = buffer.baseAddress!.assumingMemoryBound(to: UInt64.self)
+                    let first: UInt64 = 0xFF00_0000, second: UInt64 = first << 32, both = first | second
+                    let height = Topo.height, half = Topo.width / 2, px = Double(pivot.x), py = Double(pivot.y)
                     var y = 0
-                    while y < Topo.height {
-                        let row = alpha + y * Topo.width * 4
-                        var left = 0
-                        while left < Topo.width, row[left * 4] == 0 { left += 1 }
-                        if left < Topo.width {
-                            var right = Topo.width - 1
-                            while row[right * 4] == 0 { right -= 1 }
-                            for px in [left, right] {
-                                for (cx, cy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                                    let dx = Double(px) + cx - Double(pivot.x), dy = Double(y) + cy - Double(pivot.y)
-                                    let tx = CGFloat(Double(pivot.x) + dx * c - dy * s), ty = CGFloat(Double(pivot.y) + dx * s + dy * c)
-                                    x0 = min(x0, tx); x1 = max(x1, tx); y0 = min(y0, ty); y1 = max(y1, ty)
-                                }
+                    while y < height {
+                        let row = pairs + y * half
+                        var l = 0
+                        while l < half, row[l] & both == 0 { l += 1 }
+                        if l < half {
+                            var r = half - 1
+                            while row[r] & both == 0 { r -= 1 }
+                            let left = row[l] & first == 0 ? l * 2 + 1 : l * 2
+                            let right = row[r] & second == 0 ? r * 2 : r * 2 + 1
+                            let near = Double(left) - px, far = Double(right + 1) - px
+                            var edge = y
+                            while edge <= y + 1 {
+                                let dy = Double(edge) - py
+                                let ax = px + near * c - dy * s, bx = px + far * c - dy * s
+                                let ay = py + near * s + dy * c, by = py + far * s + dy * c
+                                if ax < x0 { x0 = ax }
+                                if bx < x0 { x0 = bx }
+                                if ax > x1 { x1 = ax }
+                                if bx > x1 { x1 = bx }
+                                if ay < y0 { y0 = ay }
+                                if by < y0 { y0 = by }
+                                if ay > y1 { y1 = ay }
+                                if by > y1 { y1 = by }
+                                edge += 1
                             }
                         }
                         y += 1

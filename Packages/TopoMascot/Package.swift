@@ -17,7 +17,8 @@ let package = Package(
     targets: [
         // Optimised in every configuration: at -Onone a frame costs three times what it does at -O
         // (6.6 ms mean against 2.0 in a simulator), and a debug build is what a device run is.
-        .target(name: "TopoMascot", swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
+        // The module whole, as a release build has it: a file at a time draws a frame a quarter slower.
+        .target(name: "TopoMascot", swiftSettings: [.unsafeFlags(["-O", "-wmo"], .when(configuration: .debug))]),
         .testTarget(name: "TopoMascotTests", dependencies: ["TopoMascot"],
                     resources: [.copy("golden.json")]),
     ]
