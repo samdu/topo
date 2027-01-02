@@ -13,6 +13,7 @@ struct ThingsView: View {
     @State private var showsArchived = false
     @State private var refused = false
     @Environment(\.thingRecords) private var records
+    @Environment(ThingWork.self) private var work: ThingWork?
 
     static let shelf = "things-shelf"
     static let toChat = "things-chat"
@@ -63,6 +64,7 @@ struct ThingsView: View {
                 }
             }
             .accessibilityIdentifier(Self.shelf)
+            .followsWork(work)
             .alert("That didn't work", isPresented: $refused) {} message: { Text("It couldn't be kept in the memory. If trying again doesn't help, ask Topo to do it, who is told why.") }
         }
     }
@@ -70,16 +72,23 @@ struct ThingsView: View {
     private func row(_ thing: Thing) -> some View {
         NavigationLink(value: thing.slug) {
             Label {
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(thing.title)
-                        if let trouble = thing.trouble {
-                            Text("Can't be shown: \(trouble)").font(.caption).foregroundStyle(.secondary)
+                TimelineView(.everyMinute) { time in
+                    let state = work?.state(of: thing.slug, at: time.date), agent = work?.agent(of: thing.slug)
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(thing.title)
+                            if let trouble = thing.trouble {
+                                Text("Can't be shown: \(trouble)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let state, let agent {
+                                Text(ThingWorkWords.line(state, agent, now: time.date)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
                         }
-                    }
-                    if thing.pinned {
-                        Spacer()
-                        Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                        if thing.pinned || state != nil { Spacer(minLength: 0) }
+                        if thing.pinned {
+                            Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                        }
+                        if state != nil { HalfTopo(pose: work?.pose(of: thing.slug) ?? .idle, model: agent?.model).accessibilityHidden(true) }
                     }
                 }
             } icon: {

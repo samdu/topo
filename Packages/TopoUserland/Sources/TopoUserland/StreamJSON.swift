@@ -63,9 +63,10 @@ public enum StreamEvent: Sendable, Equatable {
     case compactFailed(String)
     /// `system`/`background_tasks_changed`: how many tasks Claude Code has running in the
     /// background now (a `run_in_background` command, a background agent), and how many of them
-    /// are agents. Nothing more of what they are is read: a task's description is the model's
-    /// words and can carry the person's.
-    case backgroundTasks(Int, agents: Int)
+    /// are agents, with the id of each, which is the one its transcript is named by; a workflow's
+    /// own agents are not listed. Nothing more of what they are is read: a task's description is
+    /// the model's words and can carry the person's.
+    case backgroundTasks(Int, agents: Int, ids: Set<String>)
     /// An input of the app's echoed back as Claude Code takes it up (`--replay-user-messages`):
     /// a `user` line marked `isReplay`, carrying the `uuid` the input was written with. It comes
     /// after the `system/init` of the turn that answers that input and before any of that turn's
@@ -208,8 +209,9 @@ public enum StreamJSON {
         case ("system", "background_tasks_changed"):
             guard let tasks = object["tasks"] as? [Any] else { return [.other("system/background_tasks_changed")] }
             // A workflow is one task, whose agents are not listed.
-            let agents = tasks.count { ["local_agent", "local_workflow"].contains(($0 as? [String: Any])?["task_type"] as? String) }
-            return [.backgroundTasks(tasks.count, agents: agents)]
+            let agents = tasks.compactMap { $0 as? [String: Any] }.filter { ["local_agent", "local_workflow"].contains($0["task_type"] as? String) }
+            let ids = agents.filter { $0["task_type"] as? String == "local_agent" }.compactMap { $0["task_id"] as? String }
+            return [.backgroundTasks(tasks.count, agents: agents.count, ids: Set(ids))]
         case ("system", "api_retry"):
             return [.retry(attempt: (object["attempt"] as? NSNumber)?.intValue, status: (object["error_status"] as? NSNumber)?.intValue)]
         case ("system", "status") where object["compact_result"] as? String == "failed":
