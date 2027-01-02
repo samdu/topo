@@ -346,7 +346,7 @@ final class Harness {
     private var comings: [String: any HubHeadsUp] = [:]
     /// The hub's lease this device last wrote a limb's turn under (`nudgeHub`), which a heads-up
     /// goes to. Cleared by a sign-out, and any turn that does not find a hub holding it.
-    private var hubLease: Lease?
+    private(set) var hubLease: Lease?
     /// The timer of a turn left for a Mac to start the mind for (`answerIfNobodyDoes`).
     private var handOff: Task<Void, Never>?
     /// A limb's turns this device wrote for a hub to answer, by ref, with each turn's mark, until a
@@ -681,6 +681,14 @@ final class Harness {
         #if canImport(CloudKit)
         await CloudKitRecordDatabase.forgetMirrors()
         #endif
+    }
+
+    /// What a sign-out the app died in left with the guest, at the next launch on a device that
+    /// stays a client of the person's others: the chat is up, and its loop, its transcript and what
+    /// waits to be sent are not the login's.
+    func forgetGuest() async {
+        forgetHeard()
+        await brain.forget()
     }
 
     /// A login that ended with no sign-out of the harness's own: this device renews
@@ -1185,13 +1193,15 @@ final class Harness {
 
     /// Keeps the mind on this device while the app stays in front: a lease of its own that lapsed,
     /// its renewals late or failed, is taken back while no other device has claimed since. It asks
-    /// iCloud nothing while the lease is held.
-    private func keepLease(under epoch: LoginLife.Epoch) async {
+    /// iCloud nothing while the lease is held. A send takes it back before its turn asks for it
+    /// (`sending`); the loop leaves a lease that lapses under a turn to that turn, whose reply's
+    /// batch takes it back, and is refused over a take-back not yet answered.
+    private func keepLease(under epoch: LoginLife.Epoch, sending: Bool = false) async {
         guard inFront, runsMind(), let runner, let mark = try? await mark(of: runner, under: epoch) else { return }
         let holds = await runner.holdsLease
         guard inFront, epoch.isCurrent else { return }
         if holds { keepsLease = true }
-        guard !holds, keepsLease else { return }
+        guard !holds, keepsLease, sending || (!busy && passes.isEmpty) else { return }
         do {
             if try await runner.resumeLease(since: mark) { Perf.mark("lease.resume") } else { keepsLease = false }
         } catch {
@@ -1357,7 +1367,7 @@ final class Harness {
             #if DEBUG
             await DebugRun.delayReply()
             #endif
-            await keepLease(under: epoch)
+            await keepLease(under: epoch, sending: true)
             // A device that last found another answering most likely writes this turn as a limb's
             // for it: the person's choice of model is said beside the lease and the read rather
             // than after them (`sayChoice`).

@@ -73,6 +73,14 @@ final class SignOutTests: XCTestCase {
         XCTAssertEqual(calls.ended, ["epoch", "speaker", "shares", "harness", "memory", "registered", "surfaces", "connections", "login"])
     }
 
+    /// A sign-out the app died in, at the next launch: everything but the login, which `SignIn`
+    /// takes after it, and the harness's wait last.
+    func testFinishingOneEndsTheRestAndWaitsLast() async {
+        let (signOut, calls) = signOut()
+        await signOut.finish()
+        XCTAssertEqual(calls.ended, ["epoch", "speaker", "shares", "memory", "registered", "surfaces", "connections", "harness"])
+    }
+
     /// The widgets go with the login: the app group's documents, images and pending taps
     /// removed, and every timeline reloaded at once rather than after the reload window.
     func testClearsWidgetSurfaces() async throws {

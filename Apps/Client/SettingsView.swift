@@ -152,7 +152,7 @@ struct SettingsView: View {
                         }
                         Button("Sign out", role: .destructive) { Task { await signOut.act() } }
                     } else {
-                        Button("Sign in to Claude to run Topo here") { dismiss(); arrival.signingIn = true }
+                        Button("Sign in to Claude to run Topo here") { arrival.asksToSignIn = true; dismiss() }
                             .accessibilityIdentifier(SettingsView.signInHere)
                     }
                 } footer: {
@@ -312,6 +312,33 @@ struct SignOut {
         forgetSurfaces()
         forgetConnections()
         forgetLogin()
+    }
+
+    /// The rest of a sign-out the app died in, at the next launch (`SignIn.finishing`), which takes
+    /// the login itself. All of it is run again, since how far the last process came is not kept.
+    /// The harness is last: everything that waits on nothing is gone before a chat can begin.
+    @MainActor func finish() async {
+        moveEpoch()
+        stopSpeaking()
+        forgetShares()
+        forgetMemory()
+        runTeardowns()
+        forgetSurfaces()
+        forgetConnections()
+        await forgetHarness()
+    }
+
+    /// The app's own. `forgetHarness` and `stopSpeaking` are the caller's: a launch that finishes
+    /// one has nothing being said, and a chat it must not end.
+    @MainActor static func ofApp(signIn: SignIn, memory: Memory, connections: Connections,
+                                 stopSpeaking: @escaping @MainActor () -> Void = {},
+                                 forgetHarness: @escaping @MainActor () async -> Void) -> SignOut {
+        SignOut(moveEpoch: { LoginLife.shared.moveEpoch() }, stopSpeaking: stopSpeaking,
+                forgetShares: { ShareStore.shared()?.close() }, forgetHarness: forgetHarness,
+                forgetMemory: { memory.forget() }, runTeardowns: { LoginLife.shared.runTeardowns() },
+                forgetSurfaces: { SurfaceReloader.shared.forget(SurfaceStore.shared(), because: .signOut) },
+                forgetConnections: { connections.forget() },
+                forgetLogin: { signIn.signOut(unfinished: connections.unforgotten) })
     }
 }
 #endif

@@ -87,7 +87,8 @@ public struct LeaseTiming: Hashable, Sendable {
     public var patience: TimeInterval { max(duration - heartbeat - 1, 1) }
 
     /// How soon a heartbeat that failed is tried again. A whole interval later would be past the
-    /// duration, so one failed request would lose the lease.
+    /// duration, so one request that failed at once would lose the lease; one that ran out its
+    /// patience leaves no time for another, and loses it.
     public var retry: TimeInterval { min(1, heartbeat) }
 
     public static let standard = LeaseTiming()
@@ -508,7 +509,8 @@ public actor PrimaryLease {
     }
 
     /// Takes back this device's own lease that lapsed under it, its heartbeats late, while the
-    /// record is still that lease: a network gap is not the mind stopping, and nobody took it.
+    /// record is still that lease: a network gap is not the mind stopping, and nobody took it. A claim
+    /// over it that landed and was never answered is claimed over, as by `acquire()`.
     /// True when this device holds the lease afterwards. False, with nothing written, when none
     /// lapsed, another device has claimed since, or the lease was abandoned since `mark`.
     public func resume(since mark: Int) async throws -> Bool {
@@ -522,8 +524,8 @@ public actor PrimaryLease {
         guard let lapsed = lapsedRecord.flatMap(Lease.init(record:)) else { return false }
         let record = try await database.fetch(Lease.recordID)
         guard generation == mark else { return false }
-        guard let record, let lease = Lease(record: record), lease.holder == device, lease.epoch == lapsed.epoch,
-              lease.endpoint == endpoint else {
+        guard let record, let lease = Lease(record: record), lease.holder == device, lease.endpoint == endpoint,
+              lease.epoch == lapsed.epoch || mayBeOwnClaim(lease) else {
             // Another's now, or gone: not this device's to resume.
             lapsedRecord = nil
             return false

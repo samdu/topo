@@ -4,7 +4,7 @@ How the devices on one Apple ID come to know each other. The records here live b
 
 ## The device record
 
-The hub, and every iPhone and iPad, writes one record about itself at every launch, type `Device`, name `device/<id>` (`DeviceDirectory.register`). An iPhone or iPad (`DeviceRecord`, `Apps/Topo`) writes it signed in to Claude or not and says which (`signedIn`), again when a login begins or ends and when it comes to the front a day or more after the last, with an empty `publicKey` and no endpoints: it says the device is there and pairs with nothing. The watch and the television write none:
+The hub, and every iPhone and iPad, writes one record about itself at every launch, type `Device`, name `device/<id>` (`DeviceDirectory.register`). An iPhone or iPad (`DeviceRecord`, `Apps/Topo`) writes it signed in to Claude or not and says which (`signedIn`), again when a login begins or ends and when it comes to the front a day or more after the last, with an empty `publicKey` and no endpoints: it says the device is there and pairs with nothing. The hub's `signedIn` says whether it could answer: its mind switched on and Claude Code not known to be signed out (`MindLogin.couldAnswer`), written at launch, at the switch and at each of its refreshes. The watch and the television write none:
 
 | Field | Holds |
 | ----- | ----- |

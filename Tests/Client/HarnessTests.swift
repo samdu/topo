@@ -2678,6 +2678,19 @@ final class HarnessIntegrationTests: XCTestCase {
         XCTAssertEqual(read, ["bins?"])
     }
 
+    /// A sign-out the app died in, finished at the next launch of a device that stays a client, with
+    /// words waiting. Mutants: the harness's own forget, which drops them; the guest left as it was.
+    func testFinishingASignOutForgetsTheGuestAndKeepsTheWords() async throws {
+        let forgotten = LockedBox(0)
+        let phone = Harness(database: InMemoryRecordDatabase(), device: DeviceID("ios-me"), ensureZone: {}, defaults: makeDefaults(),
+                            brain: ForgetsCounted(forgotten: forgotten), leaseSleep: parked,
+                            pause: { _ in throw CancellationError() }, life: LoginLife())
+        phone.willSend("bins?")
+        await phone.forgetGuest()
+        XCTAssertEqual(forgotten.with { $0 }, 1)
+        XCTAssertTrue(phone.hasWaiting, "what waits is the device's, and goes to the log")
+    }
+
     /// A sign-out with iCloud stalled. Mutants: the log asked with nothing waiting, and the wait
     /// for it unbounded, either of which leaves the login in place for as long as iCloud is away.
     func testASignOutWaitsForNoStalledLogAndKeepsTheWords() async throws {
@@ -2813,6 +2826,48 @@ final class HarnessIntegrationTests: XCTestCase {
         try await eventually("the pass after the claim") { await beats.passes == 5 }
         let holder = await db.current(Lease.recordID).flatMap(Lease.init(record:))?.holder
         XCTAssertEqual(holder, mac)
+    }
+
+    /// The lease lapses while the brain is at a turn, and the loop passes. Mutant: the loop taking
+    /// it back beside the turn, whose reply is then refused if that take-back is slow to answer.
+    func testALeaseThatLapsesUnderATurnIsLeftToTheTurn() async throws {
+        let db = InMemoryRecordDatabase(), clock = LeaseClock(), beats = Beats(), me = DeviceID("ios-me")
+        let transport = ScriptedTransport((200, reply("back")))
+        let phone = harness(db, device: me, defaults: makeDefaults(), transport: transport, pause: { try await beats.pause($0) })
+        let lease = PrimaryLease(database: db, device: me, endpoint: nil, answers: true, probe: HolderProbe(for: me),
+                                 now: { clock.wall }, monotonic: { clock.elapsed }, sleep: parked)
+        phone.adopt(lease)
+        phone.inFront = true
+        let took = await phone.runHere()
+        XCTAssertTrue(took)
+        let loop = Task { await phone.answering(every: .seconds(5)) }
+        defer { loop.cancel() }
+        try await eventually("the first pass") { await beats.passes == 1 }
+        let held = LockedBox<Bool?>(nil)
+        transport.duringRequest = {
+            // The guest hears the words beside the send, which takes a lapsed lease back before its
+            // turn: the lease lapses under the turn only once the person's words are saved.
+            var saved = false
+            for _ in 0..<500 {
+                saved = (try? await TurnLog(database: db).read())?.ordered.contains { $0.role == .person && $0.ref.device == me } ?? false
+                if saved { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard saved else { return }
+            clock.advance(60)
+            await beats.tick()
+            for _ in 0..<500 {
+                if await beats.passes >= 2 { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            let holds = await beats.passes >= 2 ? await lease.isPrimary() : nil
+            held.with { $0 = holds }
+        }
+        await phone.send("one")
+        XCTAssertEqual(held.with { $0 }, false, "nil is a turn never saved, or a loop that never passed during it")
+        XCTAssertEqual(phone.turns.last?.text, "back")
+        let holds = await lease.isPrimary()
+        XCTAssertTrue(holds, "the reply's own save takes the lease back")
     }
 
     /// A harness no scene has put in front, as a Shortcut's in the background: its lapsed lease is
@@ -4711,6 +4766,14 @@ private final class SentenceLog: @unchecked Sendable {
 @MainActor
 private final class RowTaker {
     var act: () -> Void = {}
+}
+
+/// A brain that counts being told to forget.
+private struct ForgetsCounted: Brain {
+    let forgotten: LockedBox<Int>
+    func forget() async { forgotten.with { $0 += 1 } }
+    func answer(_ request: BrainRequest) async throws -> Reply { throw CancellationError() }
+    func describe() async -> String { "counts" }
 }
 
 /// A brain under which the person signs out as it is asked for words it said unasked.

@@ -834,6 +834,28 @@ import TopoCoreTesting
         #expect(await h.held == Lease(record: try #require(await db.current(Lease.recordID))))
     }
 
+    /// A phone in front takes its lapsed lease back, and the answer is lost. Mutant: the epoch held
+    /// alone taken as its own, so it gives the mind up to its own claim. Another device's is left.
+    @Test func aTakeBackThatLandedUnansweredIsTakenBackAgainAndAnothersIsNot() async throws {
+        let link = LossyLinkDatabase(inner: db)
+        let p = lease(phone, on: link)
+        _ = try await p.acquire()
+        let mark = await p.abandons
+        clock.advance(11)
+        link.commitButDropNextSaveAck()
+        await #expect(throws: RecordDatabaseError.self) { try await p.resume(since: mark) }
+        #expect(Lease(record: try #require(await db.current(Lease.recordID)))?.epoch == 2, "control: the claim never landed")
+        #expect(try await p.resume(since: mark))
+        #expect(await p.isPrimary())
+        #expect(await p.held?.epoch == 3)
+
+        clock.advance(11)
+        let h = lease(hub, on: db)
+        guard case .primary = try await h.acquire() else { Issue.record("claim"); return }
+        #expect(try await !p.resume(since: mark))
+        #expect(await h.held == Lease(record: try #require(await db.current(Lease.recordID))))
+    }
+
     @Test func aBatchAfterItsFreshClaimLandedUnansweredYieldsToNobodyAndTheNextTurnClaims() async throws {
         let link = LossyLinkDatabase(inner: db)
         let h = lease(hub, on: link)
