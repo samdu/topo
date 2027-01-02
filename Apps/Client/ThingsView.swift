@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 
 /// The shelf of Things, and the one open over it.
 struct ThingsView: View {

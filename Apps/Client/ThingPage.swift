@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 import UniformTypeIdentifiers
 import WebKit
 

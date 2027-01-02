@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TopoCore
 import WebKit
 
 /// A Thing's page as pictures the mind can Read, cut into pieces, with what does not fit or is not
