@@ -2,9 +2,8 @@ import Foundation
 import TopoCore
 
 /// The person's choice of model, where every device can read it: one record in the zone
-/// (`ModelChoice`, `choice/model`), which a device writes when it hands a turn to another device
-/// to answer and its slider says otherwise, and which the hub reads when it has a turn to answer.
-/// So the model a hub answers with is the one chosen on the device the person is holding.
+/// (`ModelChoice`, `choice/model`), which the device a choice is made on writes at once, every
+/// device follows (`SharedModel`), and whichever runs the mind reads when it has a turn to answer.
 ///
 /// A record of its own rather than a field of the turn, because a save the schema refuses
 /// (a build that writes it against an environment it was never deployed to) loses only the
@@ -25,21 +24,30 @@ public enum ModelChoice {
         record.flatMap { $0.string("model") }.flatMap(ClaudeModel.init(setting:))
     }
 
-    /// Makes the record say `model`, as said by `device`: nothing when it already does, otherwise
-    /// a compare-and-set over the version read, read again when another device wrote between.
-    public static func say(_ model: ClaudeModel, by device: DeviceID, to database: any RecordDatabase) async throws {
-        var current = try await database.fetch(recordID)
-        for _ in 0..<3 {
-            if current?.string("model") == model.rawValue { return }
+    /// When the choice `record` holds was made; one that does not say is older than any.
+    public static func made(_ record: Record) -> Date { record.date("at") ?? .distantPast }
+
+    /// Makes the record say `model`, chosen on `device` at `at`: nothing when it already does,
+    /// chosen then, and nothing when it holds a later choice, which is returned. Otherwise a compare-and-set
+    /// over the version read, tried again when another device wrote between, and thrown when it
+    /// keeps losing.
+    @discardableResult
+    public static func say(_ model: ClaudeModel, at: Date = Date(), by device: DeviceID, to database: any RecordDatabase) async throws -> Record? {
+        var current = try await database.fetch(recordID), tries = 0
+        while true {
+            if let current, made(current) > at { return current }
+            if let current, current.string("model") == model.rawValue, made(current) >= at { return nil }
             let record = Record(type: recordType, id: recordID, fields: [
                 "model": .string(model.rawValue),
                 "device": .string(device.rawValue),
-                "at": .date(Date()),
+                "at": .date(at),
             ], changeTag: current?.changeTag)
             do {
                 _ = try await database.save([record])
-                return
-            } catch RecordDatabaseError.serverRecordChanged(_, let server) {
+                return nil
+            } catch RecordDatabaseError.serverRecordChanged(let id, let server) {
+                tries += 1
+                guard tries < 3 else { throw RecordDatabaseError.serverRecordChanged(id, server: server) }
                 current = server
             }
         }
