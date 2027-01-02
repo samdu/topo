@@ -646,13 +646,13 @@ struct ResidentConversation: GuestConversation {
         }
     }
 
-    func resume(_ id: String?, placing place: @Sendable () async -> Bool) async -> Bool {
+    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool {
         guard let session = await GuestResident.shared.session else {
             guard await place() else { return false }
             if let id { GuestResident.sessionFile.save(id) } else { GuestResident.sessionFile.clear() }
             return true
         }
-        return await session.resume(id, placing: place)
+        return await session.resume(id, sparingAgents: sparingAgents, placing: place)
     }
 
     func status() async -> String {

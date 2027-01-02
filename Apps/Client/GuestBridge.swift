@@ -37,7 +37,7 @@ protocol GuestConversation: Sendable {
     /// What the guest has said in turns of its own since this was last asked (`GuestSession.takeOwnWords`).
     func takeOwnWords() async -> [GuestSession.OwnWords]
     /// Goes on with the conversation `id` from here, nil for a fresh one (`GuestSession.resume`).
-    func resume(_ id: String?, placing place: @Sendable () async -> Bool) async -> Bool
+    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool
     /// Forgets the conversation: the next process starts a fresh session.
     func forget() async
     /// Where the guest stands, for the diagnostics screen.
@@ -811,7 +811,7 @@ actor GuestBridge: Brain {
             await goBack()
             guard self.login == login else { return }
         }
-        let placed = await conversation.resume(head.session) {
+        let placed = await conversation.resume(head.session, sparingAgents: true) {
             guard await self.isCurrent(login) else { return false }
             return (try? carrier.folder.place(move)) != nil
         }
@@ -840,7 +840,7 @@ actor GuestBridge: Brain {
     private func goBack() async {
         guard let previous = ledger.previous, let carrier else { return }
         let login = self.login, moved = ledger.session
-        _ = await conversation.resume(previous.session) {
+        _ = await conversation.resume(previous.session, sparingAgents: false) {
             guard await self.isCurrent(login) else { return false }
             if let moved { carrier.folder.putBack(moved) }
             return true

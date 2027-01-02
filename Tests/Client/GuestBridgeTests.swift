@@ -4756,7 +4756,7 @@ private final class SlowForgetGuest: GuestConversation, @unchecked Sendable {
     }
     func settle() async -> Bool { await inner.settle() }
     func takeOwnWords() async -> [GuestSession.OwnWords] { await inner.takeOwnWords() }
-    func resume(_ id: String?, placing place: @Sendable () async -> Bool) async -> Bool { await place() }
+    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool { await place() }
     func forget() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let open = lock.withLock { () -> Bool in
@@ -4820,7 +4820,7 @@ private final class PIDGatedGuest: GuestConversation, @unchecked Sendable {
     }
     func settle() async -> Bool { await inner.settle() }
     func takeOwnWords() async -> [GuestSession.OwnWords] { await inner.takeOwnWords() }
-    func resume(_ id: String?, placing place: @Sendable () async -> Bool) async -> Bool { await place() }
+    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool { await place() }
     func forget() async { await inner.forget() }
     func status() async -> String { "gated" }
 }

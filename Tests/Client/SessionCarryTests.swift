@@ -112,6 +112,23 @@ final class SessionCarryTests: XCTestCase {
         XCTAssertTrue(guest.inputs.last?.contains("second") == true)
     }
 
+    /// An agent at work here would end with its process: the guest's own is gone on with.
+    func testNoneIsTakenUpOverAnAgentAtWork() async throws {
+        let db = InMemoryRecordDatabase(), wire = Wire()
+        let (runner, bridge, guest) = try await launch(db, wire, .reply("one"), .reply("two"))
+        _ = try await runner.run("first", model: .sonnet)
+        guest.agentAtWork = true
+        try await write(db, .person, "asked at the Mac", device: "mac")
+        try await write(db, .assistant, "answered at the Mac", device: "mac")
+        await bridge.expectMove()
+        try await eventually("the fetch begun") { wire.isFetching }
+        wire.answer(try await hubs(db))
+        _ = try await runner.run("second", model: .sonnet)
+        XCTAssertEqual(guest.resumed, [])
+        XCTAssertTrue(guest.inputs.last?.contains("answered at the Mac") == true)
+        XCTAssertNil(shelf.head())
+    }
+
     /// Claude Code would not resume it: the guest's own is gone on with, told what it has not seen.
     func testOneThatCannotBeGoneOnWithIsGoneBackFrom() async throws {
         let db = InMemoryRecordDatabase(), wire = Wire()

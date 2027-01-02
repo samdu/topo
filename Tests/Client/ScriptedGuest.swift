@@ -156,7 +156,10 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
     /// The conversations it was told to go on with, in order, and one it will not (`startFresh`).
     private(set) var resumed: [String?] = []
     var refusing: String?
-    func resume(_ id: String?, placing place: @Sendable () async -> Bool) async -> Bool {
+    /// Whether an agent is at work in it, which a move does not end.
+    var agentAtWork = false
+    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool {
+        if sparingAgents, agentAtWork { return false }
         guard await place() else { return false }
         lock.withLock {
             resumed.append(id)
