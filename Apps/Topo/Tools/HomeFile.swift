@@ -115,8 +115,9 @@ enum HomeFile {
         return (Date(timeIntervalSince1970: TimeInterval(status.st_mtimespec.tv_sec)), Int(status.st_size))
     }
 
-    /// The regular file at `folders`/`name`, read with no link followed on the way to it.
-    static func read(named name: String, in folders: [String], under home: URL) -> Data? {
+    /// The regular file at `folders`/`name`, read with no link followed on the way to it: all of it,
+    /// or its `last` bytes.
+    static func read(named name: String, in folders: [String], under home: URL, last: Int? = nil) -> Data? {
         guard plain(name), let folder = try? open(folders, under: home, making: false) else { return nil }
         defer { close(folder) }
         let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -124,6 +125,7 @@ enum HomeFile {
         defer { close(file) }
         var status = stat()
         guard fstat(file, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
+        if let last, Int(status.st_size) > last { lseek(file, off_t(-last), SEEK_END) }
         return try? FileHandle(fileDescriptor: file, closeOnDealloc: false).readToEnd() ?? Data()
     }
 

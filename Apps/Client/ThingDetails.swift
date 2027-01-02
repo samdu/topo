@@ -26,12 +26,25 @@ struct ThingDetails: View {
     /// Nil until they have been read.
     @State private var agents: [ThingAgent]?
     @State private var unread = false
+    /// The last steps of the newest agent kept.
+    @State private var steps: [ThingWork.Step] = []
     @Environment(\.thingRecords) private var records
+    @Environment(ThingWork.self) private var work: ThingWork?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
+                if let work, let agent = work.agent(of: thing.slug) ?? agents?.first {
+                    Section {
+                        TimelineView(.everyMinute) { time in
+                            let latest = work.latest[thing.slug], state = work.state(of: thing.slug, at: time.date)
+                            ThingWorkCard(agent: agent, state: state, pose: work.pose(of: thing.slug), steps: latest?.steps ?? steps,
+                                          ended: latest?.ended ?? agent.changed,
+                                          took: latest.flatMap { one in one.ended.flatMap { ThingWorkWords.took(from: one.began, to: $0) } }, now: time.date)
+                        }
+                    }
+                }
                 if thing.isBriefed, let brief = thing.files[Thing.brief] {
                     Section {
                         NavigationLink("What it's for") { ThingBrief(text: brief) }.accessibilityIdentifier("thing-brief")
@@ -64,7 +77,10 @@ struct ThingDetails: View {
         .task {
             let read = await records.agents(thing.slug)
             (agents, unread) = (read ?? [], read == nil)
+            guard work?.latest[thing.slug] == nil, let agent = agents?.first, let transcript = await records.transcript(agent) else { return }
+            steps = await Task.detached { ThingWork.steps(in: transcript, about: agent.about) }.value
         }
+        .followsWork(work)
     }
 }
 

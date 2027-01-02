@@ -393,6 +393,31 @@ final class GuestSessionTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
+    /// Which agents are at work is told as it changes, with no turn open too, and a process that dies
+    /// with one at work leaves none.
+    func testTheAgentsAtWorkAreToldUntilTheirProcessEnds() async throws {
+        let told = Told()
+        let session = GuestSession(launcher: launcher, store: store, turnBound: bound, sleep: clock.sleep, atWork: told.add)
+        await session.foreground()
+        try await session.ready()
+        let process = try XCTUnwrap(launcher.last)
+        try await leaveRunning("local_bash", "local_agent", "local_workflow", in: session, process)
+        await eventually("told") { told.all == [["t1"]] }
+        process.emit(tasks("local_bash"))
+        await eventually("one that ended between turns") { told.all == [["t1"], []] }
+        process.emit(tasks("local_agent"))
+        await eventually("another") { told.all == [["t1"], [], ["t0"]] }
+        process.close()
+        await eventually("gone with its process") { told.all == [["t1"], [], ["t0"], []] }
+    }
+
+    private final class Told: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [Set<String>] = []
+        var all: [Set<String>] { lock.withLock { ids } }
+        @Sendable func add(_ now: Set<String>) { lock.withLock { ids.append(now) } }
+    }
+
     private func tasks(_ types: String...) -> String { tasks(types) }
 
     private func tasks(_ types: [String]) -> String {
@@ -622,7 +647,8 @@ final class GuestSessionTests: XCTestCase {
         // An input never echoed: the other turn's result ends nothing, and the bound ends the turn.
         let (silent, silentDone) = collect(try await session.send("again", id: "input-2"))
         await eventually("written") { process.turns.count == 2 }
-        await eventually("the watchdog asleep") { await clock.pending == 1 }
+        // The wait for a report that may follow the other turn's can be a sleep beside it.
+        await eventually("the watchdog asleep") { await clock.asleep(for: bound) == 1 }
         process.emit(Lines.`init`("S1"))
         process.emit(Lines.result("not yours", session: "S1"))
         await eventually("the other turn's result read") { lines.all.filter { $0.hasPrefix(stray) }.count == 2 }

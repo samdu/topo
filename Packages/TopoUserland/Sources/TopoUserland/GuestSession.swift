@@ -303,6 +303,10 @@ public actor GuestSession {
     private let signedIn: @Sendable () -> Bool
     /// Told each of a turn's request moments (`RequestMoment`), on the actor and at once.
     private let requests: (@Sendable (RequestMoment) -> Void)?
+    /// Told the ids of the agents at work in the background, at each change, one call at a time. A
+    /// process that ends takes its agents with it and says nothing of them, so none are left then.
+    private let atWork: (@Sendable (Set<String>) -> Void)?
+    private var toldAtWork: Set<String> = []
     private let store: SessionFile
     private let cuts: CutFile
     /// The session's clock, which the lifecycle reads for the moment the app left.
@@ -335,7 +339,7 @@ public actor GuestSession {
     /// How the line a kept cut is logged with begins; the app keeps that line on disk (`GuestResident.log`).
     public static let cutLine = "the way out cut short"
 
-    private var phase: State = .idle
+    private var phase: State = .idle { didSet { tellAtWork() } }
     private var inForeground = false
     private var generation = 0
     private var startTask: Task<Void, Never>?
@@ -396,6 +400,7 @@ public actor GuestSession {
         /// How many of those tasks are agents. One that ended has a report coming, in a turn of
         /// Claude Code's own that begins once no turn is under way; `awaiting` is the wait for it.
         var agents = 0
+        var agentIDs: Set<String> = []
         var reportDue = false
         var awaiting: Task<Void, Never>?
         /// The session it last named.
@@ -468,8 +473,10 @@ public actor GuestSession {
                 sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
                 signedIn: @escaping @Sendable () -> Bool = { true },
                 requests: (@Sendable (RequestMoment) -> Void)? = nil,
+                atWork: (@Sendable (Set<String>) -> Void)? = nil,
                 log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.requests = requests
+        self.atWork = atWork
         self.launcher = launcher
         self.freezer = freezer
         self.signedIn = signedIn
@@ -495,6 +502,16 @@ public actor GuestSession {
         case .frozen: .frozen
         case .stopping: .stopping
         }
+    }
+
+    private func tellAtWork() {
+        let ids: Set<String> = switch phase {
+        case .resident(let resident), .frozen(let resident): resident.agentIDs
+        default: []
+        }
+        guard ids != toldAtWork else { return }
+        toldAtWork = ids
+        atWork?(ids)
     }
 
     /// The pid of the resident process, nil when none is resident.
@@ -1056,9 +1073,10 @@ public actor GuestSession {
                 // with the first input this process is given.
                 if let told = resident.told, cuts.load() == told { cuts.clear() }
                 resident.told = nil
-            case .backgroundTasks(let count, let agents):
+            case .backgroundTasks(let count, let agents, let ids):
                 if agents < resident.agents { resident.reportDue = true }
-                (resident.backgroundTasks, resident.agents) = (count, agents)
+                (resident.backgroundTasks, resident.agents, resident.agentIDs) = (count, agents, ids)
+                tellAtWork()
                 if agents == 0, resident.reportDue { Task { await self.renewIfStale() } }
             case .result(let result):
                 if let session = result.session, resident.began { keep(session, of: resident) }

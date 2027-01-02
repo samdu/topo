@@ -157,13 +157,15 @@ final class GuestResident {
                 await userland.bringZoneUpToDate()
                 return try await made()
             }
+            let (atWork, tell) = AsyncStream.makeStream(of: Set<String>.self)
             let session = GuestSession(launcher: launcher, store: Self.sessionFile, cuts: Self.cutFile,
                                        freezer: GuestFreeze(ports: ports, userland: userland), model: Self.model,
                                        memory: self.memoryAtStart(log: log), compactAt: Self.compactAt,
                                        threads: MessageThreads.Setting(defaults: .standard).launched,
                                        signedIn: { LoginCache.standard.isSignedIn },
-                                       requests: { ThreadSampler.shared.heard($0) }, log: log)
+                                       requests: { ThreadSampler.shared.heard($0) }, atWork: { tell.yield($0) }, log: log)
             self.session = session
+            Task { [weak self] in for await ids in atWork { self?.memory?.work.running(ids) } }
             let lifecycle = GuestLifecycle(session: session, time: ApplicationBackgroundTime(),
                                            report: { outcome in Self.note("background: \(outcome)") })
             lifecycle.conversing = { [weak self] beginning in self?.conversing(beginning) ?? false }

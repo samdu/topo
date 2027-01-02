@@ -225,7 +225,9 @@ final class Memory {
     private var placeError: String?
     /// Where the guest's agents are, on a device that has a guest, and when what they wrote was
     /// last kept.
-    @ObservationIgnored var agents: ThingAgents?
+    @ObservationIgnored var agents: ThingAgents? { didSet { work.agents = agents } }
+    /// Which Things have an agent at work, and which had one.
+    @ObservationIgnored let work = ThingWork()
     @ObservationIgnored private var agentsKept = Date.distantPast
     /// The login the memory is held under: a retry of the old copy's removal that lands after
     /// it ended keeps nothing (`removeStranded`).
@@ -425,6 +427,10 @@ final class Memory {
                 agentsKept = now()
                 let refused = await agents.keep(for: Set(things.map(\.slug)), in: mirror, now: now())
                 if !refused.isEmpty { TopoLog(.cloud).notice("agents not kept: \(refused.joined(separator: "; "))") }
+                var kept: [String: ThingAgent] = [:]
+                for thing in things { kept[thing.slug] = try? await mirror.agents(of: thing.slug).first }
+                guard mine == generation else { return }
+                if work.kept != kept { work.kept = kept }
             }
             // Last, so a version that cannot be read holds back nothing above.
             if home.scope != nil, mine == generation {
@@ -649,6 +655,7 @@ final class Memory {
         let out = keeping
         out?.cancel()
         things = []
+        work.forget()
         let answers = keeps.values.flatMap(\.answers)
         keeps = [:]
         for answer in answers { answer(.gone) }
