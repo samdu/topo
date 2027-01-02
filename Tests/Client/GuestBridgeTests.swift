@@ -3201,7 +3201,7 @@ private let parked: @Sendable (TimeInterval) async throws -> Void = { _ in try a
 /// A lease whose clocks stand still, so it never lapses under a runner however long a step takes:
 /// these suites are about the bridge, and a lease lapsing on a slow host would fail a reply's
 /// append as displaced — nothing written — and read as the bridge's fault.
-private func steadyLease(_ database: any RecordDatabase, _ device: DeviceID) -> PrimaryLease {
+func steadyLease(_ database: any RecordDatabase, _ device: DeviceID) -> PrimaryLease {
     let epoch = Date(timeIntervalSince1970: 1_800_000_000)
     return PrimaryLease(database: database, device: device, endpoint: nil, probe: NoSocketProbe(),
                         now: { epoch }, monotonic: { 0 }, sleep: parked)
