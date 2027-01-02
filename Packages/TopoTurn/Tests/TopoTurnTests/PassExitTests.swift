@@ -74,7 +74,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
 @Suite(.serialized) struct PassExitTests {
     private func limbSays(_ words: String, in store: InMemoryRecordDatabase, nonce: String) async throws -> Turn {
         let log = TurnLog(database: store)
-        return try await log.writer(for: DeviceID("watch")).append(.person, words, continuing: try await log.read(), nonce: nonce)
+        return try await log.writer(for: DeviceID("watch-1")).append(.person, words, continuing: try await log.read(), nonce: nonce)
     }
 
     /// Runs a pass with the renewal held, and says whether it ended before the renewal was let go.
@@ -83,7 +83,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let store = InMemoryRecordDatabase()
         let gate = RenewalGate(store)
         let brain = ScriptedBrain(.success("never"))
-        let (runner, lease) = try await makeRunner(database: gate, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: gate, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { throw CancellationError() }
         try await arm(gate, store)
         let ended = Ended()
@@ -131,7 +131,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let store = InMemoryRecordDatabase()
         let gate = MarkerGate(store)
         let brain = ScriptedBrain(.success("after the stop"))
-        let (runner, lease) = try await makeRunner(database: gate, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: gate, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         _ = try await limbSays("hi", in: store, nonce: "w1")
         gate.arm()
@@ -154,12 +154,12 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let phone = try await log.writer(for: DeviceID("phone"))
         let zero = try await phone.append(.person, "zero", parents: [])
         let a0 = try await log.writer(for: DeviceID("pad")).append(.assistant, "a0", parents: [zero.ref])
-        let first = try await log.writer(for: DeviceID("watch")).append(.person, "first", parents: [a0.ref])
+        let first = try await log.writer(for: DeviceID("watch-1")).append(.person, "first", parents: [a0.ref])
         _ = try await phone.append(.person, "second", parents: [first.ref])
         let db = FeedHidesNewest(base: store, device: "phone")
         #expect(TurnRunner.awaitsReply(try await TurnLog(database: db).feed()))
         let brain = ScriptedBrain(.success("answers only the first"))
-        let (runner, lease) = try await makeRunner(database: db, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: db, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         // Mutant: the pass goes on with the feed's transcript rather than the probe's.
         #expect(try await runner.answerPending(model: .sonnet) == nil)
@@ -172,13 +172,13 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
     @Test func anOwedReplyIsSettledAndTheTurnAnsweredOverTheLogAsReadAfter() async throws {
         let store = InMemoryRecordDatabase()
         let log = TurnLog(database: store)
-        let watch = try await log.writer(for: DeviceID("watch"))
+        let watch = try await log.writer(for: DeviceID("watch-1"))
         let p1 = try await watch.append(.person, "q1", parents: [])
         let a1 = try await log.writer(for: DeviceID("pad")).append(.assistant, "a1", parents: [p1.ref])
         let p2 = try await watch.append(.person, "q2", parents: [a1.ref])
         let brain = ScriptedBrain(.success("r"))
         brain.owes = OwedReply(parents: [a1.ref], nonce: "owed-nonce", text: "owed")
-        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         let reply = try #require(try await runner.answerPending(model: .sonnet))
         let owed = try #require(try await log.read().ordered.first { $0.text == "owed" })
         // Mutant: no read of the log after the owed reply moved it.
@@ -212,7 +212,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
     @Test func wordsSaidUnaskedWaitForTheReplyThePersonIsOwed() async throws {
         let store = InMemoryRecordDatabase()
         let log = TurnLog(database: store)
-        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        let p1 = try await log.writer(for: DeviceID("watch-1")).append(.person, "q1", parents: [])
         let brain = ScriptedBrain(.failure(Refused()), .success("a1"))
         brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
         let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain)
@@ -269,7 +269,8 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
     }
 
     /// Another device's live lease is not taken for unasked words, and is not asked about again on
-    /// every pass: once in `unaskedPause`. When that lease has lapsed the words are written.
+    /// every pass: once in `unaskedPause`. Nor is it taken once it has lapsed: silence moves no
+    /// mind, so the words wait until this device is the one that answers.
     @Test func wordsSaidUnaskedLeaveALiveLeaseAloneAndSeldomAskAfterIt() async throws {
         let inner = InMemoryRecordDatabase(), store = RecordingDatabase(inner: inner), clock = Elapsed()
         let log = TurnLog(database: inner)
@@ -286,10 +287,70 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         #expect(store.leaseFetches == 1)
         #expect(store.saved.isEmpty, "the pad's lease was taken")
         clock.advance(TurnRunner.unaskedPause)
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(store.leaseFetches == 2)
+        #expect(store.saved.isEmpty, "the mind moved with nobody asking")
+        guard case .primary = try await lease.takeOver() else { Issue.record("the take"); return }
         let said = try #require(try await runner.answerPending(model: .sonnet))
         #expect(said.text == "Your tracker is ready.")
         await lease.abandon()
         await pad.abandon()
+    }
+
+    /// This device was the last to answer as the pass asked, and then a pad claims before the pass
+    /// does, and is still there or has lapsed: the mind has moved there, and unasked words do not
+    /// bring it back. Mutant: the claim made without `ifFree`.
+    @Test(arguments: [true, false])
+    func wordsSaidUnaskedClaimNothingFromADeviceThatRanTheMindSinceTheyAsked(lapsed: Bool) async throws {
+        let inner = InMemoryRecordDatabase(), store = Meanwhile(inner), clock = Elapsed()
+        let log = TurnLog(database: inner)
+        let p1 = try await log.writer(for: DeviceID("watch")).append(.person, "q1", parents: [])
+        _ = try await log.writer(for: DeviceID("pad")).append(.assistant, "a1", parents: [p1.ref])
+        let brain = ScriptedBrain(.success("never"))
+        brain.says = UnaskedWords(nonce: "unasked/m1", text: "Your tracker is ready.")
+        let (runner, lease) = try await makeRunner(database: store, brain: brain, clock: clock)
+        guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
+        clock.advance(60)
+        store.afterTheNextLookAtTheLease { try await padRuns(inner, clock, lapses: lapsed) }
+        #expect(try await runner.answerPending(model: .sonnet) == nil)
+        #expect(store.ran, "control: the pad claimed inside the pass")
+        #expect(try await inner.fetch(Lease.recordID).flatMap(Lease.init(record:))?.holder == DeviceID("pad"))
+        #expect(try await log.read().ordered.map(\.text) == ["q1", "a1"])
+        #expect(brain.says != nil, "the words wait")
+        await lease.abandon()
+    }
+
+    /// A pad takes the lease and stops, and the lease lapses when it `lapses`.
+    private func padRuns(_ store: InMemoryRecordDatabase, _ clock: Elapsed, lapses: Bool) async throws {
+        let pad = PrimaryLease(database: store, device: DeviceID("pad"), endpoint: nil, probe: NoSocketProbe(),
+                               now: clock.now, monotonic: clock.uptime, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
+        guard case .primary = try await pad.takeOver() else { Issue.record("the pad should claim"); return }
+        await pad.abandon()
+        if lapses { clock.advance(60) }
+    }
+
+    /// Does something once, after a fetch of the lease was answered and before its caller has the
+    /// answer.
+    private final class Meanwhile: ForwardingDatabase, @unchecked Sendable {
+        typealias Act = @Sendable () async throws -> Void
+        let base: any RecordDatabase
+        private let lock = NSLock()
+        private var act: Act?
+        private var done = false
+        init(_ base: any RecordDatabase) { self.base = base }
+        var ran: Bool { lock.withLock { done } }
+        func afterTheNextLookAtTheLease(_ act: @escaping Act) { lock.withLock { self.act = act } }
+        func fetch(_ ids: [RecordID], through base: any RecordDatabase) async throws -> [RecordID: Record] {
+            let found = try await base.fetch(ids)
+            guard ids.contains(Lease.recordID) else { return found }
+            let due = lock.withLock { () -> Act? in
+                defer { act = nil }
+                if act != nil { done = true }
+                return act
+            }
+            try await due?()
+            return found
+        }
     }
 
     /// The log's fetch by ID fails once the renewal has landed: the pass throws, the brain unasked.
@@ -297,7 +358,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let store = InMemoryRecordDatabase()
         let gate = RenewalGate(store)
         let brain = ScriptedBrain(.success("never"))
-        let (runner, lease) = try await makeRunner(database: gate, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: gate, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         _ = try await limbSays("hi", in: store, nonce: "w1")
         let before = gate.leaseSavesLanded
@@ -313,7 +374,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
 @Suite(.serialized) struct PassReadTests {
     private func limbSays(_ words: String, in store: InMemoryRecordDatabase, nonce: String) async throws {
         let log = TurnLog(database: store)
-        _ = try await log.writer(for: DeviceID("watch")).append(.person, words, continuing: try await log.read(), nonce: nonce)
+        _ = try await log.writer(for: DeviceID("watch-1")).append(.person, words, continuing: try await log.read(), nonce: nonce)
     }
 
     /// A reply comes to be owed while the log is fetched by ID, under a lease held fresh that a
@@ -322,7 +383,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let store = InMemoryRecordDatabase()
         let db = AfterRenewal(store)
         let brain = ScriptedBrain(.success("never"))
-        let (runner, lease) = try await makeRunner(database: db, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: db, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         try await limbSays("hi", in: store, nonce: "w1")
         let first = try #require(try await TurnLog(database: store).read().heads.first)
@@ -348,12 +409,12 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let store = InMemoryRecordDatabase()
         let db = AfterRenewal(store)
         let brain = ScriptedBrain(.success("answer"))
-        let (runner, lease) = try await makeRunner(database: db, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: db, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         let log = TurnLog(database: store)
-        let p0 = try await log.writer(for: DeviceID("watch")).append(.person, "zero", parents: [])
+        let p0 = try await log.writer(for: DeviceID("watch-1")).append(.person, "zero", parents: [])
         let a0 = try await log.writer(for: DeviceID("pad")).append(.assistant, "a0", parents: [p0.ref])
-        _ = try await log.writer(for: DeviceID("watch")).append(.person, "hi", parents: [a0.ref])
+        _ = try await log.writer(for: DeviceID("watch-1")).append(.person, "hi", parents: [a0.ref])
         db.then = { brain.owes = OwedReply(parents: [a0.ref], nonce: "owed-nonce", text: "owed") }
         db.arm()
         _ = try await runner.answerPending(model: .sonnet)
@@ -369,15 +430,15 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
     @Test func aFeedBehindOnThisDevicesOwnNewestTurnIsNotAnswered() async throws {
         let store = InMemoryRecordDatabase()
         let log = TurnLog(database: store)
-        let watch = try await log.writer(for: DeviceID("watch"))
-        let hub = try await log.writer(for: DeviceID("mac-hub"))
+        let watch = try await log.writer(for: DeviceID("watch-1"))
+        let hub = try await log.writer(for: DeviceID("mac-00000000-0000-4000-8000-000000000001"))
         let p1 = try await watch.append(.person, "q1", parents: [])
         let a1 = try await hub.append(.assistant, "a1", parents: [p1.ref], nonce: TurnRunner.replyNonce(for: [p1.ref]))
         _ = try await watch.append(.person, "q2", parents: [a1.ref])
         _ = try await hub.append(.assistant, "x", parents: [a1.ref], nonce: "x")
-        let db = FeedHidesNewest(base: store, device: "mac-hub")
+        let db = FeedHidesNewest(base: store, device: "mac-00000000-0000-4000-8000-000000000001")
         let brain = ScriptedBrain(.success("r"))
-        let (runner, lease) = try await makeRunner(database: db, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: db, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         #expect(try await runner.answerPending(model: .sonnet) == nil)
         #expect(brain.requests.isEmpty)

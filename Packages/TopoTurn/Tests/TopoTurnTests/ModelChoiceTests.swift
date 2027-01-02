@@ -45,7 +45,7 @@ import TopoCoreTesting
     @Test func thePassAsksTheChoiceOnlyWhenItAnswers() async throws {
         let db = InMemoryRecordDatabase()
         let brain = ScriptedBrain(.success("hi"))
-        let (runner, _) = try await makeRunner(database: db, device: "mac-hub", brain: brain)
+        let (runner, _) = try await makeRunner(database: db, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         let asked = Counter()
         #expect(try await runner.answerPending(choosing: { asked.bump(); return .fable }) == nil)
         #expect(asked.value == 0)

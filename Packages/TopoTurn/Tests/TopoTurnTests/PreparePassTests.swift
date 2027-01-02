@@ -13,7 +13,7 @@ import TopoCoreTesting
         let events = Marks()
         let store = LeaseWrites(InMemoryRecordDatabase(), clock: clock, events: events)
         let brain = ScriptedBrain(.success("hello"))
-        let (runner, lease) = try await makeRunner(database: store, device: "mac-hub", brain: brain, clock: clock)
+        let (runner, lease) = try await makeRunner(database: store, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain, clock: clock)
         guard case .primary = try await lease.acquire() else { throw CancellationError() }
         let log = TurnLog(database: store)
         let person = try await log.writer(for: DeviceID("phone")).append(.person, "hi", continuing: try await log.read())
@@ -44,6 +44,22 @@ import TopoCoreTesting
             return
         }
         #expect(askedAt - last <= TurnRunner.askWithin(lease.timing))
+    }
+
+    /// Words said on this device are made ready for as a turn in the log is, unless the brain was
+    /// given them ahead. Mutant: `run` asking with no prepare, so a conversation that came with the
+    /// mind is never gone on with by the first words typed here.
+    @Test func wordsSaidHereArePreparedForUnlessHeardAhead() async throws {
+        let brain = ScriptedBrain(.success("one"), .success("two"))
+        let (runner, _) = try await makeRunner(database: InMemoryRecordDatabase(), brain: brain)
+        brain.duringPrepare = { #expect(brain.requests.isEmpty, "asked before it was ready") }
+        let first = try await runner.run("first", model: .sonnet)
+        #expect(brain.prepared == [[first.person.ref]])
+        brain.duringPrepare = nil
+        brain.hears = true
+        _ = try await runner.run("second", model: .sonnet, known: [first.person, first.assistant])
+        #expect(brain.heard.count == 1)
+        #expect(brain.prepared == [[first.person.ref]])
     }
 }
 

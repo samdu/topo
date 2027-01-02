@@ -43,8 +43,8 @@ struct ScreenTool: Tool {
     /// How long a copy in the guest's home lasts.
     static let copiesLast: TimeInterval = 10 * 60
 
-    /// Follows the login and the role, as `ScreenStore.follow` does, and with the door shut takes
-    /// the copies out of the guest's home too: signed out, or no longer the guest's phone, none of
+    /// Follows the login, as `ScreenStore.follow` does, and with the door shut takes
+    /// the copies out of the guest's home too: signed out, none of
     /// the person's screen stays on it.
     static func follow(owner: Bool, store: ScreenStore?, home: URL) {
         store?.follow(owner: owner)
@@ -141,7 +141,7 @@ struct ScreenTool: Tool {
                         guard try create(data, name, home) == .created else { continue }
                         lines.append(PhoneTool.line(["\(Self.guestHome)/\(Self.folder)/\(name)", Self.stamp(still.time), Self.age(of: still.time, now: now)]))
                     }
-                    // The door goes before the copies do (`follow`), so a sign-out or a demotion that
+                    // The door goes before the copies do (`follow`), so a sign-out that
                     // ran while these were being made is seen here, whichever side of it they landed.
                     copied()
                     guard store.door() == door else {

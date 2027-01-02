@@ -140,7 +140,7 @@ struct MindSection: View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle("Run the mind on this Mac", isOn: Binding(get: { hub.mindOn }, set: { hub.setMind($0) }))
                 .toggleStyle(.switch)
-                .help("This Mac answers your turns while it is awake. Off, the phone answers.")
+                .help("This Mac may run the mind while it is awake, and goes first when you send something. Turning it on starts it here.")
             if hub.mindOn {
                 Picker("Model", selection: $hub.model) {
                     ForEach(ClaudeModel.allCases) { Text($0.displayName).tag($0) }
@@ -181,16 +181,18 @@ struct MindSection: View {
             Label("Fetching Claude Code for this Mac…", systemImage: "arrow.down.circle")
         case .starting?:
             Label("Starting the mind…", systemImage: "circle.dotted")
+        case .standby?:
+            Label("Ready; it starts when you send something", systemImage: "circle")
         case .deferring?:
-            Label("The phone is answering; this Mac takes over when it is done", systemImage: "hourglass")
+            Label("Another device is answering; this Mac takes over when it is done", systemImage: "hourglass")
         case .answering?:
-            Label(hub.mind?.holds == true ? "Answering on this Mac" : "Waiting for the lease; the phone answers",
+            Label(hub.mind?.holds == true ? "Answering on this Mac" : "Another device is running the mind",
                   systemImage: hub.mind?.holds == true ? "brain" : "hourglass")
             if let login = hub.mind?.login, case .signedIn(let summary) = login {
                 Text("Signed in: \(summary)").font(.caption2).foregroundStyle(.secondary)
             }
         case .asleep?:
-            Label("Asleep; the phone answers", systemImage: "moon")
+            Label("Asleep; another device can answer", systemImage: "moon")
         case .stopped(let stop)?:
             VStack(alignment: .leading, spacing: 2) {
                 Label(Self.words(stop), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)

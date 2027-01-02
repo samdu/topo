@@ -435,6 +435,37 @@ func settle() async {
         #expect(third.discarded == 0)
     }
 
+    /// The app died while the sign-out was still at its earlier steps, before `signOut()`.
+    @Test func aSignOutTheAppDiedInBeforeItsLastStepIsFinishedAtTheNextLaunch() async {
+        let cache = cache()
+        cache.save(claudeAI)
+        let first = SignIn(login: FakeLogin(), cache: cache)
+        first.beginSignOut()
+        #expect(first.phase == .signedIn, "the login stands for the steps before its end")
+        let relaunched = FakeLogin()
+        let signIn = SignIn(login: relaunched, cache: cache)
+        #expect(relaunched.discarded == 1)
+        #expect(signIn.phase == .preparing(""))
+        var finished = 0
+        signIn.finishing = {
+            // Suspended, as the guest's forgetting is: the logout and a sign-in wait for it.
+            await settle()
+            #expect(relaunched.loggedOut == 0, "the logout ran before the rest was done")
+            #expect(cache.defaults.bool(forKey: SignIn.signOutOwedKey), "a death here would leave the rest for good")
+            finished += 1
+        }
+        await signIn.loggedOut()
+        #expect(finished == 1)
+        #expect(relaunched.loggedOut == 1)
+        #expect(!cache.defaults.bool(forKey: SignIn.signOutOwedKey))
+        // Nothing owed, nothing run.
+        let third = SignIn(login: FakeLogin(), cache: cache)
+        third.finishing = { finished += 1 }
+        await third.loggedOut()
+        await settle()
+        #expect(finished == 1)
+    }
+
     /// A credential that would not go keeps the sign-out owed, so the next launch takes it away
     /// again; a sign-in after it writes a new one, which nothing then takes away.
     @Test func aSignOutWhoseCredentialWouldNotGoStaysOwedUntilASignIn() async {

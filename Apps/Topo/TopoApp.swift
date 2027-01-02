@@ -15,7 +15,7 @@ struct TopoApp: App {
     @State private var harness: Harness
     @State private var memory: Memory
     @State private var connections: Connections
-    @State private var roleSelector: RoleSelector
+    @State private var arrival: Arrival
     @State private var audio: AudioSession
     @State private var voice: VoiceInput
     @State private var speaker: Speaker
@@ -62,14 +62,20 @@ struct TopoApp: App {
         // What the login's requests uploaded goes with it.
         LoginLife.shared.onEnd { ThreadSampler.shared.clear() }
         // A preview's pictures go with the login.
+        DeviceRecord.follow(.shared)
         PreviewFiles.follow(.shared, home: { GuestResident.homeDirectory })
         GuestResident.shared.booted = { await signIn.refresh() }
         Harness.recordsWhere = { await AppRecords.recordsWhere() }
-        let harness = Harness.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone)
+        let harness = Harness.standard(database: AppRecords.database(), ensureZone: AppRecords.ensureZone,
+                                       carrier: PhoneSessions.carrier(database: AppRecords.database()))
         let mascot = Mascot()
         // The guest answering the chat moves Topo as it works: each turn's events set his pose.
         mascot.follow(harness)
         _harness = State(initialValue: harness)
+        // A login found gone runs no sign-out of the harness's own.
+        LoginLife.shared.onEnd(awaiting: { await harness.letLeaseGo() })
+        // A turn left for a Mac is answered here if the app goes to the background first.
+        GuestResident.shared.handingOff = { harness.answerBeforeLeaving() }
         _mascot = State(initialValue: mascot)
         // What the guest does between the words of each turn, for the transcript's work row.
         let work = TurnWork()
@@ -84,6 +90,9 @@ struct TopoApp: App {
         // them asks for nothing: each permission is asked for by the first call that needs it.
         let connections = Connections()
         _connections = State(initialValue: connections)
+        memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
+            await GuestResident.shared.secrets(connections: store)
+        })
         let broker = PermissionBroker()
         let eventKit = EventKitStore()
         let location = LocationPermission()
@@ -104,7 +113,7 @@ struct TopoApp: App {
             notify,
             ContactsTool(directory: ContactStoreDirectory(), authorizer: ContactsAuthorizer(), broker: broker),
             GitHubTool(store: connections.store, leftBehind: connections.leftBehind),
-            SecretTool(store: connections.store, onePassword: GuestOnePassword(installBound: GuestOnePassword.toolBound), leftBehind: connections.leftBehind,
+            SecretTool(store: connections.store, onePassword: RememberingOnePassword(inner: GuestOnePassword(installBound: GuestOnePassword.toolBound)), leftBehind: connections.leftBehind,
                        requests: connections.secrets),
             LocationTool(locator: CoreLocationLocator(permission: location), authorizer: LocationAuthorizer(permission: location),
                          broker: broker, places: { memory.places }),
@@ -113,7 +122,8 @@ struct TopoApp: App {
             PhotosTool(library: PhotoKitLibrary(), authorizer: PhotosAuthorizer(), broker: broker),
             MusicTool(service: AppleMusicService(), authorizer: MusicAuthorizer(), broker: broker),
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
-            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared),
+            ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared,
+                      agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),
@@ -218,7 +228,7 @@ struct TopoApp: App {
         _shares = State(initialValue: shares)
         // What the composer's `+` attaches goes in by the share store and out by the same drain.
         _attachments = State(initialValue: ComposerAttachments(drain: { await shares.drain() }))
-        // A sign-out, a takeover or a viewer's arrival takes the pictures read for the bubbles.
+        // A sign-out takes the pictures read for the bubbles.
         TurnImages.endWith(.shared)
         ShortcutIntents.drain = { await shares.drain() }
         ShortcutIntents.landed = { [weak harness] in harness?.said($0) ?? false }
@@ -231,11 +241,15 @@ struct TopoApp: App {
         PhoneSurfaces.install()
         // Built now so its sign-out hook is registered in every process, scene or none.
         _ = ActivityKeeper.shared
-        // The Live Activities are the login's: ended with the slots at a sign-out, a takeover or
-        // a viewer's arrival.
-        _roleSelector = State(initialValue: RoleSelector(database: AppRecords.database(),
-                                                         isSignedIn: { LoginCache.standard.isSignedIn },
-                                                         ensureZone: AppRecords.ensureZone))
+        // The Live Activities are the login's: ended with the slots at a sign-out.
+        harness.runsMind = { LoginCache.standard.isSignedIn }
+        let arrival = Arrival(database: AppRecords.database())
+        _arrival = State(initialValue: arrival)
+        // A sign-out the last process died in. Every teardown is registered by here.
+        let owed = SignOut.ofApp(signIn: signIn, memory: memory, connections: connections, forgetHarness: {
+            if arrival.others == false { await harness.forget() } else { await harness.forgetGuest() }
+        })
+        signIn.finishing = { await owed.finish() }
         let audio = AudioSession()
         if ProcessInfo.processInfo.arguments.contains("--stay-awake") {
             audio.wantScreenAwake(true, for: .profiling)
@@ -332,7 +346,7 @@ struct TopoApp: App {
     /// The turn `TOPO_DEBUG_SEND` asks for, in a debug build. Nothing at all in a release one.
     private func debugTurn() async {
         #if DEBUG
-        await DebugRun.send(with: harness, mascot: mascot, role: roleSelector)
+        await DebugRun.send(with: harness, mascot: mascot)
         #endif
     }
 
@@ -387,15 +401,15 @@ struct TopoApp: App {
 
     /// The app: the chat and everything the scene's phases drive.
     private var chat: some View {
-        RootView().environment(signIn).environment(harness).environment(roleSelector)
+        RootView().environment(signIn).environment(harness).environment(arrival)
             .environment(voice).environment(speaker).environment(conversation).environment(memory).environment(mascot).environment(work)
             .environment(connections).environment(attachments)
             // An image a turn carries is drawn from the guest's home, which is on this phone; the
             // root hands it to the signed-in chat alone (`RootView`).
             .environment(\.turnImageFiles, TurnImageFiles(data: { ShareInbox.imageData($0) }))
             // What every view draws with, which is the vault's `look.json` read onto the
-            // compiled look. It is worn here rather than on the chat so that the first run,
-            // the sign-in and the viewer screen are drawn by the same document; the memory
+            // compiled look. It is worn here rather than on the chat so that the first run
+            // and the sign-in are drawn by the same document; the memory
             // reads it after each sync, so a look the mind wrote is worn from the next one
             // with no relaunch.
             .wearing(memory)
@@ -413,7 +427,7 @@ struct TopoApp: App {
                 RemoteCallRunner.shared.follow(signedIn: phase == .signedIn)
                 defaultSurface.follow(from: was, to: phase, latest: harness.turns.last { $0.role == .assistant })
                 controlDefaults.follow(from: was, to: phase)
-                shares.follow(from: was, to: phase, guestIsHere: roleSelector.role == .primary)
+                shares.follow(from: was, to: phase, guestIsHere: phase == .signedIn)
                 guard phase == .signedIn else { return }
                 Task { try? await NotePush.ensureSubscription() }
                 Task { await RemotePushes.ensureSubscriptions() }
@@ -428,10 +442,13 @@ struct TopoApp: App {
                     try? await SurfacePush.ensureSubscription()
                 }
             }
-            .onChange(of: roleSelector.role == .primary && signIn.phase == .signedIn, initial: true) { _, owner in
+            .onChange(of: signIn.phase == .signedIn, initial: true) { _, owner in
                 // A screen share is taken only where the guest lives, and its stills go with
-                // the login or the role.
+                // the login.
                 ScreenTool.follow(owner: owner, store: ScreenStore.shared(), home: GuestResident.homeDirectory)
+                // The person's other devices learn that this one could run the mind; that it no
+                // longer can, they learn by the login's teardown (`DeviceRecord.follow`).
+                if owner { Task { await DeviceRecord.keep() } }
                 // An image or a file can be shared only where the guest's home is.
                 if signIn.phase == .signedIn { shares.follow(from: .signedIn, to: .signedIn, guestIsHere: owner) }
             }
@@ -439,9 +456,12 @@ struct TopoApp: App {
                 // Said in the audio log beside the interruption the lock posts, so a run says
                 // which of the two the lock reached first.
                 AudioLog.say("scene \(phase)")
+                harness.inFront = phase != .background
                 audio.warmRecord(phase == .active)
                 if phase == .active {
                     Perf.mark("scene.active")
+                    // The person's other devices learn this one is here, and when.
+                    Task { await DeviceRecord.keep() }
                     // A hub's call written while Topo was away, if it is still in time.
                     Task { await RemoteCallRunner.shared.check(via: "front") }
                     Task { await widgetCues.drain() }

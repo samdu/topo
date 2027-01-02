@@ -61,6 +61,10 @@ public final class SignIn {
     /// Told, in a line for the log, that a refresh ended the login on a status it did not accept,
     /// with the status's summary and the credential's state (`ClaudeLogin.credential`).
     public var refused: (@MainActor (String) -> Void)?
+    /// What a sign-out the app died in left of the login beside its credential, run once at the
+    /// launch that finds one owed: in the queue, before the logout that settles it, so a second
+    /// death leaves it owed and no sign-in starts before it is done. Set as the app is made.
+    public var finishing: (@MainActor () async -> Void)?
     public private(set) var sheet: Sheet?
     /// A phone signed in under the login before Claude Code's own: the sign-in screen says why it
     /// asks again, until the next sign-in.
@@ -94,7 +98,10 @@ public final class SignIn {
             login.discardCredential()
         }
         phase = cache.isSignedIn ? .signedIn : .preparing("")
-        if owed { enqueueLogout() }
+        if owed {
+            enqueue { [weak self] in await self?.finish() }
+            enqueueLogout()
+        }
     }
 
     /// Runs `work` after everything already queued.
@@ -105,6 +112,8 @@ public final class SignIn {
             await work()
         }
     }
+
+    private func finish() async { await finishing?() }
 
     private var signOutOwed: Bool { cache.defaults.bool(forKey: Self.signOutOwedKey) }
 
@@ -274,6 +283,12 @@ public final class SignIn {
         guard case .approving = phase else { return }
         endAttempt()
         phase = .idle
+    }
+
+    /// A sign-out has begun: the login still stands for what ends before it, and one the app does
+    /// not live to finish is finished at the next launch.
+    public func beginSignOut() {
+        cache.defaults.set(true, forKey: Self.signOutOwedKey)
     }
 
     /// Lets go of the login: nothing counts as signed in from this call, and Claude Code's own

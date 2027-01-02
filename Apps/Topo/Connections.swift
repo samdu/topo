@@ -84,8 +84,9 @@ final class Connections {
     let leftBehind: ConnectionsLeftBehind
     /// The `topo secret` requests in flight, which a clear of the 1Password token ends.
     let secrets: SecretRequests
-    /// Clears the credentials the controls' requests name (`topo control secret`) and the Things'
-    /// keys (`ThingKeys`), which go with the connections' tokens.
+    /// Clears the credentials the controls' requests name (`topo control secret`), the Things' keys
+    /// (`ThingKeys`) and the values the guest was answered (`AnsweredSecrets`), which go with the connections'
+    /// tokens, and the Things' agents in the guest's home, whose transcripts have those in them.
     private let clearControlSecrets: @Sendable () throws -> Void
     private var generation = 0
     private var task: Task<Void, Never>?
@@ -94,17 +95,21 @@ final class Connections {
     private var onePasswordGeneration = 0
     private var onePasswordTask: Task<Void, Never>?
 
+    /// What the person or the guest gave the app under this login, gone from this device, each tried
+    /// whatever the others answered. The transcripts go first: nothing keeps one with what is in it no
+    /// longer known (`ThingAgents.keep`).
+    nonisolated static func clearGiven(home: URL = GuestResident.homeDirectory) throws {
+        let all = [Result { try ThingAgents(home: home, secrets: { nil }).forget() }, Result { try ThingKeys.clearHere() },
+                   Result { try AnsweredSecrets.shared.forget() }, Result { try ControlSecrets().clearAll() }]
+        for one in all { try one.get() }
+    }
+
     init(store: ConnectionStore = KeychainConnectionStore(), flow: GitHubConnecting = GitHubDeviceFlow(),
          onePassword: OnePasswordRunning = GuestOnePassword(), pasteboard: Pasteboard = SystemPasteboard(),
          copy: @escaping @MainActor (String) -> Void = { UIPasteboard.general.string = $0 },
          browser: Browser = WebAuthBrowser(), leftBehind: ConnectionsLeftBehind = ConnectionsLeftBehind(),
          secrets: SecretRequests = SecretRequests(),
-         clearControlSecrets: @escaping @Sendable () throws -> Void = {
-             // Each is tried whatever the other answered.
-             let things = Result { try ThingKeys.clearHere() }
-             try ControlSecrets().clearAll()
-             try things.get()
-         }) {
+         clearControlSecrets: @escaping @Sendable () throws -> Void = { try Connections.clearGiven() }) {
         self.store = store
         self.flow = flow
         self.op = onePassword
@@ -116,7 +121,7 @@ final class Connections {
         self.clearControlSecrets = clearControlSecrets
         github = .disconnected
         self.onePassword = .disconnected
-        // A clear refused before, at a sign-out, a takeover or a demotion, is tried again at each
+        // A clear refused before, at a sign-out, is tried again at each
         // launch, since until it succeeds the tokens there are a login's that is gone. So is the
         // first launch of an install: the keychain outlives an uninstall and the app's defaults do
         // not, so a token found then is an earlier install's, and whose login it was is unknown.
@@ -382,10 +387,10 @@ final class Connections {
         }
     }
 
-    /// Every connection forgotten on this device, and every control secret, for a sign-out, a
-    /// demotion or a takeover: the generation moves first, so nothing in flight can save behind the
-    /// clear. A token synced from the person's other devices stays theirs (`clearHere`): a takeover
-    /// is a new phone taking the place of this one, and a sign-out here is not a disconnect there,
+    /// Every connection forgotten on this device, and every control secret, for a
+    /// sign-out: the generation moves first, so nothing in flight can save behind the
+    /// clear. A token synced from the person's other devices stays theirs (`clearHere`):
+    /// a sign-out here is not a disconnect there,
     /// so the row then says what still stands. A keychain that refuses the clear is said on the row
     /// rather than shown as disconnected, and either refusal is said on the sign-in screen
     /// (`unforgotten`).
@@ -421,7 +426,7 @@ final class Connections {
             try clearControlSecrets()
             leftBehind.controlSecrets = nil
         } catch {
-            leftBehind.controlSecrets = "the controls' secrets or the Things' keys could not be removed from this phone's keychain: \(error)"
+            leftBehind.controlSecrets = "the controls' secrets, the Things' keys, their agents' transcripts or what Topo read from 1Password could not be removed from this phone: \(error)"
         }
         sayUnforgotten()
     }

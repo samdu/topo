@@ -232,29 +232,6 @@ final class ControlCueTests: XCTestCase {
         XCTAssertGreaterThan(document.revision, written)
     }
 
-    /// The far end of a takeover takes the surfaces as a sign-out does: a slot the mind wrote
-    /// draws "Sign in", and a tap on it at the revision it was drawn from runs nothing.
-    func testATakeoverLeavesNoControlToRun() async throws {
-        let db = InMemoryRecordDatabase()
-        let harness = harness(db, defaults: makeDefaults(), transport: ScriptedTransport(), ensureZone: { throw Unexpected() })
-        await harness.refresh()
-        defaults().follow(from: .idle, to: .signedIn)
-        let revision = try set("button-1", #"{"title": "Feed", "action": {"kind": "run", "topo": ["notify", "Feed"]}}"#)
-        let notify = RecordingTool()
-        let store = store
-        let reloader = SurfaceReloader(reloadKind: { _ in }, reloadEverything: {}, reloadControlKind: { _ in },
-                                       reloadEveryControl: {}, schedule: { _, _ in })
-        let takeover = Takeover(moveEpoch: {}, forgetShares: {}, demoteHarness: {}, acceptDemotion: {}, stopSpeaking: {}, forgetMemory: {},
-                                runTeardowns: {}, forgetSurfaces: { reloader.forget(store, because: .signOut) }, forgetConnections: {}, forgetLogin: {})
-        await takeover.act()
-        XCTAssertTrue(ControlValue.read(slot: "button-1", store: store).signedOut)
-        XCTAssertEqual(ControlValue.read(slot: "button-1", store: store).title, "Sign in")
-        let answer = await taps(harness, tools: [notify]).controlTapped(slot: "button-1", revision: revision, turningOn: nil)
-        XCTAssertEqual(answer, .foreground)
-        XCTAssertEqual(notify.calls, [], "a control ran after the takeover")
-        XCTAssertEqual(store.taps(), [])
-    }
-
     /// A turn control pressed with Topo killed launches the app for the intent before any screen
     /// has read the log. The tap's own drain reads it and sends the turn.
     func testAColdBackgroundTurnIsSent() async throws {

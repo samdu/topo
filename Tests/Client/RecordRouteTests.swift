@@ -255,24 +255,21 @@ final class RecordRouteTests: XCTestCase {
         }
     }
 
-    /// The role at first launch on the journal: no lease to read, so the phone stakes the first
-    /// claim and is primary, and a relaunch finds its own lease.
+    /// The first look on the journal: nobody else has Topo, and the install has decided its route.
     @MainActor
-    func testANoAccountPhoneIsPrimaryAndStaysSoAcrossARelaunch() async throws {
+    func testANoAccountPhoneFindsNoOtherDevice() async throws {
         let suite = "topo.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        let me = DeviceID("ios-test")
-        let r = RecordRoute(file: file, decided: { RoleSelector.hasDecided(UserDefaults(suiteName: suite)!) },
+        let r = RecordRoute(file: file, decided: { Arrival.hasDecided(UserDefaults(suiteName: suite)!) },
                             account: { .noAccount })
-        let selector = RoleSelector(database: RoutedRecordDatabase(route: r, cloud: InMemoryRecordDatabase()),
-                                    device: me, defaults: defaults, isSignedIn: { false }, ensureZone: {})
-        await selector.decide()
-        XCTAssertEqual(selector.role, .primary)
-        XCTAssertNil(selector.trouble)
-        XCTAssertTrue(RoleSelector.hasDecided(defaults))
-        let relaunched = try LocalRecordDatabase(file: file)
-        let record = try await relaunched.fetch(Lease.recordID)
-        XCTAssertEqual(Lease(record: try XCTUnwrap(record))?.holder, me)
+        let arrival = Arrival(database: RoutedRecordDatabase(route: r, cloud: InMemoryRecordDatabase()),
+                              device: DeviceID("ios-test"), defaults: defaults)
+        await arrival.look()
+        XCTAssertEqual(arrival.others, false)
+        XCTAssertNil(arrival.trouble)
+        XCTAssertTrue(Arrival.hasDecided(defaults))
+        let store = try await r.store()
+        XCTAssertEqual(store, .local)
     }
 
     /// A journal that fails to open and then opens, with many callers waiting and retrying, is
@@ -321,37 +318,22 @@ final class RecordRouteTests: XCTestCase {
         }
     }
 
-    /// A journal that would not open is not the login's evidence: the role stays undecided with
-    /// the journal's words, and nothing sends the phone to CloudKit.
+    /// A journal that would not open decides nothing: the screen has the journal's words, and
+    /// nothing sends the phone to CloudKit.
     @MainActor
-    func testAJournalThatWillNotOpenDecidesNoRoleEvenSignedIn() async throws {
+    func testAJournalThatWillNotOpenDecidesNothing() async throws {
         try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: folder)
         let suite = "topo.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        let r = RecordRoute(file: file, decided: { RoleSelector.hasDecided(UserDefaults(suiteName: suite)!) },
+        let r = RecordRoute(file: file, decided: { Arrival.hasDecided(UserDefaults(suiteName: suite)!) },
                             account: { .noAccount })
-        let selector = RoleSelector(database: RoutedRecordDatabase(route: r, cloud: InMemoryRecordDatabase()),
-                                    device: DeviceID("ios-test"), defaults: defaults, isSignedIn: { true }, ensureZone: {})
-        await selector.decide()
-        XCTAssertNil(selector.role)
-        XCTAssertFalse(RoleSelector.hasDecided(defaults))
-        XCTAssertEqual(selector.trouble?.hasPrefix("Topo couldn't read or write the conversation"), true, selector.trouble ?? "nil")
-    }
-
-    /// On the journal a phone that is signed in is primary by its first claim, as on CloudKit.
-    @MainActor
-    func testASignedInNoAccountPhoneIsPrimary() async throws {
-        let suite = "topo.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        let r = RecordRoute(file: file, decided: { RoleSelector.hasDecided(UserDefaults(suiteName: suite)!) },
-                            account: { .noAccount })
-        let selector = RoleSelector(database: RoutedRecordDatabase(route: r, cloud: InMemoryRecordDatabase()),
-                                    device: DeviceID("ios-test"), defaults: defaults, isSignedIn: { true }, ensureZone: {})
-        await selector.decide()
-        XCTAssertEqual(selector.role, .primary)
-        let store = try await r.store()
-        XCTAssertEqual(store, .local)
+        let arrival = Arrival(database: RoutedRecordDatabase(route: r, cloud: InMemoryRecordDatabase()),
+                              device: DeviceID("ios-test"), defaults: defaults)
+        await arrival.look()
+        XCTAssertNil(arrival.others)
+        XCTAssertFalse(Arrival.hasDecided(defaults))
+        XCTAssertEqual(arrival.trouble?.hasPrefix("Topo couldn't read or write the conversation"), true, arrival.trouble ?? "nil")
     }
 
     /// A refusal for want of an account is said as that, not as a refusal.

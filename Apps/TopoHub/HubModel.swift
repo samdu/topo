@@ -94,6 +94,10 @@ final class HubModel {
     private let mindConfiguration: NativeBrain.Configuration
     private let launch: HubLaunch
     private var hubMind: HubMind?
+    /// The mind's brain, for a phone that takes the mind and its conversation (`NativeBrain.handOver`).
+    private var brain: NativeBrain?
+    /// Where the conversation a phone sends ahead waits (`docs/hub.md`, *The conversation's own file*).
+    private nonisolated let shelf: SessionShelf
     /// The hourly sweep of the reply pictures past their retention (`ReplyPictures.keepSweeping`).
     private var pictureSweep: Task<Void, Never>?
     private var mindSwitch: MindSwitch?
@@ -153,6 +157,7 @@ final class HubModel {
             if let silence = launch.controls?.silence { configuration.silenceBound = silence }
             mindConfiguration = configuration
         }
+        shelf = SessionShelf(folder: mindRoot.appending(path: "moved-session", directoryHint: .isDirectory))
         signInCommand = "CLAUDE_CONFIG_DIR='\(mindConfiguration.configDirectory?.path ?? "")' \(mindConfiguration.claude.path) auth login --claudeai"
         directory = DeviceDirectory(database: database)
         let log = TurnLog(database: database)
@@ -248,8 +253,13 @@ final class HubModel {
         MindSwitch.keep(on, key: launch.switchKey)
         Self.log.notice("mind switched \(on ? "on" : "off", privacy: .public)")
         writeStatus()
-        Task { await followSwitch() }
+        Task {
+            await followSwitch()
+            try? await directory.touch(device, at: Date(), signedIn: couldAnswer)
+        }
     }
+
+    private var couldAnswer: Bool { MindLogin.couldAnswer(on: mindOn, login: mind?.login) }
 
     /// Brings the mind to the switch the defaults hold, which a shell may have set: at launch once
     /// the mind is made, at every refresh, and at SIGUSR1.
@@ -307,8 +317,8 @@ final class HubModel {
         await hubMind.shutdown(stopping: inbox)
     }
 
-    /// Sleep stops the mind's loop and lets the lease go before the Mac sleeps; wake takes it
-    /// over again. The sleep's work is waited for, a bounded moment, on the notification's own
+    /// Sleep stops the mind's loop and lets the lease go before the Mac sleeps; a wake has it
+    /// stand by. The sleep's work is waited for, a bounded moment, on the notification's own
     /// thread, so the lease is abandoned before the system goes on to sleep.
     private func watchSleep() {
         let center = NSWorkspace.shared.notificationCenter
@@ -386,6 +396,7 @@ final class HubModel {
                 Self.log.notice("hub channel's public endpoint now \(self.portMapping.endpoint ?? "none", privacy: .public)")
             }
             await saveNudgeKey()
+            shelf.clear(olderThan: SessionShelf.keptFor)
             await followSwitch()
             await refreshLease()
             handshakesFailed = await server?.handshakesFailed ?? 0
@@ -436,7 +447,15 @@ final class HubModel {
             }, stepped: { [weak self] holder, epoch, mark, id in
                 guard let self else { return nil }
                 return await self.stepped(holder, epoch: epoch, mark: mark, id: id)
-            }, stepsAllowed: { Self.streamsNow })
+            }, stepsAllowed: { Self.streamsNow }, sessions: .init(held: { [weak self] head in
+                // Kept whether or not this Mac holds the lease, for when it takes the mind; not with
+                // the mind off, when it never will.
+                guard let self, await self.mindOn else { return nil }
+                return self.shelf.held(of: head)
+            }, keep: { [weak self] head, start, rest, results in
+                guard let self, await self.mindOn else { return false }
+                return self.shelf.keep(head, from: start, rest: rest, results: results)
+            }, fetch: { [weak self] in await self?.brain?.handOver() }))
             port = try await server.start()
             nudgeKey = key.on(port: await server.securePort ?? 0)
             // The router's mapping before the key's first save, so a phone that reads this
@@ -457,23 +476,13 @@ final class HubModel {
         let endpoints = HubIdentity.addresses().map { "\($0):\(port ?? 0)" }
         let record = try await directory.register(Device(
             id: device, name: name, kind: .mac, publicKey: publicKey,
-            endpoints: endpoints, registeredAt: Date(), seenAt: Date()))
+            endpoints: endpoints, registeredAt: Date(), seenAt: Date(), signedIn: couldAnswer))
         pairingCode = PairingCode(record)
         if tools == nil, store == .cloudKit {
             let directory = directory
             let records = database
-            // The directory holds the devices that registered (the Macs, the surfaces). A phone or
-            // a pad is known by its role record, and the primary among them is "the phone".
-            let everyDevice: @Sendable () async -> [Device] = {
-                var all = (try? await directory.all()) ?? []
-                let roles = ((try? await records.records(ofType: DeviceRole.recordType)) ?? []).compactMap(DeviceRole.init(record:))
-                for role in roles where !all.contains(where: { $0.id == role.device }) && role.device.rawValue.hasPrefix("ios-") {
-                    all.append(Device(id: role.device, name: role.role == .primary ? "the primary phone" : "a viewer",
-                                      kind: role.role == .primary ? .phone : .pad, publicKey: "", endpoints: [],
-                                      registeredAt: role.at, seenAt: role.at))
-                }
-                return all
-            }
+            // Every device registers itself, and "the phone" is the one last seen.
+            let everyDevice: @Sendable () async -> [Device] = { (try? await directory.all()) ?? [] }
             let token = ToolService.newToken()
             // The Mac's own calendar and reminders, which an inbox source can read (`HubTools.skill`).
             // Making them asks for nothing: the first call of each raises macOS's prompt.
@@ -513,7 +522,7 @@ final class HubModel {
                 })),
                 // `op` on this Mac, with the token read from the keychain at each call; the hub has
                 // no sign-out whose refused clear would stand (`refusal`).
-                secret: SecretTool(store: connections.store, onePassword: MacOnePassword(), refusal: { nil },
+                secret: SecretTool(store: connections.store, onePassword: RememberingOnePassword(inner: MacOnePassword()), refusal: { nil },
                                    requests: connections.secrets, connectIn: SecretTool.hub)
             ), token: token, bound: .seconds(190))
             let port = try await service.start()
@@ -614,6 +623,10 @@ final class HubModel {
             ReplyPictures(root: made.workingDirectory, database: $0, zone: $0, device: device)
         }
         made.pictures = pictures
+        made.shelf = shelf
+        made.secrets = { [weak self, store = connections.store] in
+            await HubSecrets.held(connections: store, tools: await self?.tools?.token)
+        }
         if let pictures {
             pictureSweep?.cancel()
             pictureSweep = Task { await pictures.keepSweeping() }
@@ -621,9 +634,11 @@ final class HubModel {
         let configuration = made
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
+        let brain = NativeBrain(configuration)
+        self.brain = brain
         let mind = HubMind(
-            database: database, device: device, endpoint: endpoint, probe: SocketLeaseProbe(),
-            brain: NativeBrain(configuration),
+            database: database, device: device, endpoint: endpoint, probe: HolderProbe(for: device),
+            brain: brain,
             login: { await MindLogin.check(configuration) },
             prepare: { try MindHome.prepare(work: work, config: config) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,
@@ -677,7 +692,7 @@ final class HubModel {
     }
 
     func refreshDevices() async {
-        try? await directory.touch(device, at: Date())
+        try? await directory.touch(device, at: Date(), signedIn: couldAnswer)
         if let all = try? await directory.all() { devices = all }
         lanFailure = await presence.failure
     }

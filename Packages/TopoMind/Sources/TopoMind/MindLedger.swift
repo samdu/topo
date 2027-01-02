@@ -7,6 +7,7 @@ struct MindCoverage: Codable, Equatable, Sendable {
     private(set) var runs: [String: [ClosedRange<Int64>]] = [:]
 
     init() {}
+    init(runs: [String: [ClosedRange<Int64>]]) { self.runs = runs }
     init(_ refs: some Sequence<TurnRef>) { insert(refs) }
 
     func contains(_ ref: TurnRef) -> Bool {
@@ -45,6 +46,26 @@ struct MindLedger: Codable, Equatable, Sendable {
     /// The files brought into the mind's home for turns (`MindAttachments`), by the turn's nonce;
     /// optional, so a ledger written before there were any still reads.
     var files: [String: File]?
+    /// The conversation left for one another device sent (`NativeBrain.takeUp`), kept until that one
+    /// has answered: gone back to when its first turn here ends any other way.
+    var previous: Previous?
+    /// The id another device's conversation was placed here under, while it is one of these.
+    var placed: String?
+
+    struct Previous: Codable, Equatable, Sendable {
+        var session: String?
+        var seen: MindCoverage
+        /// It was another device's too: nothing but this names its file.
+        var placed: String?
+    }
+
+    /// The conversation another device sent has answered, so it is this mind's. Returns the id of one
+    /// no record names any more.
+    mutating func settle() -> String? {
+        guard let left = previous, pending?.state == .answered else { return nil }
+        previous = nil
+        return left.placed
+    }
 
     /// One file placed in the mind's home from its record (`TurnAttachment`).
     struct File: Codable, Equatable, Sendable {

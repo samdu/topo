@@ -103,6 +103,12 @@ public actor NativeBrain: Brain {
         /// nil sends none.
         public var pictures: ReplyPictures?
 
+        /// Where the conversation another device sent waits for this mind to take it up, and every key
+        /// and token this Mac holds, nil when one cannot be read. The hub sets both; without them no
+        /// conversation is taken up, and none is handed over.
+        public var shelf: SessionShelf?
+        public var secrets: (@Sendable () async -> [String]?)?
+
         public static let defaultClaude = URL(fileURLWithPath: NSHomeDirectory()).appending(path: ".local/bin/claude")
 
         public init(workingDirectory: URL, configDirectory: URL?, stateDirectory: URL? = nil,
@@ -156,6 +162,9 @@ public actor NativeBrain: Brain {
 
     private let configuration: Configuration
     private let file: URL
+    /// Where Claude Code keeps this mind's conversations.
+    private let sessions: SessionFolder?
+    private let packer = SessionPacker()
     private var ledger = MindLedger()
     private var loaded = false
     private var unread: String?
@@ -206,6 +215,9 @@ public actor NativeBrain: Brain {
     public init(_ configuration: Configuration) {
         self.configuration = configuration
         file = configuration.stateDirectory.appending(path: "mind.json")
+        sessions = configuration.configDirectory.map {
+            SessionFolder(root: $0, workingDirectory: configuration.workingDirectory.resolvingSymlinksInPath().path(percentEncoded: false))
+        }
         do {
             ledger = try MindLedger.load(file)
             loaded = true
@@ -224,7 +236,12 @@ public actor NativeBrain: Brain {
         guard readLedger() else { throw NativeBrainError.ledgerUnreadable(unread ?? "unknown") }
         let model = ClaudeModel.effective(request.model).rawValue
 
-        // The input outstanding is reconciled first.
+        // The input outstanding is reconciled first. One the conversation another device sent was
+        // given and never answered, by a process that is gone, is an end as any other (`goingBack`).
+        if ledger.previous != nil, let pending = ledger.pending, pending.state != .answered,
+           resident.map({ $0.stalled || $0.process.hasExited || !$0.sent.contains(pending.input) }) ?? true {
+            goBack()
+        }
         if let pending = ledger.pending {
             if pending.nonce == request.nonce {
                 switch pending.state {
@@ -237,8 +254,9 @@ public actor NativeBrain: Brain {
                 case .sent, .received:
                     if let resident, !resident.stalled, !resident.process.hasExited, resident.sent.contains(pending.input) {
                         // Still with the process that has it: listened to again, not sent again.
-                        let reply = try await listen(pending.input, begun: pending.state == .received, to: resident.process,
-                                                     epoch: epoch, model: model)
+                        let reply = try await goingBack(epoch: epoch) {
+                            try await listen(pending.input, begun: pending.state == .received, to: resident.process, epoch: epoch, model: model)
+                        }
                         await configuration.pictures?.take(reply.text, nonce: request.nonce)
                         return reply
                     }
@@ -296,14 +314,15 @@ public actor NativeBrain: Brain {
             // of a line in it: the next turn starts another process rather than write to this one.
             if resident?.process === process { resident?.stalled = true }
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            throw NativeBrainError.failed(String(describing: error))
+            // One that ends Claude Code before it reads is an end of its turn too.
+            return try await goingBack(epoch: epoch) { throw NativeBrainError.failed(String(describing: error)) }
         }
         // The process has the input from here, whatever stops this turn: recorded before the
         // cancel is looked at, so a retry listens for it rather than send it again.
         if resident?.process === process { resident?.sent.insert(id) }
         stages?(.written)
         try current(epoch)
-        let reply = try await listen(id, begun: false, to: process, epoch: epoch, model: model)
+        let reply = try await goingBack(epoch: epoch) { try await listen(id, begun: false, to: process, epoch: epoch, model: model) }
         // The pictures the reply names are read before it is handed back to be appended.
         await configuration.pictures?.take(reply.text, nonce: request.nonce)
         return reply
@@ -365,7 +384,11 @@ public actor NativeBrain: Brain {
     /// standing as it was is the file, with nothing fetched; one whose record was let go and that
     /// is gone or changed is said gone. A turn the conversation has seen keeps what it was found
     /// to be this run; one it has not is asked of iCloud again until its file is placed.
+    ///
+    /// Before that the conversation another device sent is taken up, when it is the better one to
+    /// go on with (`takeUp`).
     public func prepare(_ answering: [Turn], context: [Turn]) async {
+        await takeUp(context)
         guard let fetch = configuration.attachments, readLedger() else { return }
         let epoch = self.epoch
         // `answer` first counts an input the conversation took up and never answered, which can
@@ -461,16 +484,21 @@ public actor NativeBrain: Brain {
 
     public func forget() async {
         epoch += 1
+        configuration.shelf?.clear()
+        await packer.forget()
         brought = [:]
         letGo = []
         let gone = resident
         resident = nil
+        let placed = readLedger() ? [ledger.placed, ledger.previous?.placed].compactMap { $0 } : []
         ledger = MindLedger()
         loaded = true
         unread = nil
         lastFailure = nil
         try? FileManager.default.removeItem(at: file)
         if let gone { _ = await gone.process.terminate() }
+        // Once nothing writes them: no record names them any more.
+        for session in placed { sessions?.remove(session) }
     }
 
     public func describe() async -> String { describe(reasons: true) }
@@ -539,6 +567,98 @@ public actor NativeBrain: Brain {
         }
         await shutdown()
         return true
+    }
+
+    /// This mind's conversation for another device to go on with (`SessionMove`), with no key or token
+    /// this Mac holds in it. Nil while a turn is with Claude Code or its reply is still to be written,
+    /// when there is no conversation, and when the keys to leave out cannot be read.
+    public func handOver() async -> SessionMove? {
+        guard let secrets = configuration.secrets, let sessions, !busy, readLedger(), ledger.pending == nil,
+              let session = ledger.session else { return nil }
+        let epoch = self.epoch
+        await take()
+        defer { release() }
+        let seen = ledger.seen.runs
+        guard self.epoch == epoch, let transcript = sessions.transcript(of: session) else { return nil }
+        let results = sessions.results(of: session)
+        // The transcript first, so a value answered meanwhile is not in it and unknown.
+        guard let held = await secrets() else {
+            Perf.mark("hub.session.handOver refused keysUnread")
+            return nil
+        }
+        let move = await packer.pack(session: session, at: sessions.at(session), seen: seen, transcript: transcript, results: results, secrets: held)
+        return self.epoch == epoch ? move : nil
+    }
+
+    /// Goes on with the conversation another device sent, in place of this Mac's own, when it has
+    /// been told more of `context`, the log as it stands: this Mac's then has less to be told. Not
+    /// while an input is outstanding, which is this conversation's. One that is no better is let go.
+    /// It is placed under an id of its own, so the ledger's save is the one change; what was here
+    /// stands in `MindLedger.previous` until the new one has answered.
+    private func takeUp(_ context: [Turn]) async {
+        guard let shelf = configuration.shelf, let sessions, shelf.head() != nil, readLedger(), ledger.pending == nil else { return }
+        let epoch = self.epoch
+        await take()
+        defer { release() }
+        guard self.epoch == epoch, !Task.isCancelled, ledger.pending == nil, let head = shelf.head() else { return }
+        let refs = context.map(\.ref)
+        let own = ledger.session == nil ? refs.count + 1 : refs.reduce(0) { $0 + (ledger.seen.contains($1) ? 0 : 1) }
+        guard head.unseen(refs) < own, let move = shelf.load(), move.head == head else {
+            Perf.mark("hub.session.takeUp own")
+            return shelf.clear()
+        }
+        // The process on this Mac's own conversation writes no more of it.
+        guard await shutdown(), self.epoch == epoch else { return }
+        let before = ledger
+        do {
+            let session = try sessions.place(move)
+            // One sent that never answered is not what to go back to.
+            ledger.previous = before.previous ?? .init(session: before.session, seen: before.seen, placed: before.placed)
+            ledger.session = session
+            ledger.placed = session
+            ledger.seen = MindCoverage(runs: head.seen)
+            do { try save() } catch {
+                sessions.remove(session)
+                throw error
+            }
+            if before.previous != nil, let unanswered = before.placed { sessions.remove(unanswered) }
+            Perf.mark("hub.session.takeUp moved bytes=\(move.transcript.count)")
+        } catch {
+            ledger = before
+            Perf.mark("hub.session.takeUp failed")
+        }
+        shelf.clear()
+    }
+
+    /// A turn of the conversation another device sent that has never answered here: any end but an
+    /// answer may be the conversation's own doing (one that cannot be read, or that ends Claude Code
+    /// or silences it), so it is left for this Mac's own. A cancel, a forgetting and a login that
+    /// failed say nothing of it.
+    private func goingBack(epoch: Int, _ turn: () async throws -> Reply) async throws -> Reply {
+        do { return try await turn() } catch {
+            var counts = ledger.previous != nil && !(error is CancellationError) && !Task.isCancelled
+            if case NativeBrainError.notSignedIn = error { counts = false }
+            guard counts else { throw error }
+            await shutdown()
+            try current(epoch)
+            goBack()
+            throw error
+        }
+    }
+
+    /// Back to this Mac's own conversation, whose file nothing has touched: what an input told the
+    /// one sent is counted told to nobody, and that one goes once the ledger no longer names it.
+    private func goBack() {
+        guard let previous = ledger.previous else { return }
+        let left = ledger.placed
+        ledger.session = previous.session
+        ledger.placed = previous.placed
+        ledger.seen = previous.seen
+        ledger.previous = nil
+        ledger.pending?.session = nil
+        ledger.pending?.covers = MindCoverage()
+        if (try? save()) != nil, let left { sessions?.remove(left) }
+        Perf.mark("hub.session.wentBack")
     }
 
     /// The resident process's pid, for the hub's diagnostics and the suites.
@@ -625,7 +745,7 @@ public actor NativeBrain: Brain {
         }
         await reapLeftover()
         try current(epoch)
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             let session = ledger.session
             let process: MindProcess
             do {
@@ -659,6 +779,12 @@ public actor NativeBrain: Brain {
                 lastFailure = nil
                 if !extra.isEmpty { launchRefused = nil }
                 return process
+            case .noConversation where ledger.previous != nil, .ended where ledger.previous != nil, .timedOut where ledger.previous != nil:
+                // Claude Code does not go on with the conversation another device sent.
+                _ = await process.terminate()
+                try current(epoch)
+                goBack()
+                continue
             case .noConversation where session != nil:
                 // The session is not in this config directory any more: a fresh one has seen nothing.
                 _ = await process.terminate()
@@ -923,7 +1049,12 @@ public actor NativeBrain: Brain {
         }
     }
 
-    private func save() throws { try ledger.save(file) }
+    private func save() throws {
+        // In the save that says it answered, so a hub started again owing that reply has settled too.
+        let left = ledger.settle()
+        try ledger.save(file)
+        if let left { sessions?.remove(left) }
+    }
 
     private func take() async {
         if busy { await withCheckedContinuation { queue.append($0) } } else { busy = true }

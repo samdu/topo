@@ -9,7 +9,7 @@ import TopoTools
 /// call and kept nowhere, so a disconnect reaches the guest at its next call.
 struct GitHubTool: Tool {
     let store: any ConnectionStore
-    /// A clear refused at a sign-out, a takeover or a demotion: while it stands the token is an
+    /// A clear refused at a sign-out: while it stands the token is an
     /// earlier login's, and nothing is handed out.
     var leftBehind = ConnectionsLeftBehind()
 

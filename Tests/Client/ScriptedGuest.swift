@@ -103,6 +103,7 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
         self.script = script
         self.transport = transport
         self.session = session
+        first = session
     }
 
     /// The inputs sent, in order, and the uuid each carried.
@@ -152,6 +153,37 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
     func startFresh() { lock.withLock { session = nil } }
 
     // MARK: - GuestConversation
+
+    /// The conversations it was told to go on with, in order, and whether Claude Code has none of them
+    /// but the first guest's: its process ends before it reads the input, and the next one is fresh.
+    private(set) var resumed: [String?] = []
+    var refusesOthers = false
+    private var first: String?
+    private var resuming: CheckedContinuation<Void, Never>?
+    private var holdsResume = false
+    /// Holds the next `resume` until `releaseResume`.
+    func holdResume() { lock.withLock { holdsResume = true } }
+    var resumeHeld: Bool { lock.withLock { resuming != nil } }
+    /// Lets it go on once the guest has been told to forget.
+    func releaseResumeOnceForgotten() { lock.withLock { releasesForgotten = true } }
+    private var releasesForgotten = false
+    /// One `resume` whose write of the kept id fails, as a full disk's does.
+    var losesNextResume = false
+    /// Whether the next `resume` ends refused, after it was held.
+    var refusesResume = false
+    func releaseResume() { lock.withLock { defer { resuming = nil; holdsResume = false }; return resuming }?.resume() }
+    /// Whether an agent is at work in it, which a move does not end.
+    var agentAtWork = false
+    func resume(_ id: String?, sparingAgents: Bool) async -> Bool {
+        if sparingAgents, agentAtWork { return false }
+        if lock.withLock({ holdsResume }) { await withCheckedContinuation { gate in lock.withLock { resuming = gate } } }
+        if refusesResume { refusesResume = false; return false }
+        lock.withLock {
+            resumed.append(id)
+            if losesNextResume { losesNextResume = false } else { session = id }
+        }
+        return true
+    }
 
     /// Holds the next `ready` until `releaseReady`, as a userland still downloading does.
     func holdReady() { lock.withLock { holdingReady = true } }
@@ -211,8 +243,13 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
             _inputs.append(text)
             _ids.append(id)
         }
-        let answer = try await next(for: text)
-        let session = lock.withLock { () -> String in
+        let refused = lock.withLock { () -> Bool in
+            guard refusesOthers, let now = self.session, now != first else { return false }
+            self.session = nil
+            return true
+        }
+        let answer = refused ? .notReceived("No conversation found") : try await next(for: text)
+        let session = refused ? "" : lock.withLock { () -> String in
             if let current = self.session { return current }
             sessions += 1
             let fresh = "S-fresh-\(sessions)"
@@ -335,7 +372,10 @@ final class ScriptedGuest: GuestConversation, @unchecked Sendable {
         return lock.withLock { confirmed }
     }
 
-    func forget() async { lock.withLock { session = nil } }
+    func forget() async {
+        lock.withLock { session = nil }
+        if lock.withLock({ releasesForgotten }) { releaseResume() }
+    }
 
     func status() async -> String { "scripted" }
 

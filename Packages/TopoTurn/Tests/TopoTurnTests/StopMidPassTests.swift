@@ -62,7 +62,7 @@ private func waitFor(_ condition: @Sendable () async -> Bool) async -> Bool {
         let store = InMemoryRecordDatabase()
         let gate = StopGate(store)
         let brain = ScriptedBrain(.success("hello"))
-        let (runner, lease) = try await makeRunner(database: gate, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: gate, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { throw CancellationError() }
         let log = TurnLog(database: store)
         _ = try await log.writer(for: DeviceID("phone")).append(.person, "hi", continuing: try await log.read(), nonce: "p1")

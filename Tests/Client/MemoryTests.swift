@@ -139,7 +139,7 @@ final class MemoryTests: XCTestCase {
         }
         // A limb's turn, waiting in the log for this device to answer.
         let log = TurnLog(database: db)
-        let limb = try await log.writer(for: DeviceID("watch"))
+        let limb = try await log.writer(for: DeviceID("watch-1"))
         _ = try await limb.append(.person, "hello", continuing: log.read(), at: t0)
 
         let loop = Task { await harness.answering(every: .seconds(5)) }

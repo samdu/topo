@@ -9,7 +9,7 @@ import TopoCoreTesting
     /// A limb's turn in the log for the primary to answer.
     private func limbSays(_ words: String, in store: InMemoryRecordDatabase, nonce: String) async throws {
         let log = TurnLog(database: store)
-        _ = try await log.writer(for: DeviceID("watch")).append(.person, words, continuing: try await log.read(), nonce: nonce)
+        _ = try await log.writer(for: DeviceID("watch-1")).append(.person, words, continuing: try await log.read(), nonce: nonce)
     }
 
     @Test func aPassOnALeaseHeldFreshRenewsItWithoutReadingItFirst() async throws {
@@ -69,7 +69,7 @@ import TopoCoreTesting
         let store = InMemoryRecordDatabase()
         let db = RecordingDatabase(inner: store)
         let brain = ScriptedBrain(.success("hello"), .success("again"))
-        let (runner, lease) = try await makeRunner(database: db, device: "mac-hub", brain: brain)
+        let (runner, lease) = try await makeRunner(database: db, device: "mac-00000000-0000-4000-8000-000000000001", brain: brain)
         guard case .primary = try await lease.acquire() else { Issue.record("the lease should be claimed"); return }
         let said = SaidModels()
         // What was fetched by the time the brain is asked.
@@ -80,12 +80,12 @@ import TopoCoreTesting
         #expect(try await runner.answerPending(since: nil, choosingFrom: { said.add($0); return $0 ?? .sonnet })?.text == "hello")
         // Mutant: the marker, or the choice, fetched in a request of its own.
         #expect(asked.all.last?.count == 1)
-        let marker = TurnLog.markerID(appendedUnder: TurnRunner.replyNonce(for: [TurnRef(device: DeviceID("watch"), sequence: 1)]))
+        let marker = TurnLog.markerID(appendedUnder: TurnRunner.replyNonce(for: [TurnRef(device: DeviceID("watch-1"), sequence: 1)]))
         let probe = Set(asked.all.last?.first ?? [])
         #expect(probe.isSuperset(of: [ModelChoice.recordID, marker]))
         #expect(said.all == [nil])
 
-        try await ModelChoice.say(.opus, by: DeviceID("watch"), to: store)
+        try await ModelChoice.say(.opus, by: DeviceID("watch-1"), to: store)
         try await limbSays("and now", in: store, nonce: "w2")
         db.reset()
         #expect(try await runner.answerPending(since: nil, choosingFrom: { said.add($0); return $0 ?? .sonnet })?.text == "again")
@@ -98,7 +98,7 @@ import TopoCoreTesting
     /// asked: the marker is fetched after the claim, not only with the log before it.
     @Test func aReplyWrittenWhileThePassAsksForTheLeaseIsFoundAndTheBrainAskedNothing() async throws {
         let store = InMemoryRecordDatabase()
-        let nonce = TurnRunner.replyNonce(for: [TurnRef(device: DeviceID("watch"), sequence: 1)])
+        let nonce = TurnRunner.replyNonce(for: [TurnRef(device: DeviceID("watch-1"), sequence: 1)])
         let db = ReplyDuringClaim(store, nonce: nonce, failRenewal: false)
         let brain = ScriptedBrain(.success("never"))
         // Never claimed: the pass asks for the lease with `acquire()`.
@@ -115,7 +115,7 @@ import TopoCoreTesting
     /// The same when the renewal of a lease held fresh could not be sent and the long way claims it.
     @Test func aReplyWrittenWhileAFailedRenewalIsAskedTheLongWayIsFound() async throws {
         let store = InMemoryRecordDatabase()
-        let nonce = TurnRunner.replyNonce(for: [TurnRef(device: DeviceID("watch"), sequence: 1)])
+        let nonce = TurnRunner.replyNonce(for: [TurnRef(device: DeviceID("watch-1"), sequence: 1)])
         let db = ReplyDuringClaim(store, nonce: nonce, failRenewal: true)
         let brain = ScriptedBrain(.success("never"))
         let (runner, lease) = try await makeRunner(database: db, brain: brain)
@@ -151,7 +151,7 @@ import TopoCoreTesting
                                probe: NoSocketProbe(), sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         _ = try await hub.takeOver()
         try await limbSays("earlier", in: store, nonce: "w1")
-        let (runner, _) = try await makeRunner(database: store, brain: brain, probe: HubLeaseProbe(), standing: .elsewhere)
+        let (runner, _) = try await makeRunner(database: store, brain: brain, probe: HolderProbe(), standing: .elsewhere)
         do {
             _ = try await runner.run("hi", model: .sonnet, nonce: "n1", known: [])
             Issue.record("the phone answered")

@@ -53,6 +53,8 @@ final class GuestResident {
     /// Whether a conversation behind the lock holds the resident up (`GuestLifecycle.conversing`):
     /// the app's `Conversation`, set before the first start (`TopoApp`).
     var conversing: @MainActor (_ beginning: Bool) -> Bool = { _ in false }
+    /// A turn the way out waits for (`GuestLifecycle.handingOff`): the harness's.
+    var handingOff: @MainActor () -> Task<Void, Never>? = { nil }
     private var observers: [NSObjectProtocol] = []
 
     /// What a debug build launched with a developer's token (`DebugRun.developerToken`: in its
@@ -80,6 +82,10 @@ final class GuestResident {
     /// The bridge's ledger: what the guest has seen of the log, and the input outstanding.
     nonisolated static var ledgerFile: URL { ledger }
     private nonisolated static let ledger = GuestFiles.standard.place(".guest-bridge.json")
+
+    /// Where a conversation from another device waits for the guest to go on with it.
+    nonisolated static var movedSession: URL { moved }
+    private nonisolated static let moved = GuestFiles.standard.place(".moved-session", isDirectory: true)
 
     /// The session once `start` has made it, nil before.
     private(set) var session: GuestSession?
@@ -165,6 +171,7 @@ final class GuestResident {
             let lifecycle = GuestLifecycle(session: session, time: ApplicationBackgroundTime(),
                                            report: { outcome in Self.note("background: \(outcome)") })
             lifecycle.conversing = { [weak self] beginning in self?.conversing(beginning) ?? false }
+            lifecycle.handingOff = { [weak self] in self?.handingOff() }
             self.lifecycle = lifecycle
             self.follow(lifecycle)
             Perf.mark("guest.session.up")
@@ -478,6 +485,41 @@ final class StartOnce<Value: Sendable> {
     }
 }
 
+extension GuestResident {
+    /// Every key and token the app holds or hands the guest: the tool service's, the connections', the
+    /// Things' and the controls', and each value the guest was answered. Nil when one cannot be read.
+    func secrets(connections: any ConnectionStore) async -> [String]? {
+        do {
+            // Security's calls block, so they are not made on the main actor.
+            var held = try await Task.detached {
+                try ConnectionService.allCases.compactMap { try connections.load($0)?.token } + ThingKeys.held()
+                    + ControlSecrets().held() + AnsweredSecrets.shared.held()
+            }.value
+            if let tools { held.append(await tools.token) }
+            return held + Self.developerEnvironment.values
+        } catch {
+            TopoLog(.cloud).notice("agents: the keys to leave out cannot be read: \(error)")
+            return nil
+        }
+    }
+
+    /// Puts a Thing's agent where the conversation the guest is in finds it, answering why it
+    /// could not.
+    func putBack(_ agent: ThingAgent, from memory: Memory) async -> String? {
+        guard let session = Self.sessionFile.load() else { return "there is no conversation to put it in yet" }
+        guard let transcript = await memory.transcript(of: agent) else { return "its transcript cannot be read now" }
+        let agents = ThingAgents(home: Self.homeDirectory, secrets: { nil })
+        do {
+            try await Task.detached { try agents.putBack(agent, transcript: transcript, in: session) }.value
+            return nil
+        } catch ThingAgents.Trouble.noSession {
+            return "the conversation's own transcript was not found"
+        } catch {
+            return "its transcript could not be written"
+        }
+    }
+}
+
 /// The resident Claude Code as the bridge's conversation: the guest brought up through
 /// `GuestResident` once the userland is on the phone, and the one `GuestSession` from then on.
 /// Until the rootfs and Claude Code are both fetched nothing is started and a turn is refused with
@@ -604,6 +646,19 @@ struct ResidentConversation: GuestConversation {
         }
     }
 
+    func resume(_ id: String?, sparingAgents: Bool) async -> Bool {
+        let login = await LoginLife.shared.epoch
+        // None started: the next one finds it. Read and written in one step on the main actor, where
+        // a login ends and a session is made.
+        let (session, kept) = await MainActor.run { () -> (GuestSession?, Bool) in
+            if let session = GuestResident.shared.session { return (session, false) }
+            guard login.isCurrent else { return (nil, false) }
+            if let id { GuestResident.sessionFile.save(id) } else { GuestResident.sessionFile.clear() }
+            return (nil, true)
+        }
+        return await session?.resume(id, sparingAgents: sparingAgents) ?? kept
+    }
+
     func status() async -> String {
         let summary = await Userland.shared.summary
         guard let session = await GuestResident.shared.session else { return "\(summary); not started" }
@@ -641,24 +696,9 @@ extension GuestResident {
         #endif
     }
 
-    /// `text` with every credential a line of the guest's could hold hidden: an `sk-ant-` key, a `Bearer`
-    /// value, the guest's token variable and the tool service's, a GitHub token and a 1Password
-    /// service-account token. Every line the resident logs goes
-    /// through this, since `topo log` answers what the app logged.
-    nonisolated static func redacted(_ text: String) -> String {
-        var shown = text
-        for (pattern, replacement) in [
-            (#"sk-ant-[A-Za-z0-9_\-]+"#, "sk-ant-[redacted]"),
-            (#"(?i)bearer\s+\S+"#, "Bearer [redacted]"),
-            (#"(CLAUDE_CODE_OAUTH_TOKEN=)\S+"#, "$1[redacted]"),
-            (#"(\#(ToolService.tokenVariable)=)\S+"#, "$1[redacted]"),
-            (#"\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
-            (#"\bops_[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
-        ] {
-            shown = shown.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
-        }
-        return shown
-    }
+    /// `SecretHiding.redacted`. Every line the resident logs goes through it, since `topo log`
+    /// answers what the app logged.
+    nonisolated static func redacted(_ text: String) -> String { SecretHiding.redacted(text) }
 }
 
 #if DEBUG

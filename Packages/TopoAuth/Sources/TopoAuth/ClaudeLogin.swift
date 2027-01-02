@@ -87,7 +87,7 @@ public struct ClaudeLoginStatus: Codable, Equatable, Sendable {
 }
 
 /// Whether this device is signed in, kept for the callers that ask before any guest is up (the
-/// role at launch, the memory, the sign-in screen's first frame). It holds the fact and the
+/// harness, the memory, the sign-in screen's first frame). It holds the fact and the
 /// subscription, no token, and is refreshed from `auth status` at every guest boot and after a
 /// login or a logout.
 public struct LoginCache: @unchecked Sendable {

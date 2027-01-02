@@ -610,6 +610,35 @@ public actor GuestSession {
         return value
     }
 
+    /// Goes on with the conversation `session` from here, nil for a fresh one, in place of the one
+    /// kept: the process there is ended, and the next one resumes it. False, with the one kept as it
+    /// was, when a sign-out came meanwhile;
+    /// and, `sparingAgents`, when an agent is at work in the process or its report is awaited, since
+    /// it would end with it.
+    public func resume(_ session: String?, sparingAgents: Bool = false) async -> Bool {
+        if sparingAgents {
+            switch phase {
+            case .resident(let resident), .frozen(let resident):
+                if hasAgents(resident) { return false }
+            case .idle, .starting, .stopping: break
+            }
+        }
+        holds += 1
+        defer {
+            holds -= 1
+            if !readiness.isEmpty { startResident() }
+        }
+        let was = conversation
+        log("the resident is ended, for a conversation put in place of its own")
+        await endResident()
+        if let freezing { _ = await freezing.value }
+        guard conversation == was else { return false }
+        conversation += 1
+        freshNext = false
+        if let session { store.save(session) } else { store.clear() }
+        return true
+    }
+
     /// Ends whatever process there is, with no replacement, and waits for it.
     private func endResident() async {
         if let startTask { await startTask.value }
@@ -920,7 +949,12 @@ public actor GuestSession {
     /// in a conversation that was forgotten, a process does not go on.
     private func isDue(_ resident: Resident) -> Bool {
         isStale(resident) && (resident.memory != memory || resident.conversation != conversation
-            || (resident.agents == 0 && !resident.reportDue && !resident.speaking))
+            || !hasAgents(resident))
+    }
+
+    /// Whether an agent is at work in `resident`, or what it says of one is still to come.
+    private func hasAgents(_ resident: Resident) -> Bool {
+        resident.agents > 0 || resident.reportDue || resident.speaking
     }
 
     /// Replaces a stale resident process, but only while it is idle and the app is in front: a

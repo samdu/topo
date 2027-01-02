@@ -31,6 +31,15 @@ public enum TopoService {
 /// the reply it streamed for the turn under that mark (`StepLine`), taken on the channel alone and
 /// answered from what the hub keeps: `no` for a call it does not have (or the switch off), and
 /// `busy` when every step's place is taken or the lookup ran past its bound.
+///
+/// `give <bytes>` and `fetch` move the conversation's own file (`SessionMove`), on the channel
+/// alone, and name no lease: a phone gives its copy to a hub that does not hold it yet, and fetches
+/// one from a hub it has just taken it from. After `give` come that many bytes of JSON, the
+/// move's head; the hub answers a line of JSON, what it has of it already (`SessionHeld`), and the
+/// phone sends `from <start>` and then the transcript from there on and each result the hub has
+/// not, in the head's order, with nothing between them; `read` is the hub's answer once it is kept.
+/// `fetch` is answered `head <bytes>`, that many of the head, and then the transcript and the
+/// results the same way, whole. `no` is the answer to either at any point it is not taken.
 enum ProbeWire {
     static func request(_ lease: Lease) -> Data {
         Data("hold \(lease.holder.rawValue) \(lease.epoch)\n".utf8)
@@ -52,7 +61,24 @@ enum ProbeWire {
         Data("saved \(ref.device.rawValue)/\(ref.sequence)\(stream ? " stream" : "")\n".utf8)
     }
 
+    static func give(_ head: Int) -> Data { Data("give \(head)\n".utf8) }
+    static let fetch = Data("fetch\n".utf8)
+    static func head(_ bytes: Int) -> Data { Data("head \(bytes)\n".utf8) }
+    static func from(_ start: Int) -> Data { Data("from \(start)\n".utf8) }
+
+    /// The number after `word` on a line of those two alone, 0 to `most`.
+    static func number(after word: String, in line: String, most: Int) -> Int? {
+        let parts = line.split(separator: " ")
+        guard parts.count == 2, parts[0] == word, let number = Int(parts[1]), (0...most).contains(number) else { return nil }
+        return number
+    }
+
+    /// The longest head of a conversation's file, and what a hub says it has of one.
+    static let headMost = 1 << 20
+
     enum Request: Equatable {
+        case give(Int)
+        case fetch
         case hold(DeviceID, Int64)
         case moved(DeviceID, Int64, mark: String, stream: Bool)
         case coming(DeviceID, Int64, mark: String)
@@ -62,6 +88,8 @@ enum ProbeWire {
 
     static func parse(_ line: String) -> Request? {
         let parts = line.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ")
+        if parts == ["fetch"] { return .fetch }
+        if let bytes = number(after: "give", in: parts.joined(separator: " "), most: headMost) { return .give(bytes) }
         if parts.count == 3, parts[0] == "hold", let epoch = Int64(parts[2]) {
             return .hold(DeviceID(String(parts[1])), epoch)
         }
@@ -138,6 +166,22 @@ public actor LeaseProbeServer {
     /// asking the mind for anything; only a request that came over the channel is handed here.
     public typealias Stepped = @Sendable (DeviceID, Int64, String, String) async -> StepContent?
 
+    /// The conversation's own file, to and from the owner: only a request that came over the channel
+    /// is handed here.
+    public struct Sessions: Sendable {
+        /// What is here of the one a phone would give; nil when none is taken.
+        public var held: @Sendable (SessionMove.Head) async -> SessionHeld?
+        /// `SessionShelf.keep(_:from:rest:results:)`.
+        public var keep: @Sendable (SessionMove.Head, Int, Data, [Data]) async -> Bool
+        /// This mind's own, with no key or token in it; nil when it has none to give now.
+        public var fetch: @Sendable () async -> SessionMove?
+        public init(held: @escaping @Sendable (SessionMove.Head) async -> SessionHeld?,
+                    keep: @escaping @Sendable (SessionMove.Head, Int, Data, [Data]) async -> Bool,
+                    fetch: @escaping @Sendable () async -> SessionMove?) {
+            (self.held, self.keep, self.fetch) = (held, keep, fetch)
+        }
+    }
+
     /// What the listener tells the pass getting ready for a heads-up's turn: one of the two, once.
     public struct ComingTicket: Sendable {
         public var saved: @Sendable (TurnRef) -> Void
@@ -154,6 +198,10 @@ public actor LeaseProbeServer {
     /// The most `step` requests answered at once, apart from the nudges' places: one more is
     /// answered `busy`, which the phone may ask again.
     public static let stepsAtOnce = 4
+    /// The most `give` and `fetch` requests answered at once: each can hold a whole conversation.
+    public static let sessionsAtOnce = 2
+    /// How long one is given from its first line to its end.
+    public static let sessionBound: TimeInterval = 120
     /// How long a step's answer is given to be sent once found, apart from the lookup's
     /// `requestBound`: 96K characters at most, which the LAN carries in milliseconds.
     public static let stepSendBound: TimeInterval = 5
@@ -177,6 +225,8 @@ public actor LeaseProbeServer {
     /// owner's switch.
     private let stepsAllowed: @Sendable () -> Bool
     private var stepping = 0
+    private let sessions: Sessions?
+    private var moving = 0
     /// Nudges waiting for their pass, heads-ups waiting for their `saved` line among them: one
     /// place each, from the first line to the answer.
     private var nudging = 0
@@ -205,16 +255,16 @@ public actor LeaseProbeServer {
     ///     channel, and so no nudge is taken.
     public init(advertising device: DeviceID?, port: UInt16 = 0, key: NudgeKey? = nil,
                 holds: @escaping Holds, nudged: Nudged? = nil, coming: Coming? = nil, stepped: Stepped? = nil,
-                stepsAllowed: @escaping @Sendable () -> Bool = { true }) throws {
+                stepsAllowed: @escaping @Sendable () -> Bool = { true }, sessions: Sessions? = nil) throws {
         try self.init(advertising: device, port: port, key: key, suites: [NudgeTLS.suite], holds: holds, nudged: nudged,
-                      coming: coming, stepped: stepped, stepsAllowed: stepsAllowed)
+                      coming: coming, stepped: stepped, stepsAllowed: stepsAllowed, sessions: sessions)
     }
 
     /// `suites` is what the channel's listener offers: the one suite but in the suites, which see
     /// a listener that agrees to another refused.
     init(advertising device: DeviceID?, port: UInt16 = 0, key: NudgeKey?, suites: [UInt16],
          holds: @escaping Holds, nudged: Nudged? = nil, coming: Coming? = nil, stepped: Stepped? = nil,
-         stepsAllowed: @escaping @Sendable () -> Bool = { true }) throws {
+         stepsAllowed: @escaping @Sendable () -> Bool = { true }, sessions: Sessions? = nil) throws {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         let listener = try NWListener(using: parameters, on: port == 0 ? .any : NWEndpoint.Port(rawValue: port)!)
@@ -228,6 +278,7 @@ public actor LeaseProbeServer {
         self.coming = coming
         self.stepped = stepped
         self.stepsAllowed = stepsAllowed
+        self.sessions = sessions
     }
 
     /// Starts listening, the channel too. Returns the probe's port once both are bound.
@@ -345,6 +396,21 @@ public actor LeaseProbeServer {
             await nudge(connection, device, epoch, mark, stream: stream)
         case .saved:
             try? await connection.send(ProbeWire.no)
+        case .give, .fetch:
+            guard secure, let sessions, moving < Self.sessionsAtOnce else {
+                try? await connection.send(ProbeWire.no)
+                return
+            }
+            moving += 1
+            defer { moving -= 1 }
+            let done = await Self.within(Self.sessionBound) {
+                switch parsed {
+                case .give(let bytes): try await Self.take(bytes, from: connection, lines, into: sessions)
+                default: try await Self.hand(sessions.fetch(), to: connection)
+                }
+                return true
+            }
+            if done != true { connection.forceCancel() }
         case .step(let device, let epoch, let mark, let id):
             // A step in the clear is nobody's. One that is taken has a place of its own, apart
             // from the nudges': with all of them taken, or a lookup past the request's bound, the
@@ -382,6 +448,24 @@ public actor LeaseProbeServer {
             // not sent after.
             if sent != true { connection.forceCancel() }
         }
+    }
+
+    private static func take(_ bytes: Int, from connection: NWConnection, _ lines: NWConnection.Lines, into sessions: Sessions) async throws {
+        let head = try? JSONDecoder().decode(SessionMove.Head.self, from: try await lines.bytes(bytes))
+        guard let head, head.isSound, let held = await sessions.held(head) else { return try await connection.send(ProbeWire.no) }
+        try await connection.send(JSONEncoder().encode(held) + Data("\n".utf8))
+        guard let line = try await lines.next(maximum: 256),
+              let start = ProbeWire.number(after: "from", in: line, most: head.transcript.bytes) else { return try await connection.send(ProbeWire.no) }
+        let rest = try await lines.bytes(head.transcript.bytes - start)
+        var results: [Data] = []
+        for file in head.results where !held.results.contains(file.digest) { results.append(try await lines.bytes(file.bytes)) }
+        try await connection.send(await sessions.keep(head, start, rest, results) ? ProbeWire.read : ProbeWire.no)
+    }
+
+    private static func hand(_ move: SessionMove?, to connection: NWConnection) async throws {
+        guard let move, let head = try? JSONEncoder().encode(move.head), head.count <= ProbeWire.headMost else { return try await connection.send(ProbeWire.no) }
+        try await connection.send(ProbeWire.head(head.count) + head)
+        for data in [move.transcript] + move.results { try await connection.sendAll(data) }
     }
 
     /// The nudge `moved` and a heads-up's `saved` line both are: handed to the owner, with the
@@ -521,6 +605,30 @@ extension NWConnection {
                 if let chunk { buffer.append(chunk) }
                 if complete { ended = true }
             }
+        }
+
+        /// The next `count` bytes, as they are; one short of them throws.
+        func bytes(_ count: Int) async throws -> Data {
+            var all = Data(buffer.prefix(count))
+            buffer = Data(buffer.dropFirst(count))
+            while all.count < count {
+                guard !ended else { throw ProbeWire.LineTooLong() }
+                let (chunk, complete) = try await connection.receiveSome(maximum: min(count - all.count, 1 << 18))
+                if let chunk { all.append(chunk) }
+                if complete { ended = true }
+            }
+            return all
+        }
+    }
+
+    /// Sends `data` in pieces, each once the one before it is taken, so a slow reader holds one of
+    /// them in this process's buffers and not the whole.
+    func sendAll(_ data: Data) async throws {
+        var from = data.startIndex
+        while from < data.endIndex {
+            let to = data.index(from, offsetBy: 1 << 18, limitedBy: data.endIndex) ?? data.endIndex
+            try await send(Data(data[from..<to]))
+            from = to
         }
     }
 

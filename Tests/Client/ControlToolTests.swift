@@ -58,7 +58,7 @@ final class ControlToolTests: XCTestCase {
         let store = store
         let tools: [any Tool] = [homeTool]
         return ControlTool(judge: WidgetRunJudge(home: homeTool, tools: { tools }), store: { store }, reloader: { reloader },
-                           secrets: secrets, leftBehind: leftBehind,
+                           secrets: secrets, remember: { _ in }, leftBehind: leftBehind,
                            confirm: { [unowned self] on, slot, revision in confirmed.append("\(slot) \(on) \(revision)") },
                            askLocal: { [unowned self] in asked.append($0) }, localState: { .notAsked })
     }

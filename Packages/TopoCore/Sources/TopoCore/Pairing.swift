@@ -26,9 +26,12 @@ public struct Device: Hashable, Sendable, Identifiable {
     public var pairedWith: [DeviceID]
     public let registeredAt: Date
     public var seenAt: Date
+    /// Whether the device could run the mind: signed in to Claude and, on a Mac, switched on. Nil
+    /// from a build that does not say.
+    public var signedIn: Bool?
 
     public init(id: DeviceID, name: String, kind: Kind, publicKey: String, endpoints: [String] = [],
-                pairedWith: [DeviceID] = [], registeredAt: Date, seenAt: Date) {
+                pairedWith: [DeviceID] = [], registeredAt: Date, seenAt: Date, signedIn: Bool? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -37,6 +40,7 @@ public struct Device: Hashable, Sendable, Identifiable {
         self.pairedWith = pairedWith
         self.registeredAt = registeredAt
         self.seenAt = seenAt
+        self.signedIn = signedIn
     }
 
     public static func recordID(for id: DeviceID) -> RecordID { RecordID(recordPrefix + id.rawValue) }
@@ -54,11 +58,11 @@ public struct Device: Hashable, Sendable, Identifiable {
                   name: name, kind: kind, publicKey: publicKey,
                   endpoints: record.strings("endpoints") ?? [],
                   pairedWith: (record.strings("pairedWith") ?? []).map { DeviceID(rawValue: $0) },
-                  registeredAt: registeredAt, seenAt: seenAt)
+                  registeredAt: registeredAt, seenAt: seenAt, signedIn: record.int("signedIn").map { $0 == 1 })
     }
 
     func record(changeTag: String?) -> Record {
-        Record(type: Device.recordType, id: Device.recordID(for: id), fields: [
+        var fields: [String: FieldValue] = [
             "name": .string(name),
             "kind": .string(kind.rawValue),
             "publicKey": .string(publicKey),
@@ -66,7 +70,9 @@ public struct Device: Hashable, Sendable, Identifiable {
             "pairedWith": .strings(pairedWith.map(\.rawValue)),
             "registeredAt": .date(registeredAt),
             "seenAt": .date(seenAt),
-        ], changeTag: changeTag)
+        ]
+        if let signedIn { fields["signedIn"] = .int(signedIn ? 1 : 0) }
+        return Record(type: Device.recordType, id: Device.recordID(for: id), fields: fields, changeTag: changeTag)
     }
 }
 
@@ -151,7 +157,7 @@ public struct DeviceDirectory: Sendable {
                 if let existing = Device(record: current) {
                     toSave = Device(id: device.id, name: device.name, kind: device.kind, publicKey: device.publicKey,
                                     endpoints: device.endpoints, pairedWith: existing.pairedWith,
-                                    registeredAt: existing.registeredAt, seenAt: device.seenAt)
+                                    registeredAt: existing.registeredAt, seenAt: device.seenAt, signedIn: device.signedIn)
                 }
             }
             do {
@@ -175,9 +181,12 @@ public struct DeviceDirectory: Sendable {
             .sorted { ($0.name, $0.id.rawValue) < ($1.name, $1.id.rawValue) }
     }
 
-    /// Updates `seenAt` on a device's record.
-    public func touch(_ id: DeviceID, at now: Date) async throws {
-        _ = try await update(id) { $0.seenAt = now }
+    /// Updates `seenAt` on a device's record and, where it is given, `signedIn`.
+    public func touch(_ id: DeviceID, at now: Date, signedIn: Bool? = nil) async throws {
+        _ = try await update(id) {
+            $0.seenAt = now
+            if let signedIn { $0.signedIn = signedIn }
+        }
     }
 
     /// The scanner's half of pairing: checks the code against the record it
