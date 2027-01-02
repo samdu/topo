@@ -75,7 +75,7 @@ struct ThingsView: View {
                 Button("Delete", role: .destructive) { Task { undeleted = await records.delete(thing.slug) } }
                 if !thing.archived { Button("Archive instead") { change { await records.place(thing.slug, nil, true) } } }
             } message: { _ in
-                Text("This takes the page, what it has saved, its pictures, its keys and the record of the work on it from all your devices. It can't be undone.")
+                Text("This takes the page, what it has saved, its pictures, its keys and the record of the work on it from all your devices, and it can't be undone. Your other devices keep a hidden copy, most for 30 days.")
             }
             .alert("It wasn't deleted", isPresented: Binding { undeleted != nil } set: { if !$0 { undeleted = nil } }, presenting: undeleted) { _ in } message: { why in
                 Text(why.prefix(1).uppercased() + why.dropFirst() + ".")

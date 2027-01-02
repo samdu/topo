@@ -186,8 +186,8 @@ import TopoCoreTesting
         #expect(pad.read("things/packing-2/index.html") == "<p>old")
     }
 
-    /// The pad's own by that name, never synced, is not the one the phone deleted.
-    @Test func oneNeverSyncedIsNotTakenByAnothersDeletion() async throws {
+    /// The pad's own by that name, never synced, leaves the shelf and is never taken away.
+    @Test func oneNeverSyncedIsKeptForGood() async throws {
         let phone = try Device(phone, store), pad = try Device(pad, store)
         try make("<p>mine", on: pad)
         try pad.write(Self.picture, "things/packing/one.jpg")
@@ -195,9 +195,68 @@ import TopoCoreTesting
         try await phone.mirror.sync()
         #expect(try await phone.mirror.deleteThing("packing"))
         for _ in 0..<2 { try await phone.mirror.sync(); try await pad.mirror.sync() }
-        #expect(pad.read("things/packing/index.html") == "<p>mine")
-        #expect(pad.has("things/packing/one.jpg"))
+        try await pad.mirror.sync(at: .now + 10 * VaultMirror.keptFor)
+        #expect(try await pad.things() == [])
+        let name = try #require(try hidden(".topo-found-packing-", on: pad).first)
+        #expect(pad.read("things/\(name)/index.html") == "<p>mine")
+        #expect(pad.has("things/\(name)/one.jpg"))
         #expect(try await live() == [Self.said])
+    }
+
+    private func hidden(_ prefix: String, on device: Device) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: device.folder.appendingPathComponent("things").path).filter { $0.hasPrefix(prefix) }
+    }
+
+    /// Words of the pad's that no other device has are never taken away.
+    @Test func anUnsentEditIsKeptForGood() async throws {
+        let phone = try Device(phone, store), pad = try Device(pad, store)
+        try make(on: phone)
+        try await phone.mirror.sync()
+        try await pad.mirror.sync()
+        try pad.write("<p>offline", "things/packing/index.html")
+        #expect(try await phone.mirror.deleteThing("packing"))
+        try await phone.mirror.sync()
+        let report = try await pad.mirror.sync()
+        #expect(report.skipped == ["things/packing"])
+        try await pad.mirror.sync(at: .now + 10 * VaultMirror.keptFor)
+        let name = try #require(try hidden(".topo-found-packing-", on: pad).first)
+        #expect(pad.read("things/\(name)/index.html") == "<p>offline")
+        #expect(!pad.has("things/packing"))
+        #expect(try await live() == [Self.said])
+    }
+
+    /// The pad's pass sent the Thing and was cut off before it saved that it had.
+    @Test func aPassCutOffBeforeItsBaselineLeavesNoneOnTheShelf() async throws {
+        let phone = try Device(phone, store), pad = try Device(pad, store)
+        try pad.write("note", "note.md")
+        try await pad.mirror.sync()
+        let baseline = pad.folder.appendingPathComponent(".topo/mirror.json"), before = try Data(contentsOf: baseline)
+        try make(on: pad)
+        try await pad.mirror.sync()
+        try before.write(to: baseline)
+        pad.again()
+        try await phone.mirror.sync()
+        #expect(try await phone.mirror.deleteThing("packing"))
+        try await phone.mirror.sync()
+        for _ in 0..<2 { try await pad.mirror.sync() }
+        #expect(!pad.has("things/packing"))
+        #expect(try await pad.things() == [])
+        #expect(pad.has("note.md"))
+    }
+
+    /// Other words had synced at the marker's path before the Thing was deleted.
+    @Test func otherWordsThereBeforeDoNotHideADeletion() async throws {
+        let phone = try Device(phone, store), pad = try Device(pad, store)
+        try make(on: phone)
+        try phone.write("words", Self.said)
+        try await phone.mirror.sync()
+        try await pad.mirror.sync()
+        #expect(pad.read(Self.said) == "words")
+        #expect(try await phone.mirror.deleteThing("packing"))
+        try await phone.mirror.sync()
+        try await pad.mirror.sync()
+        #expect(!pad.has("things/packing"))
+        #expect(pad.read(Self.said) == ThingDeletion.text)
     }
 
     @Test func twoDeletionsMadeApartAreOne() async throws {
