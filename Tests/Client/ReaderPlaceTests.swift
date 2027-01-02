@@ -54,8 +54,7 @@ final class ReaderPlaceTests: XCTestCase {
     private func pause(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
     private func scrollView(in window: UIWindow) throws -> UIScrollView {
-        func all(_ view: UIView) -> [UIScrollView] { ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
-        return try XCTUnwrap(all(window).max { $0.contentSize.height < $1.contentSize.height })
+        try XCTUnwrap(window.tallestScrollView)
     }
 
     /// Opens at the end, scrolls `up` from it as a finger does, changes the pane, and says where the
@@ -295,6 +294,34 @@ final class ReaderPlaceTests: XCTestCase {
         }
     }
 
+    /// One that opens over words in the draft's row, left there or on their way, is at its top as well,
+    /// whether its turns are there from the first or arrive under the words.
+    func testAChatThatFitsOpensAtItsTopOverWords() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for sending in [false, true] {
+            for late in [nil, 50, 600] as [Int?] {
+                let pane = Pane()
+                pane.size = CGSize(width: 393, height: 852)
+                pane.draft = Draft(text: .constant("bins"), typing: .constant(false), sending: sending)
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+                window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: late == nil ? PreviewTurns.links : []))
+                window.isHidden = false
+                defer { window.isHidden = true }
+                if let late {
+                    try await pause(late)
+                    pane.landed = PreviewTurns.links
+                }
+                for wait in [600, 900] {
+                    try await pause(wait)
+                    let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
+                    XCTAssertLessThan(scroll.contentSize.height + inset.top + inset.bottom, scroll.bounds.height, "it does not fit")
+                    XCTAssertEqual(scroll.contentOffset.y + inset.top, 0, accuracy: 1, "sending \(sending), turns after \(String(describing: late)), \(wait)")
+                }
+            }
+        }
+    }
+
     /// The lazy stack at times makes no row after its width changes, and the scroll view says it is at
     /// its end: a new one takes its place, with the reader where they were.
     func testAChatThatDrawsNothingIsDrawnAgain() async throws {
@@ -520,6 +547,128 @@ final class ReaderPlaceTests: XCTestCase {
         XCTAssertEqual(frame.height, made.seen.size.height, accuracy: 0.5, "the row is not as tall as the screen")
         XCTAssertEqual(frame.minY + down.y(edges: made.edges(id), height: frame.height), made.seen.size.height * ReaderPlace.line, accuracy: 3)
         XCTAssertEqual(made.redraws, 0)
+    }
+
+    /// Words the microphone writes at the end keep a reader there with them, and leave one further up,
+    /// or scrolling up, where they are until the words are sent.
+    func testWordsBeingSaidMoveNobodyFurtherUpUntilTheyAreSent() async throws {
+        func said(_ count: Int, sending: Bool = false) -> Draft {
+            Draft(text: .constant(Array(repeating: "and the bins go out on Tuesday", count: count).joined(separator: " ")), typing: .constant(false), sending: sending)
+        }
+        for up in places {
+            let pane = Pane()
+            pane.draft = said(0)
+            try await check(up: up, "words being said", on: pane) { pane in
+                for count in 1...20 { pane.draft = said(count); try await self.pause(80) }
+            }
+        }
+        let sent = Pane()
+        sent.draft = said(0)
+        try await check(up: 3000, "said and sent", on: sent, endsAtTheEnd: true) { pane in
+            for count in 1...20 { pane.draft = said(count); try await self.pause(80) }
+            try await self.pause(500)
+            XCTAssertNotEqual(pane.made.place, .end)
+            XCTAssertGreaterThan(pane.made.seen.below, 2000, "the words took them to the end")
+            pane.draft = said(20, sending: true)
+        }
+        let pane = Pane()
+        pane.draft = said(0)
+        try await check(up: 0, "a scroll up through them", on: pane, endsAtTheEnd: true) { pane in
+            pane.draft = said(1)
+            try await self.pause(1000)
+            let scroll = try self.scrollView(in: try XCTUnwrap(self.window)), from = scroll.contentOffset.y
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+            // Up and back to just off the end: SwiftUI undoes a small jump from where it last scrolled.
+            for off in [60, 120, 60, 20] as [CGFloat] {
+                scroll.setContentOffset(CGPoint(x: 0, y: from - off), animated: false)
+                try await self.pause(30)
+            }
+            XCTAssertEqual(pane.made.place, .end)
+            // The same line of them, so that the end is where it was.
+            let words = pane.draft?.text ?? ""
+            for more in [" a", " a b"] {
+                pane.draft = Draft(text: .constant(words + more), typing: .constant(false))
+                try await self.pause(500)
+                XCTAssertEqual(scroll.contentOffset.y, from - 20, accuracy: 2, "pulled back under the finger")
+            }
+            scroll.setContentOffset(CGPoint(x: 0, y: from - 200), animated: false)
+            try await self.pause(30)
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            for count in 2...10 { pane.draft = said(count); try await self.pause(80) }
+            XCTAssertEqual(scroll.contentOffset.y, from - 200, accuracy: 10, "pulled back after it")
+            // Back at the end, they are followed again.
+            pane.jumps += 1
+            try await self.pause(1000)
+            for count in 11...30 { pane.draft = said(count); try await self.pause(80) }
+        }
+    }
+
+    /// Words said under a finger that rests on the transcript and has not moved it: nothing scrolls while
+    /// it is there, and the reader is still at the end, where they are put when it lifts.
+    func testWordsSaidUnderAFingerAtRestAreCaughtUpWithWhenItLifts() async throws {
+        func said(_ count: Int) -> Draft {
+            Draft(text: .constant(Array(repeating: "and the bins go out on Tuesday", count: count).joined(separator: " ")), typing: .constant(false))
+        }
+        let pane = Pane()
+        pane.draft = said(0)
+        try await check(up: 0, "words under a finger", on: pane, endsAtTheEnd: true) { pane in
+            pane.draft = said(1)
+            try await self.pause(1000)
+            let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window)), from = scroll.contentOffset.y
+            // Up and back to the end: until the reader scrolls, SwiftUI can hold the last scroll to the end
+            // through one more line, whatever asks for it.
+            scroll.delegate?.scrollViewWillBeginDragging?(scroll)
+            for off in [60, 120, 60, 0] as [CGFloat] {
+                scroll.setContentOffset(CGPoint(x: 0, y: from - off), animated: false)
+                try await self.pause(30)
+            }
+            scroll.delegate?.scrollViewDidEndDragging?(scroll, willDecelerate: false)
+            try await self.pause(300)
+            XCTAssertEqual(made.place, .end)
+            XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 1)
+            // The phase a touch gives before it scrolls, which nothing but a touch does.
+            made.phase = .tracking
+            for count in 2...12 { pane.draft = said(count); try await self.pause(80) }
+            XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 1, "scrolled under the finger")
+            XCTAssertGreaterThan(made.seen.below, ReaderPlace.near)
+            XCTAssertEqual(made.place, .end, "the words took the reader from the end")
+            XCTAssertTrue(made.stopped(.tracking))
+            XCTAssertEqual(made.place, .end)
+            made.phase = .idle
+            for count in 13...20 { pane.draft = said(count); try await self.pause(80) }
+        }
+        let made = pane.made
+        made.seen.below = 500
+        XCTAssertFalse(made.stopped(.interacting), "a scroll leaves them where it stops")
+        XCTAssertNotEqual(made.place, .end)
+        made.phase = .tracking
+        XCTAssertFalse(made.stopped(.tracking), "further up, a touch moves nobody")
+    }
+
+    /// A touch on a reply that has grown past the end of the screen, for a link or the menu, takes nobody
+    /// to its end.
+    func testATouchOnAReplyGrownPastTheScreenMovesNobody() async throws {
+        let pane = Pane()
+        pane.writing = reply(201, "A new")
+        try await check(up: 0, "a reply grown", on: pane) { pane in
+            let made = pane.made, scroll = try self.scrollView(in: try XCTUnwrap(self.window))
+            @MainActor func grow(_ counts: ClosedRange<Int>) async throws {
+                for count in counts { pane.writing = self.reply(201, String(repeating: "A new reply. ", count: count * 10)); try await self.pause(30) }
+                try await self.pause(300)
+            }
+            try await grow(1...20)
+            let from = scroll.contentOffset.y
+            XCTAssertGreaterThan(made.seen.below, ReaderPlace.near, "the reply is on the screen")
+            made.phase = .tracking
+            try await grow(21...25)
+            XCTAssertFalse(made.stopped(.tracking))
+            made.phase = .idle
+            XCTAssertNotEqual(made.place, .end)
+            try await self.pause(500)
+            XCTAssertEqual(scroll.contentOffset.y, from, accuracy: 1)
+            // For the check, which is of a reader at the end.
+            pane.jumps += 1
+        }
     }
 
     /// A reply growing at the end moves nobody who is reading further up.
