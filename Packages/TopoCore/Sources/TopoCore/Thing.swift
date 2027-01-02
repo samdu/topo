@@ -101,12 +101,15 @@ public struct Thing: Identifiable, Equatable, Sendable {
         }
         var folders = inFolder(texts)
         let rest = inFolder(others), dates = inFolder(changed)
+        let deleted = Set(ThingDeletion.read(texts).keys)
         var away: Set<String> = []
         for path in unreadable where path.components.count == 3 && path.components[0] == folder && texts[path] == nil
             && [page, about, data].contains(path.components[2]) {
             folders[path.components[1], default: [:]][path.components[2]] = nil
             away.insert(path.components[1])
         }
+        // What is left where one was deleted is no Thing until it has a page or a name again.
+        for slug in deleted where !away.contains(slug) && [page, about].allSatisfy({ folders[slug]?[$0] == nil && rest[slug]?[$0] == nil }) { folders[slug] = nil }
         return folders.map { slug, files in
             var thing = make(slug, files)
             thing.others = rest[slug] ?? [:]
