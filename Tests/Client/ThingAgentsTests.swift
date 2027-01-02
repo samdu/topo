@@ -115,6 +115,39 @@ final class ThingAgentsTests: XCTestCase {
         XCTAssertEqual(hide("a short list"), "a short list")
     }
 
+    /// However each of its letters is written. Mutants: an address read in capitals alone; a string's
+    /// escapes read but for the tab; one string in another not read; an address in a string, in another address or round a string not read.
+    func testAKeyIsHiddenHoweverItsLettersAreWritten() {
+        let hide = ThingAgents.hiding(["pa/ss+word=", "alpha\tbeta\r\u{1}\"é😀", "one two three"])
+        for text in ["pa%2fss%2bword%3d", "pa%2Fss%2bword=", "%70a/ss%2Bword%3D", #"pa\/ss%2bword%3D"#, #"pa\u002fss\u002Bword="#,
+                     #"alpha\tbeta\r\u0001\"é😀"#, #"alpha\u0009beta\u000d\u0001\u0022\u00e9\ud83d\ude00"#, #"alpha\\tbeta\\r\\u0001\\\"é😀"#,
+                     "alpha%09beta%0d%01%22%c3%a9%F0%9f%98%80", "alpha\tbeta\r\u{1}\"e\u{301}😀", "one%20two%20three", "pa%252Fss%252bword%253D", "pa%5C%2Fss%2Bword%3D", "one+two+three",
+                     Data("pa/ss+word=".utf8).base64EncodedString().replacingOccurrences(of: "=", with: "%3d")] {
+            XCTAssertEqual(hide("x \(text) y"), "x [redacted] y", text)
+            XCTAssertEqual(hide(text), "[redacted]", text)
+        }
+        for text in [#"C:\temp\u12 100% é %zz \"#, "%", #"\ud83d\n"#] { XCTAssertEqual(hide(text), text) }
+    }
+
+    /// Written one way in another, however many deep. Past what is undone the text is left out whole. Mutant:
+    /// what was read by then gone by.
+    func testAKeyIsHiddenHoweverDeepItIsWritten() {
+        let hide = ThingAgents.hiding(["pa/ss+word="])
+        func address(_ text: String) -> String { text.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F") }
+        func string(_ text: String) -> String { text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "/", with: "\\/") }
+        var addresses = "pa/ss+word=", strings = "pa/ss+word=", both = "pa/ss+word="
+        for depth in 1...100 {
+            addresses = address(addresses)
+            if depth <= 12 { strings = string(strings) }
+            if depth <= 6 { both = depth.isMultiple(of: 2) ? address(both) : string(both) }
+            for text in [addresses, strings, both] {
+                let hidden = hide("x \(text) y")
+                XCTAssertTrue(hidden == "x [redacted] y" || (depth > 12 && hidden == "[redacted]"), "\(depth): \(hidden.prefix(80))")
+            }
+        }
+        XCTAssertEqual(hide("x \(addresses) y"), "[redacted]")
+    }
+
     /// Encoded with something before or after it, and broken into lines. Mutants: only the whole of what is
     /// encoded alone looked for; a line's end left in the way.
     func testAKeyInsideBase64IsHidden() {
@@ -211,6 +244,11 @@ final class ThingAgentsTests: XCTestCase {
         let answered = AnsweredSecrets(item: item)
         for name in ["a", "b", "c"] { answered.remember(String(repeating: name, count: AnsweredSecrets.most * 2 / 5)) }
         XCTAssertEqual(try AnsweredSecrets(item: item).held().map { $0.prefix(1) }, ["b", "c"])
+        answered.remember(String(repeating: "d", count: AnsweredSecrets.most + 1))
+        XCTAssertEqual(try answered.held().map { $0.prefix(1) }, ["b", "c"], "one past the most was kept, or let the others go")
+        XCTAssertEqual(try AnsweredSecrets(item: item).held().map { $0.prefix(1) }, ["b", "c"])
+        answered.remember(String(repeating: "e", count: AnsweredSecrets.most))
+        XCTAssertEqual(try AnsweredSecrets(item: item).held().map { $0.prefix(1) }, ["e"])
     }
 
     /// The guest's own copy in another session, with words the kept one has not. Mutant: the kept one put
@@ -227,6 +265,10 @@ final class ThingAgentsTests: XCTestCase {
         try agents.putBack(agent, transcript: Data(#"{"said":"one"}"#.utf8), in: "S2")
         XCTAssertEqual(try String(contentsOf: session("S2").appending(path: "agent-a1.jsonl"), encoding: .utf8), #"{"said":"one two"}"#)
         XCTAssertEqual(agents.working().first?.agent.changed, then.addingTimeInterval(30))
+        // With one of its own there that is newer than the kept one and older than another session's.
+        try write("a1", in: "S2", for: "things/packing: a list", #"{"said":"one three"}"#, at: then.addingTimeInterval(10))
+        try agents.putBack(agent, transcript: Data(#"{"said":"one"}"#.utf8), in: "S2")
+        XCTAssertEqual(try String(contentsOf: session("S2").appending(path: "agent-a1.jsonl"), encoding: .utf8), #"{"said":"one two"}"#)
     }
 
     /// Put back beside the conversation that asks, by the names Claude Code gave them, and never
