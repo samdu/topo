@@ -62,6 +62,7 @@ struct TopoApp: App {
         // What the login's requests uploaded goes with it.
         LoginLife.shared.onEnd { ThreadSampler.shared.clear() }
         // A preview's pictures go with the login.
+        DeviceRecord.follow(.shared)
         PreviewFiles.follow(.shared, home: { GuestResident.homeDirectory })
         GuestResident.shared.booted = { await signIn.refresh() }
         Harness.recordsWhere = { await AppRecords.recordsWhere() }
@@ -154,8 +155,10 @@ struct TopoApp: App {
         // first time a hub's lease names an endpoint and the access was never asked for, it is
         // asked for now, the app being in front since the person just sent the turn
         // (`LocalNetworkAccess.askForHub`), and the nudge goes once it is allowed. The turn waits
-        // for none of this: its send was over when the turn was saved. A refusal is kept and never
-        // asked again; the hub then finds the turn by its poll and push.
+        // for none of this: its send was over when the turn was saved. A refusal is kept, and
+        // checked again behind each nudge that has the key and at each foreground, since the person can
+        // allow it in Settings; until a check lands, the nudge goes to the hub's public endpoint
+        // alone, and with none the hub finds the turn by its poll and push.
         let nudgeRecords = AppRecords.database()
         RemoteCallRunner.shared.install(tools: GuestResident.shared.toolTable, database: nudgeRecords)
         // What a hub posted for an activity here, applied at every wake.
@@ -240,7 +243,13 @@ struct TopoApp: App {
         _ = ActivityKeeper.shared
         // The Live Activities are the login's: ended with the slots at a sign-out.
         harness.runsMind = { LoginCache.standard.isSignedIn }
-        _arrival = State(initialValue: Arrival(database: AppRecords.database()))
+        let arrival = Arrival(database: AppRecords.database())
+        _arrival = State(initialValue: arrival)
+        // A sign-out the last process died in. Every teardown is registered by here.
+        let owed = SignOut.ofApp(signIn: signIn, memory: memory, connections: connections, forgetHarness: {
+            if arrival.others == false { await harness.forget() } else { await harness.forgetGuest() }
+        })
+        signIn.finishing = { await owed.finish() }
         let audio = AudioSession()
         if ProcessInfo.processInfo.arguments.contains("--stay-awake") {
             audio.wantScreenAwake(true, for: .profiling)
@@ -437,8 +446,9 @@ struct TopoApp: App {
                 // A screen share is taken only where the guest lives, and its stills go with
                 // the login.
                 ScreenTool.follow(owner: owner, store: ScreenStore.shared(), home: GuestResident.homeDirectory)
-                // The person's other devices learn whether this one could run the mind.
-                Task { await DeviceRecord.keep() }
+                // The person's other devices learn that this one could run the mind; that it no
+                // longer can, they learn by the login's teardown (`DeviceRecord.follow`).
+                if owner { Task { await DeviceRecord.keep() } }
                 // An image or a file can be shared only where the guest's home is.
                 if signIn.phase == .signedIn { shares.follow(from: .signedIn, to: .signedIn, guestIsHere: owner) }
             }
@@ -464,7 +474,7 @@ struct TopoApp: App {
                     Task { await PhoneSurfaces.fetches.opened() }
                     // A copy of a still whose ten minutes ran out while Topo was suspended goes now.
                     Task.detached(priority: .utility) { ScreenTool.sweep(under: GuestResident.homeDirectory) }
-                    LocalNetworkAccess.shared.becameActive()
+                    LocalNetworkAccess.shared.becameActive(hub: harness.hubLease?.endpoint.flatMap(HubNudge.hostAndPort))
                     // Back in front, perhaps on another network: a hub not reached lately is tried.
                     HubNudge.Unreached.shared.forget()
                     voice.prepare()

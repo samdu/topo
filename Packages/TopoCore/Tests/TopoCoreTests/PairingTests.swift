@@ -124,6 +124,9 @@ import TopoCoreTesting
         _ = try await directory.register(device(hub, kind: .mac))
         try await directory.touch(hub, at: tA + 5)
         #expect(try await directory.device(hub)?.seenAt == tA + 5)
+        try await directory.touch(hub, at: tA + 6, signedIn: false)
+        try await directory.touch(hub, at: tA + 7)
+        #expect(try await directory.device(hub)?.signedIn == false, "a touch that says nothing of the login changed it")
         await #expect(throws: PairingError.unknownDevice(watch)) { try await directory.touch(watch, at: tA) }
     }
 }

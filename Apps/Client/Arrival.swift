@@ -10,7 +10,8 @@ import TopoCore
 ///
 /// Read from the private CloudKit records: a lease another device held, or another Mac on record
 /// (`Device`), or a phone or pad on record as signed in to Claude, in the last 30 days. A device
-/// on record as not signed in could answer nothing, so it does not count, lease or not. It claims nothing and writes nothing. What was found is kept, so a
+/// on record as not signed in could answer nothing, so it does not count, lease or not; nor does a Mac
+/// whose mind is switched off or signed out. It claims nothing and writes nothing. What was found is kept, so a
 /// later launch draws at once, and is read again each time the app comes to the front and each
 /// time a login begins or ends, until the records answer.
 @MainActor
@@ -20,8 +21,10 @@ final class Arrival {
     private(set) var others: Bool?
     /// Why the last attempt to read did not, in words for the screen.
     private(set) var trouble: String?
-    /// The person asked to sign in to Claude here, over the chat.
+    /// The sign-in is up over the chat.
     var signingIn = false
+    /// The person asked for it in the settings, which have yet to close.
+    var asksToSignIn = false
 
     private let database: any RecordDatabase
     private let device: DeviceID
@@ -96,7 +99,7 @@ final class Arrival {
                known.first(where: { $0.id == lease.holder })?.signedIn != false { return true }
             return known.contains {
                 $0.id != device && $0.seenAt > since
-                    && ($0.kind == .mac || [.phone, .pad].contains($0.kind) && $0.signedIn == true)
+                    && ($0.kind == .mac && $0.signedIn != false || [.phone, .pad].contains($0.kind) && $0.signedIn == true)
             }
         } catch where TopoCloudKit.meansNoLogYet(error) {
             // Nothing has been written on this Apple ID yet: no zone, so no other device.

@@ -15,6 +15,11 @@ public enum MindLogin: Sendable, Equatable {
         if case .signedIn = self { true } else { false }
     }
 
+    /// What a hub's `Device` record says of whether it could answer (`Device.signedIn`): not with
+    /// the mind switched off, nor signed out. A login not asked yet, or that could not be read, is
+    /// no reason to send the person's other devices to a sign-in.
+    public static func couldAnswer(on: Bool, login: MindLogin?) -> Bool { on && login != .signedOut }
+
     /// Asks the configuration's `claude` in its environment and working directory, bounded: a
     /// status not given within `bound` is `.unknown`, and the process is ended either way.
     public static func check(_ configuration: NativeBrain.Configuration,
