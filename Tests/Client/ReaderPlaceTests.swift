@@ -10,6 +10,8 @@ import XCTest
 @MainActor
 final class ReaderPlaceTests: XCTestCase {
     @MainActor @Observable final class Pane {
+        /// The window `check` shows it in.
+        @ObservationIgnored weak var window: UIWindow?
         var size = CGSize(width: 500, height: 800)
         var inset: CGFloat = 100
         var landed: [Turn] = []
@@ -53,6 +55,20 @@ final class ReaderPlaceTests: XCTestCase {
 
     private func pause(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
 
+    /// Runs `each` for all of these at once, `limit` at a time, in windows of their own: what they take is
+    /// nearly all waiting for a layout to settle, which one does no slower beside others. Each has a `Pane` of
+    /// its own and finds its window there, `window` being the last one opened.
+    /// Not for turns of the device: one at times leaves rows unmade, and several at once do so every time (#1328).
+    private func atOnce<Case: Sendable>(_ cases: [Case], limit: Int = 5, _ each: @escaping @MainActor (Case) async throws -> Void) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (i, one) in cases.enumerated() {
+                if i >= limit { _ = try await group.next() }
+                group.addTask { try await each(one) }
+            }
+            try await group.waitForAll()
+        }
+    }
+
     private func scrollView(in window: UIWindow) throws -> UIScrollView {
         try XCTUnwrap(window.tallestScrollView)
     }
@@ -66,6 +82,7 @@ final class ReaderPlaceTests: XCTestCase {
         window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: turns))
         window.isHidden = false
         self.window = window
+        pane.window = window
         defer { window.isHidden = true }
         try await pause(600)
         if up > 0 {
@@ -99,7 +116,7 @@ final class ReaderPlaceTests: XCTestCase {
     private let places: [CGFloat] = [0, 800, 1400, 3000, 9000]
 
     func testADividersDragKeepsTheReadersPlace() async throws {
-        for up in places {
+        try await atOnce(places) { [self] up in
             try await check(up: up, "a point wider") { $0.size.width = 501 }
             try await check(up: up, "narrower at once") { $0.size.width = 320 }
             try await check(up: up, "narrower and back, as the halves follow the line") { pane in
@@ -131,7 +148,7 @@ final class ReaderPlaceTests: XCTestCase {
         try await check(up: 0, "a shorter pane") { pane in
             for height in stride(from: 790.0, through: 500, by: -10) { pane.size.height = height; try await self.pause(30) }
         }
-        for up in places.dropFirst() {
+        try await atOnce(Array(places.dropFirst())) { [self] up in
             try await check(up: up, "the keyboard and away") { pane in
                 pane.inset = 400
                 try await self.pause(500)
@@ -142,7 +159,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// The line is another place once the pane is another height, so the place is taken again.
     func testANudgeOfTheDividerAfterTheKeyboardMovesNothing() async throws {
-        for up in places.dropFirst() {
+        try await atOnce(Array(places.dropFirst())) { [self] up in
             let pane = Pane()
             var before: CGRect?, id: AnyHashable?
             try await check(up: up, "the keyboard, then a point wider", on: pane) { pane in
@@ -171,7 +188,7 @@ final class ReaderPlaceTests: XCTestCase {
 
     /// Back at the end by the way back, the row they were reading has no hold on the next layout.
     func testTheWayBackThenALayoutIsStillTheEnd() async throws {
-        for up in places.dropFirst() {
+        try await atOnce(Array(places.dropFirst())) { [self] up in
             let pane = Pane()
             try await check(up: up, "then the way back", on: pane, endsAtTheEnd: true) { pane in
                 pane.jumps += 1
@@ -191,7 +208,7 @@ final class ReaderPlaceTests: XCTestCase {
         func draft(_ text: String, typing: Bool, sending: Bool = false) -> Draft {
             Draft(text: .constant(text), typing: .constant(typing), sending: sending, row: typing)
         }
-        for up in places {
+        try await atOnce(places) { [self] up in
             try await check(up: up, "typed and left") { pane in
                 pane.draft = draft("", typing: false)
                 try await self.pause(300)
@@ -232,7 +249,7 @@ final class ReaderPlaceTests: XCTestCase {
     func testAChatThatFitsStaysAtTheTop() async throws {
         func draft(_ text: String, typing: Bool) -> Draft { Draft(text: .constant(text), typing: .constant(typing), row: typing) }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        for spare in [nil, 40, 8, 0, -4, -12, -20] as [CGFloat?] {
+        try await atOnce([nil, 40, 8, 0, -4, -12, -20] as [CGFloat?], limit: 7) { [self] spare in
             let pane = Pane()
             pane.size = CGSize(width: 393, height: 852)
             pane.draft = draft("", typing: false)
@@ -241,7 +258,7 @@ final class ReaderPlaceTests: XCTestCase {
             window.rootViewController = UIHostingController(rootView: Hosted(pane: pane, turns: PreviewTurns.links))
             window.isHidden = false
             defer { window.isHidden = true }
-            func isInPlace(_ step: String) throws {
+            @MainActor func isInPlace(_ step: String) throws {
                 let scroll = try scrollView(in: window), inset = scroll.adjustedContentInset
                 let top = scroll.contentOffset.y + inset.top
                 let room = scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height
@@ -325,10 +342,10 @@ final class ReaderPlaceTests: XCTestCase {
     /// The lazy stack at times makes no row after its width changes, and the scroll view says it is at
     /// its end: a new one takes its place, with the reader where they were.
     func testAChatThatDrawsNothingIsDrawnAgain() async throws {
-        for up in places {
+        try await atOnce(places) { [self] up in
             let pane = Pane()
             try await check(up: up, "nothing drawn", on: pane, redraws: 1...1) { pane in
-                let window = try XCTUnwrap(self.window), before = try self.scrollView(in: window)
+                let window = try XCTUnwrap(pane.window), before = try self.scrollView(in: window)
                 pane.size.width = 420
                 try await self.pause(500)
                 pane.made.drawn = [:]
@@ -365,7 +382,7 @@ final class ReaderPlaceTests: XCTestCase {
                 XCTAssertEqual(last.maxY, pane.made.seen.size.height, accuracy: ReaderPlace.near, "\(name), \(wait)")
             }
         }
-        for wait in [0, 5, 50, 150, 300, 600, 950] {
+        try await atOnce([0, 5, 50, 150, 300, 600, 950]) { [self] wait in
             try await check("the log \(wait) ms after a resize", turns: []) { pane in
                 pane.size.width = 420
                 if wait > 0 { try await self.pause(wait) }
@@ -379,7 +396,7 @@ final class ReaderPlaceTests: XCTestCase {
             }
         }
         // Over words already in the row at the end, left there or being said.
-        for wait in [50, 600] {
+        try await atOnce([50, 600]) { [self] wait in
             try await check("the log \(wait) ms after the keyboard, over words", turns: [], words: "and the bins") { pane in
                 pane.inset = 400
                 try await self.pause(wait)
