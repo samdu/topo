@@ -101,6 +101,10 @@ final class HubModel {
     private let mindConfiguration: NativeBrain.Configuration
     private let launch: HubLaunch
     private var hubMind: HubMind?
+    /// The mind's brain, for a phone that takes the mind and its conversation (`NativeBrain.handOver`).
+    private var brain: NativeBrain?
+    /// Where the conversation a phone sends ahead waits (`docs/hub.md`, *The conversation's own file*).
+    private nonisolated let shelf: SessionShelf
     /// The hourly sweep of the reply pictures past their retention (`ReplyPictures.keepSweeping`).
     private var pictureSweep: Task<Void, Never>?
     private var mindSwitch: MindSwitch?
@@ -162,6 +166,7 @@ final class HubModel {
             if let silence = launch.controls?.silence { configuration.silenceBound = silence }
             mindConfiguration = configuration
         }
+        shelf = SessionShelf(folder: mindRoot.appending(path: "moved-session", directoryHint: .isDirectory))
         signInCommand = "CLAUDE_CONFIG_DIR='\(mindConfiguration.configDirectory?.path ?? "")' \(mindConfiguration.claude.path) auth login --claudeai"
         directory = DeviceDirectory(database: database)
         let log = TurnLog(database: database)
@@ -403,6 +408,7 @@ final class HubModel {
                 Self.log.notice("hub channel's public endpoint now \(self.portMapping.endpoint ?? "none", privacy: .public)")
             }
             await saveNudgeKey()
+            shelf.clear(olderThan: SessionShelf.keptFor)
             await followSwitch()
             await refreshLease()
             // For the menu: the mind reads the record itself for each turn (`HubMind`).
@@ -455,7 +461,15 @@ final class HubModel {
             }, stepped: { [weak self] holder, epoch, mark, id in
                 guard let self else { return nil }
                 return await self.stepped(holder, epoch: epoch, mark: mark, id: id)
-            }, stepsAllowed: { Self.streamsNow })
+            }, stepsAllowed: { Self.streamsNow }, sessions: .init(held: { [weak self] head in
+                // Kept whether or not this Mac holds the lease, for when it takes the mind; not with
+                // the mind off, when it never will.
+                guard let self, await self.mindOn else { return nil }
+                return self.shelf.held(of: head)
+            }, keep: { [weak self] head, start, rest, results in
+                guard let self, await self.mindOn else { return false }
+                return self.shelf.keep(head, from: start, rest: rest, results: results)
+            }, fetch: { [weak self] in await self?.brain?.handOver() }))
             port = try await server.start()
             nudgeKey = key.on(port: await server.securePort ?? 0)
             // The router's mapping before the key's first save, so a phone that reads this
@@ -531,7 +545,7 @@ final class HubModel {
                 })),
                 // `op` on this Mac, with the token read from the keychain at each call; the hub has
                 // no sign-out whose refused clear would stand (`refusal`).
-                secret: SecretTool(store: connections.store, onePassword: MacOnePassword(), refusal: { nil },
+                secret: SecretTool(store: connections.store, onePassword: RememberingOnePassword(inner: MacOnePassword()), refusal: { nil },
                                    requests: connections.secrets, connectIn: SecretTool.hub)
             ), token: token, bound: .seconds(190))
             let port = try await service.start()
@@ -635,6 +649,10 @@ final class HubModel {
             ReplyPictures(root: made.workingDirectory, database: $0, zone: $0, device: device)
         }
         made.pictures = pictures
+        made.shelf = shelf
+        made.secrets = { [weak self, store = connections.store] in
+            await HubSecrets.held(connections: store, tools: await self?.tools?.token)
+        }
         if let pictures {
             pictureSweep?.cancel()
             pictureSweep = Task { await pictures.keepSweeping() }
@@ -642,9 +660,11 @@ final class HubModel {
         let configuration = made
         let work = configuration.workingDirectory
         let config = configuration.configDirectory ?? configuration.stateDirectory
+        let brain = NativeBrain(configuration)
+        self.brain = brain
         let mind = HubMind(
             database: database, device: device, endpoint: endpoint, probe: HolderProbe(for: device),
-            brain: NativeBrain(configuration),
+            brain: brain,
             login: { await MindLogin.check(configuration) },
             prepare: { try MindHome.prepare(work: work, config: config) },
             fetch: ClaudeFetch.applies(claude: configuration.claude, memory: store == .memory) ? HubMind.Fetch(ClaudeFetch(claude: configuration.claude)) : nil,

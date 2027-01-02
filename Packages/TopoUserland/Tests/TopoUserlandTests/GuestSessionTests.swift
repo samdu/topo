@@ -490,6 +490,26 @@ final class GuestSessionTests: XCTestCase {
         await done.value
     }
 
+    /// A conversation put in place of the one kept is resumed by the next process; with an agent at
+    /// work in this one it is refused, and nothing is placed or ended.
+    func testAConversationPutInPlaceIsResumedButNotOverAnAgent() async throws {
+        let (session, process) = try await resident()
+        try await leaveRunning("local_agent", in: session, process)
+        let over = await session.resume("S2", sparingAgents: true) { XCTFail("placed"); return true }
+        XCTAssertFalse(over)
+        XCTAssertEqual(launcher.processes.count, 1, "the agent was ended with its process")
+        XCTAssertEqual(store.load(), "S1")
+        let refused = await session.resume("S2") { false }
+        XCTAssertFalse(refused)
+        XCTAssertEqual(store.load(), "S1")
+        let placed = await session.resume("S2") { true }
+        XCTAssertTrue(placed)
+        XCTAssertEqual(store.load(), "S2")
+        try await session.ready()
+        let id = await session.sessionID
+        XCTAssertEqual(id, "S2")
+    }
+
     /// A change of model with an agent at work waits for it and for what is said of it, which
     /// Claude Code begins to say just after the agent is gone from its list.
     func testAChangeOfModelWaitsForAnAgentAndItsReport() async throws {

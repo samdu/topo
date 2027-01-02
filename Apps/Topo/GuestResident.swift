@@ -83,6 +83,10 @@ final class GuestResident {
     nonisolated static var ledgerFile: URL { ledger }
     private nonisolated static let ledger = GuestFiles.standard.place(".guest-bridge.json")
 
+    /// Where a conversation from another device waits for the guest to go on with it.
+    nonisolated static var movedSession: URL { moved }
+    private nonisolated static let moved = GuestFiles.standard.place(".moved-session", isDirectory: true)
+
     /// The session once `start` has made it, nil before.
     private(set) var session: GuestSession?
 
@@ -643,6 +647,15 @@ struct ResidentConversation: GuestConversation {
         }
     }
 
+    func resume(_ id: String?, sparingAgents: Bool, placing place: @Sendable () async -> Bool) async -> Bool {
+        guard let session = await GuestResident.shared.session else {
+            guard await place() else { return false }
+            if let id { GuestResident.sessionFile.save(id) } else { GuestResident.sessionFile.clear() }
+            return true
+        }
+        return await session.resume(id, sparingAgents: sparingAgents, placing: place)
+    }
+
     func status() async -> String {
         let summary = await Userland.shared.summary
         guard let session = await GuestResident.shared.session else { return "\(summary); not started" }
@@ -680,38 +693,9 @@ extension GuestResident {
         #endif
     }
 
-    /// `text` with every credential a line of the guest's could hold hidden: an `sk-ant-` key, a `Bearer`
-    /// value, the guest's token variable and the tool service's, a GitHub token, a 1Password
-    /// service-account token, the usual forms of another service's key, and a private key. Every line the resident logs goes
-    /// through this, since `topo log` answers what the app logged.
-    nonisolated static func redacted(_ text: String) -> String {
-        var shown = text
-        // Where a word starts, after an escape written out (`\n`, `%3D`) among other places.
-        let starts = #"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"#
-        for (pattern, replacement) in [
-            (#"sk-ant-[A-Za-z0-9_\-]+"#, "sk-ant-[redacted]"),
-            (#"(?i)bearer\s+\S+"#, "Bearer [redacted]"),
-            (#"(CLAUDE_CODE_OAUTH_TOKEN=)\S+"#, "$1[redacted]"),
-            (#"(\#(ToolService.tokenVariable)=)\S+"#, "$1[redacted]"),
-            // As long as these are, they are hidden wherever they start; shorter, only where a word
-            // does, or a name in someone's code (`highs_today`) would be cut.
-            (#"(gh[pousr]_)[A-Za-z0-9]{20,}"#, "$1[redacted]"),
-            (#"(github_pat_)[A-Za-z0-9_]{20,}"#, "$1[redacted]"),
-            (starts + #"(gh[pousr]_|github_pat_)[A-Za-z0-9_]+"#, "$1[redacted]"),
-            (#"ops_eyJ[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
-            (#"AKIA[0-9A-Z]{16}"#, "AKIA[redacted]"),
-            (#"xox[abprs]-[A-Za-z0-9\-]+"#, "xox-[redacted]"),
-            // All in lower case it is a name (`ops_total`): a token is base64.
-            (starts + #"ops_(?![a-z_]+(?![A-Za-z0-9]))[A-Za-z0-9_\-.=]+"#, "ops_[redacted]"),
-            (starts + #"sk-[A-Za-z0-9_\-]{20,}"#, "sk-[redacted]"),
-            (#"(?i)(x-api-key[\\'"]*\s*[:=]\s*[\\'"]*)[^\s\\'"]+"#, "$1[redacted]"),
-            // One cut short has no end line.
-            (#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"#, "[redacted private key]"),
-        ] {
-            shown = shown.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
-        }
-        return shown
-    }
+    /// `SecretHiding.redacted`. Every line the resident logs goes through it, since `topo log`
+    /// answers what the app logged.
+    nonisolated static func redacted(_ text: String) -> String { SecretHiding.redacted(text) }
 }
 
 #if DEBUG

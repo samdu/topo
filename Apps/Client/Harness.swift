@@ -554,8 +554,9 @@ final class Harness {
     /// answers them once the guest is ready.
     /// `database` and `ensureZone` are the app's store (`AppRecords`) and the suites' seam.
     static func standard(database: @autoclosure () -> any RecordDatabase = TopoCloudKit.database(),
-                         ensureZone: @escaping @Sendable () async throws -> Void = { try await TopoCloudKit.ensureZone() }) -> Harness {
-        let (bridge, relay) = guestBrain(ResidentConversation(), ledger: GuestResident.ledgerFile)
+                         ensureZone: @escaping @Sendable () async throws -> Void = { try await TopoCloudKit.ensureZone() },
+                         carrier: SessionCarrier? = nil) -> Harness {
+        let (bridge, relay) = guestBrain(ResidentConversation(), ledger: GuestResident.ledgerFile, carrier: carrier)
         #if DEBUG
         // A stand-in log has no zone to make, and a run over one makes none in iCloud.
         if let debug = DebugRun.log() { return Harness(database: debug, ensureZone: {}, brain: bridge, relay: relay, life: .shared) }
@@ -564,9 +565,9 @@ final class Harness {
     }
 
     /// The guest as the brain, and the relay its activity reaches `onGuest` through.
-    static func guestBrain(_ conversation: any GuestConversation, ledger: URL) -> (GuestBridge, GuestRelay) {
+    static func guestBrain(_ conversation: any GuestConversation, ledger: URL, carrier: SessionCarrier? = nil) -> (GuestBridge, GuestRelay) {
         let relay = GuestRelay()
-        let bridge = GuestBridge(conversation: conversation, ledger: ledger,
+        let bridge = GuestBridge(conversation: conversation, ledger: ledger, carrier: carrier,
                                  observe: { activity in await relay.tell(activity) },
                                  heard: { heard in await relay.tell(heard) })
         return (bridge, relay)
@@ -2474,6 +2475,9 @@ final class Harness {
             guard let runner else { return false }
             // The mark before the login is asked of, as in `mark(of:under:)`.
             let mark = await runner.leaseMark
+            guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }
+            // Asked for before the take, so no turn is given to the guest ahead of it.
+            await guest?.expectMove()
             guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }
             let outcome = try await runner.takeHere(since: mark)
             guard self.login == login, epoch.isCurrent, leaving == 0 else { return false }

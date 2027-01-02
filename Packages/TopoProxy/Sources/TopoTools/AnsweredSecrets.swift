@@ -1,17 +1,16 @@
 import Foundation
 import TopoAuth
 import TopoCore
-import TopoTools
 
 /// The values the guest was handed or gave the app that are secrets of the person's: what `topo secret`
 /// answered and what `topo control secret set` was given. They are remembered so that each is hidden
-/// wherever it is in an agent's transcript (`ThingAgents`), since what a command does with one cannot
+/// wherever it is in an agent's transcript (`ThingAgents`) or a conversation sent to another device (`SessionPacker`), since what a command does with one cannot
 /// be told from the command.
 ///
 /// One item in this device's keychain alone, where the 1Password token that reads the same values is,
 /// until a sign-out: a transcript can be kept long after the app that answered has closed.
-final class AnsweredSecrets: @unchecked Sendable {
-    static let shared = AnsweredSecrets()
+public final class AnsweredSecrets: @unchecked Sendable {
+    public static let shared = AnsweredSecrets()
     /// The most kept, in bytes of all of them, the oldest let go first. One larger by itself, a file and
     /// no key, is not remembered, and lets none of the others go.
     static let most = 512 * 1024
@@ -21,14 +20,14 @@ final class AnsweredSecrets: @unchecked Sendable {
     /// Nil until the keychain has been read.
     private var values: [String]?
 
-    init(item: KeychainItem = KeychainItem(service: "zone.hexagon.topo.answered-secrets", account: "values")) { self.item = item }
+    public init(item: KeychainItem = KeychainItem(service: "zone.hexagon.topo.answered-secrets", account: "values")) { self.item = item }
 
     /// Remembered and not in the keychain yet: it refused the read or the write.
     private var waiting: [String] = []
 
     /// Never fails the call the value is for: one the keychain refuses is known until the app closes, and
     /// is written at the next chance.
-    func remember(_ value: String) {
+    public func remember(_ value: String) {
         guard value.utf8.count <= Self.most else { return TopoLog(.cloud).notice("answered secrets: one too large to be remembered") }
         lock.withLock {
             waiting.removeAll { $0 == value }
@@ -38,9 +37,9 @@ final class AnsweredSecrets: @unchecked Sendable {
     }
 
     /// Every one. Throws when the keychain cannot be read, and then none can be said to be hidden.
-    func held() throws -> [String] { try lock.withLock { try settle() } }
+    public func held() throws -> [String] { try lock.withLock { try settle() } }
 
-    func forget() throws {
+    public func forget() throws {
         try lock.withLock {
             try item.delete()
             (values, waiting) = ([], [])
@@ -64,11 +63,15 @@ final class AnsweredSecrets: @unchecked Sendable {
 }
 
 /// `op` for `topo secret`, whose every answered value is remembered before it is handed on.
-struct RememberingOnePassword: OnePasswordRunning {
-    let inner: any OnePasswordRunning
-    var remember: @Sendable (String) -> Void = { AnsweredSecrets.shared.remember($0) }
+public struct RememberingOnePassword: OnePasswordRunning {
+    public let inner: any OnePasswordRunning
+    public var remember: @Sendable (String) -> Void
 
-    func run(_ arguments: [String], token: String) async throws -> OnePasswordExit {
+    public init(inner: any OnePasswordRunning, remember: @escaping @Sendable (String) -> Void = { AnsweredSecrets.shared.remember($0) }) {
+        (self.inner, self.remember) = (inner, remember)
+    }
+
+    public func run(_ arguments: [String], token: String) async throws -> OnePasswordExit {
         let exit = try await inner.run(arguments, token: token)
         // One whose request a sign-out ended is answered to nobody.
         if arguments.first == "read", exit.status == 0, !exit.output.isEmpty, !Task.isCancelled { remember(exit.output) }
