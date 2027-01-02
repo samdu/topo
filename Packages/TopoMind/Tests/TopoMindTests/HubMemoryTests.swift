@@ -95,6 +95,26 @@ final class HubMemoryTests: XCTestCase {
         }
     }
 
+    /// It is said beside the folder, which is what the phone acts on, and the hub syncs nothing itself.
+    func testADeletedThingIsSaidToBe() async throws {
+        let (mac, drive) = (folder(), folder())
+        let hub = HubMemory(folder: mac, config: config(mac), store: store, device: DeviceID("hub"), drive: drive)
+        let vault = vault(in: drive)
+        for name in ["things/a/index.html", "things/a/.agents/one.jsonl", "things/b/index.html"] { try write("<p>", name, in: vault) }
+        try await store.setPlace(XCTUnwrap(VaultPlace.iCloudDrive(at: Self.path)))
+        try await Task.sleep(for: .milliseconds(20))
+        // The second finds it done.
+        for _ in 0..<2 { try await hub.delete("a") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
+        let said = try text("things/a.deleted.json", in: vault)
+        XCTAssertNotNil(ThingDeletion(path: try XCTUnwrap(ThingDeletion.path(of: "a")), text: said))
+        let left = try await hub.things()
+        XCTAssertEqual(left.map(\.slug), ["b"])
+        for slug in ["c", "../b", ""] {
+            do { try await hub.delete(slug); XCTFail("deleted \(slug)") } catch { XCTAssertEqual(error as? HubMemory.Missing, .noThing(slug)) }
+        }
+    }
+
     /// The link follows the phone's folder, goes when the memory is back on the phone or its folder is
     /// not here, and takes no file with it.
     func testTheLinkFollowsThePhonesFolder() async throws {

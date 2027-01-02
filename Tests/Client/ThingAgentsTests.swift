@@ -39,6 +39,17 @@ final class ThingAgentsTests: XCTestCase {
         VaultMirror(directory: vault, store: MemoryStore(database: InMemoryRecordDatabase()), device: DeviceID("phone"))
     }
 
+    /// A deleted Thing's go from every session, and those of one made under its name since, or of another, stay.
+    func testADeletedThingsTranscriptsGo() async throws {
+        try write("old", for: "things/packing: a list", "one", at: then)
+        try write("old", in: "S2", for: "things/packing: a list", "one", at: then)
+        try write("new", for: "things/packing: a list", "two", at: then.addingTimeInterval(20))
+        try write("other", for: "things/other: a list", "one", at: then)
+        try agents.forget("packing", upTo: then.addingTimeInterval(10))
+        XCTAssertEqual(Set(agents.working().map(\.agent.id)), ["new", "other"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: session("S2").appending(path: "agent-old.meta.json").path))
+    }
+
     /// Kept once done or still for a minute, again when it has grown, and never for an agent of
     /// no Thing, or of one there is none of.
     func testTranscriptsAreKeptOnceTheirAgentIsDoneOrStill() async throws {

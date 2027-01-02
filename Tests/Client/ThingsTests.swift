@@ -222,6 +222,44 @@ final class ThingsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a/shelf.json").path))
     }
 
+    /// Off the shelf and out of the folder at once with no network, its keys from before with it, one for an
+    /// address it no longer names too, and a page still open keeps nothing.
+    func testADeletedThingGoesAtOnceWithItsKeys() async throws {
+        let vault = try folder(["things/a/index.html": "<p>", "things/b/index.html": "<p>"])
+        let memory = memory(vault, ensureZone: { throw URLError(.notConnectedToInternet) })
+        memory.defaults = defaults()
+        nonisolated(unsafe) var held: [String: Date] = ["a https://old.example": .distantPast, "a https://new.example": .now + 3600, "ab https://old.example": .distantPast]
+        nonisolated(unsafe) var refuses = true
+        memory.keys = ThingKeys(read: { _ in nil }, write: { _, _ in }, delete: { if refuses { throw CocoaError(.fileWriteNoPermission) }; held[$0] = nil },
+                                accounts: { held.map { ($0.key, $0.value) } })
+        await memory.sync()
+        XCTAssertEqual(memory.things.map(\.slug).sorted(), ["a", "b"])
+        try await Task.sleep(for: .milliseconds(20))
+        let why = await memory.deleteThing("a"), again = await memory.deleteThing("a"), none = await memory.deleteThing("c")
+        XCTAssertNil(why)
+        XCTAssertNil(again, "one that is gone is deleted")
+        XCTAssertNotNil(none)
+        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: vault.appending(path: "things/a").path))
+        let kept = await keep("1", over: nil, in: memory)
+        XCTAssertEqual(kept, .gone)
+        // Refused by the keychain, and taken by the next pass.
+        XCTAssertEqual(held.count, 3)
+        refuses = false
+        await memory.sync()
+        XCTAssertEqual(held.keys.sorted(), ["a https://new.example", "ab https://old.example"])
+        XCTAssertEqual(memory.things.map(\.slug), ["b"])
+    }
+
+    func testTheToolDeletesAndSaysWhyNot() async throws {
+        var tool = ThingTool(things: { [] }, desk: ThingsDesk(defaults: defaults(), login: LoginLife()), agents: { _ in [] }, putBack: { _ in nil })
+        tool.delete = { $0 == "a" ? nil : "an agent is at work on it" }
+        let (done, not) = (await tool.run(["delete", "a"]), await tool.run(["delete", "b"]))
+        XCTAssertEqual(done.status, 0)
+        XCTAssertNotEqual(not.status, 0)
+        XCTAssertNotNil(WidgetAction.run(["thing", "delete", "a"]).unlockReason)
+    }
+
     func testTheToolPutsAThingInItsPlace() async throws {
         let one = try thing(["index.html": ""])
         nonisolated(unsafe) var did: [String] = []

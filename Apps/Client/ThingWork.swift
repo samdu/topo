@@ -39,6 +39,8 @@ final class ThingWork {
     /// The newest agent with a transcript kept in each Thing's folder, as `Memory` last looked.
     var kept: [String: ThingAgent] = [:]
     private(set) var busy: Set<String> = []
+    /// The agents Claude Code has running, whosever they are.
+    @ObservationIgnored private var ids: Set<String> = []
     /// The agent last seen at work on each Thing since the app started, at work still or not.
     private(set) var latest: [String: Latest] = [:]
     @ObservationIgnored var agents: ThingAgents?
@@ -74,6 +76,7 @@ final class ThingWork {
 
     /// The agents at work now, whosever they are.
     func running(_ ids: Set<String>) {
+        self.ids = ids
         for slug in busy where !(latest[slug].map { ids.contains($0.agent.id) } ?? false) {
             latest[slug]?.ended = .now
             busy.remove(slug)
@@ -101,9 +104,25 @@ final class ThingWork {
         }
     }
 
+    /// Whether this device's mind has an agent at work on it, looked at now and not as it was last drawn.
+    /// A yes is right; a no is not proof, with an agent that has only begun, or one on another device.
+    func isAtWork(on slug: String) async -> Bool {
+        if busy.contains(slug) { return true }
+        guard let agents, !ids.isEmpty else { return false }
+        let ids = ids
+        return await Task.detached { agents.working().contains { ids.contains($0.agent.id) && $0.agent.slug == slug } }.value
+    }
+
+    /// The Thing was deleted, and one made under its name later is another.
+    func forget(_ slug: String) {
+        busy.remove(slug)
+        (latest[slug], kept[slug]) = (nil, nil)
+    }
+
     /// The login is over, and its Things with it.
     func forget() {
         looking?.cancel()
+        ids = []
         (busy, latest, kept) = ([], [:], [:])
     }
 

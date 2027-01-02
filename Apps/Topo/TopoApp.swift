@@ -84,6 +84,7 @@ struct TopoApp: App {
         // them asks for nothing: each permission is asked for by the first call that needs it.
         let connections = Connections()
         _connections = State(initialValue: connections)
+        memory.keys = .keychain
         memory.agents = ThingAgents(home: GuestResident.homeDirectory, secrets: { [store = connections.store] in
             await GuestResident.shared.secrets(connections: store)
         })
@@ -127,7 +128,7 @@ struct TopoApp: App {
             FilesTool(picker: DocumentPicker(), drop: GuestVaultDrop()),
             ThingTool(things: { await memory.sync(); return memory.things }, desk: .shared,
                       agents: { await memory.agents(of: $0) }, putBack: { await GuestResident.shared.putBack($0, from: memory) }, file: { await memory.file($0, of: $1) },
-                      place: { await memory.place($0, pinned: $1, archived: $2) }),
+                      place: { await memory.place($0, pinned: $1, archived: $2) }, delete: { await memory.deleteThing($0) }),
             ScreenTool(),
             // A preview's canvas is the chat's as the look it wears lays it out.
             WidgetTool(judge: WidgetRunJudge(home: homeTool, tools: { await GuestResident.shared.toolTable }),

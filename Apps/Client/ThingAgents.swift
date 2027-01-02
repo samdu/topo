@@ -177,6 +177,22 @@ struct ThingAgents: Sendable {
         guard working().isEmpty else { throw Trouble.leftBehind }
     }
 
+    /// Takes one deleted Thing's agents from the guest's home, in every session, that wrote nothing since:
+    /// one made under its name later would be given them.
+    func forget(_ slug: String, upTo at: Date) throws {
+        var isLeft = false
+        for session in folders(in: Self.projects).flatMap(folders(in:)) {
+            let folder = session + ["subagents"]
+            for (id, about) in Self.said(in: folder, under: home) {
+                let transcript = ThingAgent.transcript(id), changed = HomeFile.facts(named: transcript, in: folder, under: home)?.changed ?? .distantPast
+                guard changed <= at, ThingAgent(id: id, about: about, changed: changed, bytes: 0)?.slug == slug else { continue }
+                for name in [transcript, ThingAgent.about(id)] { HomeFile.remove(named: name, in: folder, under: home) }
+                isLeft = isLeft || HomeFile.facts(named: transcript, in: folder, under: home) != nil
+            }
+        }
+        if isLeft { throw Trouble.leftBehind }
+    }
+
     /// What is said of each agent of a Thing in `folder`, by its id.
     private static func said(in folder: [String], under home: URL) -> [(id: String, about: String)] {
         HomeFile.entries(in: folder, under: home).compactMap { entry in

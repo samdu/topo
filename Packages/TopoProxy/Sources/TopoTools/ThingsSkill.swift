@@ -65,6 +65,6 @@ public enum ThingsSkill {
 
     The shelf has the Things in the order they were last changed, the pinned ones first. When the person asks, `topo thing pin NAME` and `unpin NAME` do that, and `topo thing archive NAME` puts one out of the way with its folder kept (`unarchive NAME` brings it back). These are kept in `shelf.json` in its folder, which is not yours to write, nor a name for a file of the page's.
 
-    To take one away for good, delete its folder, when the person has asked for that. If they only want it out of sight, archive it.
+    To take one away for good, when the person has asked for that, run `topo thing delete NAME`, which takes it from every device; a folder you delete yourself can come back. Stop an agent at work on it first. If they only want it out of sight, archive it.
     """ }
 }
